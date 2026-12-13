@@ -25,13 +25,26 @@ If macOS asks about the local network, allow it.
 |---|---|
 | Fader | The strip's level, or its send when a bus is picked. The motors follow the mixer. |
 | MUTE | Mutes the channel |
-| Knob | Pan or balance; press for centre |
+| Knob | Pan or balance; press for centre. On an SQ, hold it for half a second to open that channel (below). |
 | REC 1–8 | Picks the layer (the lit button is the current one) |
 | SELECT 1–8 | Puts that bus's sends on the faders, and its master on the LR strip. Press again for the main mix. |
 | SOLO 1–8 | Solos (PAFL) the strip's channel on an SQ; press again to stop. Or presses the mixer's SoftKeys if you turn that on in Settings (1–8 on an SQ, 1–3 on a CQ). |
 | Display | Name on top, level in dB below |
 
 Each of the 8 layers has 8 strips: any input, group, FX return, LR, aux, FX send, matrix or DCA on an SQ; any input, ST, USB, BT, FX, output or DCA on a CQ. The standard layers put LR on fader 8.
+
+## One channel's EQ, gate and compressor (SQ inputs)
+
+Hold an input's knob for half a second. The first four knobs then belong to that channel:
+
+| Knob | Press |
+|---|---|
+| 1 | Go back |
+| 2 | EQ on or off |
+| 3 | Gate on or off |
+| 4 | Compressor on or off |
+
+A lit knob means on. Faders, MUTE and SOLO keep working on the strips they were on, and a touched fader shows its level. Pan is off until you go back. Changing layer or bus, or pressing knob 5–8, goes back too. These only switch things on and off; thresholds and EQ bands are still set on the mixer or in MixPad.
 
 ## Safety
 
@@ -50,9 +63,9 @@ Most of these are things the mixers' MIDI protocols don't include:
 
 A CQ accepts only one network MIDI connection at a time, so close Allen & Heath's MIDI Control app or anything else using it. On a CQ, pan to a pair of outputs works when they're linked and Follow Main LR Pan is off.
 
-## Names, colours, meters and solo on an SQ
+## What uses the SQ's own protocol
 
-The displays show the mixer's own names and colours, and the Extender's meters show the level of inputs, auxes, FX returns and LR, before the fader. The clip light comes on at the same level as the SQ's own Pk light. What you set in Settings wins, and you can turn each of these off there. It uses the SQ's undocumented control protocol, the one SQ MixPad uses. Solo is the only thing the app changes over it; the rest is reading. While the Extender is plugged in it keeps one of the mixer's app connections open for meters and solo; otherwise it connects for a moment and leaves. Reading, and soloing an input, are checked on an SQ-5; not yet on an SQ-Rack, which should be the same.
+The displays show the mixer's own names and colours, and the Extender's meters show the level of inputs, auxes, FX returns and LR, before the fader. The clip light comes on at the same level as the SQ's own Pk light. What you set in Settings wins, and you can turn each of these off there. It uses the SQ's undocumented control protocol, the one SQ MixPad uses. Solo and the EQ, gate and compressor switches are all the app changes over it; the rest is reading. While the Extender is plugged in it keeps one of the mixer's app connections open; otherwise it connects for a moment and leaves. Reading, and those messages on an input, are checked on an SQ-5; not yet on an SQ-Rack, which should be the same.
 
 Quitting the app or unplugging the Extender leaves solos as they are.
 

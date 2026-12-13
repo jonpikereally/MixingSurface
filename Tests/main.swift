@@ -218,7 +218,7 @@ for law in [FaderLaw.linear, .audio] {
     r.sets = []
     r.c.handle(.knob(0, -5)); same(r.c.views()[0].bottom, "L5", "pan shown while turning")
     r.run(2); check(r.c.views()[0].bottom.contains("dB"), "then the level again")
-    r.c.handle(.knobPress(0, true)); same(r.mixer[Channel.input(1).level.offset(0x800)], r.c.model.panCentre, "press centres the pan")
+    r.c.handle(.knobPress(0, true)); r.c.handle(.knobPress(0, false)); same(r.mixer[Channel.input(1).level.offset(0x800)], r.c.model.panCentre, "press centres the pan")
 }
 
 do {    // layers and sends
@@ -327,6 +327,45 @@ do {    // solo
     var f = NativeFramer(), heard: [(Channel, Bool)] = []
     f.feed(solo + hex("F7 08 15 0C 2C 00 00 00 F7 08 15 0C 2C 00 02 00 F7 07 07 0C 2C 00 01 00 F7 08 15 0C 7F 00 01 00")) { if let s = SQSnapshot.solo($0) { heard.append(s) } }
     check(heard.count == 2 && heard.allSatisfy { $0.0 == .input(45) } && heard.map(\.1) == [true, false], "solo: only real solos of known channels are heard")
+}
+
+do {    // one channel's switches on the knobs
+    let r = Rig(); r.up()
+    var sent: [(SQSwitch, Channel, Bool)] = [], works = true
+    r.c.toSwitch = { sent.append(($0, $1, $2)); return works }
+    let state: [String: [SQSwitch: Bool]] = ["ip1": [.eq: true, .gate: false, .comp: false], "ip2": [.eq: false, .gate: false, .comp: false]]
+    func press(_ i: Int, hold: TimeInterval = 0.1) { r.c.handle(.knobPress(i, true)); r.run(hold); r.c.handle(.knobPress(i, false)) }
+    press(0, hold: 0.7); check(r.c.opened == nil, "a channel doesn't open before the mixer has said how it's set")
+    r.c.switchesRead(state); r.run(1.5); r.sets = []
+    press(1); check(r.c.opened == nil && r.sets.count == 1, "a short press still centres the pan")
+    r.run(2); r.sets = []
+    press(0, hold: 0.7); check(r.c.opened == .input(1) && r.sets.count == 0, "holding a knob opens its channel and leaves the pan alone")
+    r.run(1.5)
+    let v = r.c.views()
+    same(v[0...3].map(\.bottom), ["<Ip 1", "EQ   ON", "Gate --", "Comp --"], "its switches are on the displays")
+    check(v[1].ring == 11 && v[2].ring == nil && v[0].ring == nil && v[6].ring == nil, "and lit on the knobs")
+    same(v[0].top, r.c.name(.input(1)), "the strips keep their names")
+    r.c.handle(.knob(5, 3)); same(r.sets.count, 0, "turning a knob does nothing while a channel is open")
+    press(2); check(sent.count == 1 && sent[0].0 == .gate && sent[0].1 == .input(1) && sent[0].2, "knob 3 switches the gate on")
+    r.c.switchesRead(state); same(r.c.views()[2].bottom, "Gate ON", "an older snapshot doesn't undo it")
+    r.run(2); r.c.switchesRead(state); same(r.c.views()[2].bottom, "Gate --", "after that the mixer is right")
+    press(1); check(sent.count == 2 && sent[1].0 == .eq && !sent[1].2, "knob 2 switches the EQ off")
+    r.c.switchHeard(.comp, .input(1), true); same(r.c.views()[3].bottom, "Comp ON", "a switch from another app shows")
+    works = false; press(3); same(r.c.switches["ip1"]?[.comp], true, "a switch that couldn't be sent doesn't change"); works = true
+    r.run(2); r.c.handle(.touch(1, true)); check(r.c.views()[1].bottom != "EQ   --", "a touched fader shows its level"); r.c.handle(.touch(1, false))
+    press(0); check(r.c.opened == nil, "knob 1 goes back")
+    press(0, hold: 0.7); r.c.handle(.rec(1, true)); check(r.c.opened == nil, "changing layer goes back too")
+    r.c.handle(.rec(0, true)); r.run(1)
+    press(7, hold: 0.7); check(r.c.opened == nil, "LR can't be opened")
+    r.run(0.5); press(0, hold: 0.7); sent = []; r.c.switchesRead([:]); r.run(2)
+    press(1); check(sent.isEmpty && r.c.views()[1].bottom != "EQ   ON", "nothing is sent when the mixer's state isn't known")
+    r.c.mixerDisconnected(); check(r.c.opened == nil, "losing the mixer closes the channel")
+
+    for (s, m) in [(SQSwitch.eq, "F7 38 11 1A 2C 00 01 00"), (.gate, "F7 08 0F 0C 2C 00 01 00"), (.comp, "F7 08 13 0C 2C 00 01 00")] {
+        same(NativeRequest.flip(s, place: 0x2C, on: true).bytes, hex(m), "\(s.name): the message that worked on a real SQ-5")
+        let h = SQSnapshot.flipped(NativeFrame(kind: 0xF7, body: Array(hex(m).dropFirst())))
+        check(h?.0 == s && h?.1 == .input(45) && h?.2 == true && SQSnapshot.solo(NativeFrame(kind: 0xF7, body: Array(hex(m).dropFirst()))) == nil, "\(s.name): heard from another app")
+    }
 }
 
 do {    // SoftKeys
@@ -518,6 +557,22 @@ if let i = CommandLine.arguments.firstIndex(of: "--bridge"), CommandLine.argumen
         press(); wait(0.5) { false }
         same(heard.count, 0, "bridge: no solo when SOLO presses SoftKeys")
         b.layout.soloPressesSoftKeys = false
+        // Open input 1 and switch its EQ, gate and compressor.
+        var flips: [(SQSwitch, Channel, Bool)] = []
+        other.onFrame = { if let s = SQSnapshot.flipped($0) { flips.append(s) } }
+        wait(5) { b.controller.switches["ip1"] != nil }
+        same(b.controller.switches["ip1"], [.eq: false, .gate: false, .comp: false], "bridge: the switches are read")
+        b.controller.handle(.knobPress(0, true)); wait(2) { b.controller.opened != nil }; b.controller.handle(.knobPress(0, false))
+        check(b.controller.opened == .input(1), "bridge: holding knob 1 opens input 1")
+        for k in 1...3 { b.controller.handle(.knobPress(k, true)); b.controller.handle(.knobPress(k, false)) }
+        wait(3) { flips.count == 3 }
+        check(flips.map(\.0) == [.eq, .gate, .comp] && flips.allSatisfy { $0.1 == .input(1) && $0.2 }, "bridge: knobs 2-4 switch them on at the mixer")
+        wait(3.5) { false }
+        same(b.controller.switches["ip1"], [.eq: true, .gate: true, .comp: true], "bridge: and the mixer agrees afterwards")
+        other.flip(.gate, .input(1), false); wait(0.5) { b.controller.switches["ip1"]?[.gate] == false }
+        same(b.controller.switches["ip1"]?[.gate], false, "bridge: another app's switch shows at once")
+        b.controller.handle(.knobPress(0, true)); b.controller.handle(.knobPress(0, false))
+        check(b.controller.opened == nil, "bridge: knob 1 goes back")
         other.cancel()
         UserDefaults.standard.removeObject(forKey: "showsMeters")
     }

@@ -89,7 +89,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         stack.addArrangedSubview(label("Uses the mixer's own protocol, which Allen & Heath doesn't document. What you set here wins.", small: true))
         meters.target = self; meters.action = #selector(metersChanged)
         stack.addArrangedSubview(meters)
-        stack.addArrangedSubview(label("For inputs, auxes, FX returns and LR, before the fader. Meters and solo use one of the mixer's app connections while the Extender is plugged in.", small: true))
+        stack.addArrangedSubview(label("For inputs, auxes, FX returns and LR, before the fader. The Extender uses one of the mixer's app connections while it's plugged in, for this, solo and the EQ, gate and compressor switches.", small: true))
         softKeys.target = self; softKeys.action = #selector(softKeysChanged)
         stack.addArrangedSubview(softKeys)
         stack.addArrangedSubview(label("Left off, they solo (PAFL) the strip's channel on an SQ, and do nothing on a CQ. Check what your SoftKeys do before turning this on: one that recalls a scene would do it from a SOLO button.", small: true))

@@ -21,6 +21,20 @@ final class Controller {
     /// were already on, so the first press on one of those only lights the button.
     private(set) var solos: Set<String> = []
 
+    /// Switches an input's EQ, gate or compressor on the mixer; false if it can't.
+    var toSwitch: (SQSwitch, Channel, Bool) -> Bool = { _, _, _ in false }
+    /// By channel id, from the mixer. Empty when it isn't telling us.
+    private(set) var switches: [String: [SQSwitch: Bool]] = [:]
+    /// Switches we just changed: snapshots may still be older than that.
+    private var switchHeld: [String: TimeInterval] = [:]
+    /// The channel whose switches are on the knobs. Faders and buttons don't change.
+    private(set) var opened: Channel?
+    /// When each knob was pressed, until it's let go, turned or held long enough.
+    private var knobDown: [Int: TimeInterval] = [:]
+    static let holdToOpen: TimeInterval = 0.5
+    /// Knob 1 goes back, then one knob each.
+    static let knobs: [Int: SQSwitch] = [1: .eq, 2: .gate, 3: .comp]
+
     /// How many auxes the mixer is set up to have, once it has said.
     var mixerAuxes: Int?
 
@@ -100,7 +114,7 @@ final class Controller {
         mixerDisconnected()
         model = m
         bus = nil; layer = 0; flash = nil
-        mixerLabels = [:]; mixerAuxes = nil; solos = []
+        mixerLabels = [:]; mixerAuxes = nil; solos = []; switches = [:]; switchHeld = [:]
         law = .audio
         if l != layout { layout = l } else { jobsChanged() }
         updateLaw()
@@ -122,7 +136,7 @@ final class Controller {
         guard mixerOnline else { return }
         mixerOnline = false
         values = [:]; received = [:]; held = [:]; toAsk = []
-        askedSince = nil
+        askedSince = nil; opened = nil; knobDown = [:]
         softKeyDown = Array(repeating: false, count: MCU.strips)
         paint(); onChange()
     }
@@ -191,6 +205,7 @@ final class Controller {
             snapBack[i] = nil
             if !touched[i] { painter.moved(i, to: nil); repaint = true }
         }
+        for (i, when) in knobDown where t - when >= Self.holdToOpen { knobDown[i] = nil; open(i); repaint = true }
         for (i, n) in notes where n.until <= t { notes[i] = nil; repaint = true }
         if let f = flash, f.until <= t { flash = nil; repaint = true }
         if repaint { paint() }
@@ -231,6 +246,7 @@ final class Controller {
     func surfaceDisconnected() {
         surfaceOnline = false
         releaseSoftKeys()
+        opened = nil; knobDown = [:]
         touched = Array(repeating: false, count: MCU.strips)
         mustLift = touched
         onChange()
@@ -253,11 +269,19 @@ final class Controller {
             set(p, v == 0 ? 1 : 0)
             paint()
         case .knob(let i, let clicks):
-            guard mixerOnline, let p = target(i)?.pan, let v = values[p] else { return }
+            knobDown[i] = nil
+            guard mixerOnline, opened == nil, let p = target(i)?.pan, let v = values[p] else { return }
             turnPan(i, p, Pan.turned(v, by: clicks, centre: model.panCentre))
         case .knobPress(let i, let down):
-            guard down, mixerOnline, let p = target(i)?.pan, values[p] != nil else { return }
-            turnPan(i, p, model.panCentre)
+            guard mixerOnline else { return }
+            if opened != nil {
+                if down { openedPress(i) }
+            } else if model == .sq, down {
+                knobDown[i] = now()                     // a short press centres the pan, a long one opens the channel
+            } else if model != .sq ? down : knobDown.removeValue(forKey: i) != nil {
+                guard let p = target(i)?.pan, values[p] != nil else { return }
+                turnPan(i, p, model.panCentre)
+            }
         case .rec(let i, let down):
             if down { show(layer: i) }
         case .select(let i, let down):
@@ -276,6 +300,44 @@ final class Controller {
             }
             paint()
         }
+    }
+
+    // MARK: - One channel's switches
+
+    private func open(_ i: Int) {
+        guard let c = target(i)?.channel else { return }
+        guard case .input = c else { return say("Only inputs can be opened, not \(name(c))") }
+        guard switches[c.id] != nil else { return say("The \(model.name) isn't answering for \(name(c))") }
+        opened = c; notes = [:]
+        say("\(name(c)): press knobs 2-4, or knob 1 to go back")
+    }
+
+    private func openedPress(_ i: Int) {
+        guard let c = opened else { return }
+        guard let s = Self.knobs[i] else { opened = nil; flash = nil; paint(); return }
+        // Only from a state the mixer has told us.
+        guard let on = switches[c.id]?[s], toSwitch(s, c, !on) else { say("Couldn't switch \(s.name) for \(name(c))"); paint(); return }
+        flash = nil
+        switchHeard(s, c, !on)
+    }
+
+    /// We or another app switched something.
+    func switchHeard(_ s: SQSwitch, _ c: Channel, _ on: Bool) {
+        guard switches[c.id] != nil else { return }
+        switches[c.id]?[s] = on
+        switchHeld["\(c.id) \(s.rawValue)"] = now() + 1.5
+        paint()
+    }
+
+    /// The mixer's own account, about once a second; empty when it's gone.
+    func switchesRead(_ new: [String: [SQSwitch: Bool]]) {
+        let t = now()
+        switchHeld = switchHeld.filter { $0.value > t }
+        var merged = new
+        for (id, old) in switches {
+            for (s, on) in old where merged[id] != nil && switchHeld["\(id) \(s.rawValue)"] != nil { merged[id]?[s] = on }
+        }
+        if merged != switches { switches = merged; paint() }
     }
 
     private func solo(_ i: Int) {
@@ -345,6 +407,7 @@ final class Controller {
     /// trusted, so the faders wait for fresh ones (a tenth of a second or so).
     private func jobsChanged() {
         liftTouched()
+        opened = nil; knobDown = [:]
         notes = [:]; snapBack = [:]
         let keep = held
         values = values.filter { keep[$0.key] != nil }
@@ -388,6 +451,13 @@ final class Controller {
                 v.fader = mixerOnline ? 0 : nil
                 // Keep the backlight on while a message runs across the strips.
                 v.colour = message == nil ? 0 : 7
+            }
+            if mixerOnline, let c = opened {
+                let on = Self.knobs[i].flatMap { switches[c.id]?[$0] }
+                v.ring = on == true ? 11 : nil
+                // A touched fader still shows its level.
+                if touched[i] {} else if i == 0 { v.bottom = "<" + name(c) }
+                else if let s = Self.knobs[i] { v.bottom = s.name.padding(toLength: 5, withPad: " ", startingAt: 0) + (on.map { $0 ? "ON" : "--" } ?? "?") }
             }
             if let message { v.bottom = message[i] }
             return v

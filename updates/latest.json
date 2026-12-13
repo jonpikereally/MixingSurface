@@ -1,1 +1,1 @@
-{"version": "0.7", "url": "MixingSurface-0.7.zip", "notes": "New: the SOLO buttons now solo (PAFL) the strip's channel on an SQ. Press again to switch it off. Solos made in other apps light the buttons too. If you use SOLO for SoftKeys, nothing changes."}
+{"version": "0.8", "url": "MixingSurface-0.8.zip", "notes": "New on an SQ: hold an input's knob for half a second to open that channel, then press knob 2, 3 or 4 to switch its EQ, gate or compressor on or off. Knob 1 goes back. Faders, MUTE and SOLO keep working while a channel is open."}

@@ -35,7 +35,7 @@ native() {   # native <port> <expected> [pretend SQ options]: reading names; not
   local OK=0; "$CACHE/ms-tests" --native $PORT $WANT || OK=1
   kill $FAKE 2>/dev/null || true
   [[ $OK == 0 ]] || exit 1
-  if grep -E "WRITE|SOLO" "$LOG"; then echo "FAIL: the app tried to change something on the SQ"; exit 1; fi
+  if grep -E "WRITE|SOLO|EQ|GATE|COMP" "$LOG"; then echo "FAIL: the app tried to change something on the SQ"; exit 1; fi
 }
 native 52331 ok
 native 52332 MS-208 --size 97400
@@ -56,6 +56,11 @@ MS_PROBE_NATIVE_PORT=52342 MixingSurface.app/Contents/MacOS/MixingSurface --sq-s
 [[ "$(grep SOLO "$CACHE/native-wrong.log" | tr '\n' ' ')" == "SOLO 2C 1 SOLO 2C 0 " ]] || { echo "FAIL: the solo test should send one on and one off"; exit 1; }
 [[ "$(grep SOLO "$CACHE/native-bridge.log" | tr '\n' ' ')" == "SOLO 00 1 SOLO 00 0 SOLO 01 1 SOLO 01 0 " ]] || { echo "FAIL: the app sent other solos"; exit 1; }
 echo "solo: ok"
+MS_PROBE_NATIVE_PORT=52342 MixingSurface.app/Contents/MacOS/MixingSurface --sq-switch-test 127.0.0.1 ip45 eq gate comp > "$CACHE/switch.txt" || { cat "$CACHE/switch.txt"; echo "FAIL: switch test"; exit 1; }
+flips() { grep -E "^(EQ|GATE|COMP) " "$CACHE/native-$1.log" | tr '\n' ' '; }
+[[ "$(flips wrong)" == "EQ 2C 1 EQ 2C 0 GATE 2C 1 GATE 2C 0 COMP 2C 0 COMP 2C 1 " ]] || { echo "FAIL: the switch test should flip each once and put it back"; exit 1; }
+[[ "$(flips bridge)" == "EQ 00 1 GATE 00 1 COMP 00 1 GATE 00 0 " ]] || { echo "FAIL: the app sent other switches"; exit 1; }
+echo "switches: ok"
 probe 52342 "64 of 65 match"; grep -q "Ip 3: .* muted" "$CACHE/probe.txt"; echo "probe finds a difference: ok"
 kill $NATIVE $MIDI $WRONG 2>/dev/null || true
 if grep -h WRITE "$CACHE"/native-*.log; then echo "FAIL: the app tried to change something on the SQ"; exit 1; fi

@@ -4,7 +4,7 @@
 
 Menu bar app: Behringer X-Touch Extender (USB, Mackie mode) controls an Allen & Heath SQ or CQ, one at a time (bought for an SQ-Rack and a CQ-18T). Swift + AppKit, `swiftc`, no packages. If it stops, the mix stays as it is and the mixer's own screen still works.
 
-**Status 2026-12-13: v0.7, built and tested against pretend mixers only. Never run with a real SQ, CQ or Extender (it was on order). Not for a gig until section 6 passes.**
+**Status 2026-12-13: v0.8, built and tested against pretend mixers only. Never run with a real SQ, CQ or Extender (it was on order). Not for a gig until section 6 passes.**
 
 ## 2. Where it runs
 
@@ -80,10 +80,10 @@ PA and headphones **off or down**. In order:
 - Turn SOLO → SoftKeys on by default; a SoftKey can recall a scene.
 - Let the CQ switch to linear taper by itself. 0 dB in linear numbers is about +6 on audio taper.
 - Show an alert inside a `DispatchQueue.main` block; it freezes the faders. Use `outsideMainQueue`.
-- Add a message that changes something to `NativeRequest`, until that control has been checked on a real mixer. Solo is the only one so far.
+- Add a message that changes something to `NativeRequest`, until that control has been checked on a real mixer. Solo and the EQ, gate and compressor switches are the only ones so far.
 - Reuse or renumber an `MS-` code. New ones go in `Errors.swift` and `ERRORS.md`.
 
-## 9. Full control, like MixPad or Mixing Station (started: names, colours, meters, solo)
+## 9. Full control, like MixPad or Mixing Station (started: names, colours, meters, solo, EQ/gate/comp switches)
 
 The documented MIDI protocol stops at levels, mutes, pans, sends, scenes and SoftKeys. EQ, dynamics, preamps, names and meters need the private protocol MixPad uses (TCP 51326 plus UDP). Allen & Heath doesn't publish it and a firmware update could change it. Checked 2026-12-13:
 
@@ -116,7 +116,6 @@ Done: connect, read one snapshot of every value, show names and colours, leave (
 - Message `15`, sent while connecting, holds the mixer's user profiles. The saved capture includes it, so never share or commit one.
 - FX units are in kind 07: eight units of 18 values from 468. In unit 1, values 0-2 follow what goes in and 3 and 4 come out as FX return 1 left and right (the reverb matched what it added to two auxes). All four are checked: a tone sent to FX 1-4 at 0, -5.8, -10.3 and -15.2 dB read 1.6, -4.0, -8.7 and -13.4 going in, with a return from each.
 - Scale: a tone raised in steps read up to +4.5 dB with nothing clipping, so 0 dB isn't full scale. Allen & Heath's support pages say 0 dB on the meters is -18 dBFS and the Pk light is at -3 dBFS, so `MCU.meterStep` lights clip at +15. Seeing the Extender's clip light and the SQ's Pk light come on together is **not checked**.
-- Block +173 (the notes' PEQ on) went from 1 to 0 between two captures while only that one byte changed.
 
 **Solo (PAFL), the first control that writes (v0.7).** `F7 08 15 0C <place> 00 <1 or 0> 00`. Switched on and off for ST3 on the SQ-5: it lit on the mixer and was heard in the headphones.
 
@@ -125,6 +124,19 @@ Done: connect, read one snapshot of every value, show names and colours, leave (
 - **Not checked:** soloing anything but an input (auxes, FX returns and LR use the same message and should work); what the mixer's own PAFL keys send; whether an app that connects while a solo is on is told about it.
 - `--sq-solo-test <address> <channel id>` switches one solo on for 3 seconds and off, and listens on a second connection for the mixer passing it on. Passing it on isn't proof the light came on, so look at the mixer too. The shortened version that's in the app now has only run against the pretend SQ.
 
+**EQ, gate and compressor on/off (v0.8).** Flipped one at a time on ST3 on the SQ-5 and put back; each time only the expected byte changed and the rest of the snapshot stayed the same.
+
+| | Message (`<v>` is 1 or 0) | In the channel's block |
+|---|---|---|
+| EQ | `F7 38 11 1A <place> 00 <v> 00` | +173 |
+| Gate | `F7 08 0F 0C <place> 00 <v> 00` | +121 |
+| Compressor | `F7 08 13 0C <place> 00 <v> 00` | +302 |
+
+- Like solo, the mixer passes the same bytes to every other app and doesn't answer the sender. Unlike solo, the snapshot has them, so the app takes its state from there and only switches from a state the mixer has reported.
+- Holding a knob for half a second opens the channel (`Controller.opened`). Because of that the pan centres when the knob is let go, not when it's pressed (on an SQ).
+- Offered on inputs only, the one kind tried. Other places have these bytes too, but FX returns and mixes don't all have a gate or compressor, so try each kind first.
+- `--sq-switch-test <address> <channel id> <eq|gate|comp>...` flips each for 3 seconds, puts it back, checks the whole snapshot and stops at the first surprise.
+
 Still to do on an SQ-Rack: the same probe (PA down, MixingSurface quit).
 
 `MixingSurface.app/Contents/MacOS/MixingSurface --sq-probe <address> [MIDI channel]`
@@ -132,4 +144,4 @@ Still to do on an SQ-Rack: the same probe (PA down, MixingSurface quit).
 - MS-208 means its snapshot is a different size, so the positions have to be worked out again from the saved file.
 - The saved file (`~/Library/Logs/MixingSurface-probe-….txt`, one line per message: seconds, tcp kind or udp, hex) holds channel names: never commit one.
 
-Next: one control at a time, checked against MixPad. Compressor, gate and PEQ switches come next, being easy to see and undo. Ask before trying any of them on a real mixer. Keep MIDI for the faders until the private link has proved itself. Ask before anything that switches 48V or jumps preamp gain.
+Next: one control at a time, checked against MixPad. Next are continuous ones on the open channel's knobs: gate and compressor threshold, then HPF, then EQ bands. Ask before trying any of them on a real mixer. Keep MIDI for the faders until the private link has proved itself. Ask before anything that switches 48V or jumps preamp gain.

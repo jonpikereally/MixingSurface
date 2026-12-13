@@ -2,7 +2,8 @@
 """A pretend SQ for the mixer's own protocol (TCP 51326), reading side only.
 
 Written from the notes in hrueger/allen-heath-sq-tools, not from the app's code.
-It's strict: anything except the known read requests and solo is logged as
+It's strict: anything except the known read requests, solo and the
+EQ, gate and compressor switches is logged as
 WRITE, and test.sh fails if that ever happens. Solos are logged as SOLO and
 passed on to the other apps but not back to the sender, as a real SQ-5 does.
 
@@ -20,6 +21,8 @@ log = open(opt("--log", os.devnull), "w", buffering=1)
 def msg(kind, body=b""): return struct.pack("<BBI", 0x7F, kind, len(body)) + body
 def level(db): return struct.pack("<H", 0 if db is None else int(0x8000 + db * 256))
 
+SWITCHES = {b"\x38\x11\x1a": ("EQ", 173), b"\x08\x0f\x0c": ("GATE", 121), b"\x08\x13\x0c": ("COMP", 302)}
+switched = {(0x2C, 302): 1}          # input 45's compressor starts on
 apps, lock = {}, threading.Lock()         # connected and past the greeting; one writer at a time
 def tell(c, data):
     with lock: c.sendall(data)
@@ -40,6 +43,8 @@ def everything():
     for i in range(12): channel(0x58 + i, b"WedgeA" if i == 0 else b"", 0)
     channel(0x68, b"Main", 0)
     b[884 + 16:884 + 21] = b"\xff\x00\xff\x00\x01"          # input 1 is purple
+    for (place, at), on in switched.items(): b[884 + place * 336 + at] = on
+    if "--stuck" in sys.argv: b[884 + 0x2C * 336 + 173] = 0
     if "--wrong" in sys.argv: b[884 + 2 * 336 + 332] = 2
     return bytes(b[:size]) + bytes(max(0, size - len(b)))
 
@@ -52,6 +57,9 @@ def serve(c):
                 if buf[0] == 0xF7 and len(buf) < 8: break
                 if buf[:4] == bytes.fromhex("f708150c") and buf[5] == 0 and buf[6] < 2 and buf[7] == 0:
                     log.write(f"SOLO {buf[4]:02X} {buf[6]}\n"); relay(c, buf[:8]); buf = buf[8:]; continue
+                if buf[0] == 0xF7 and buf[1:4] in SWITCHES and buf[5] == 0 and buf[6] < 2 and buf[7] == 0:
+                    name, at = SWITCHES[buf[1:4]]
+                    switched[buf[4], at] = buf[6]; log.write(f"{name} {buf[4]:02X} {buf[6]}\n"); relay(c, buf[:8]); buf = buf[8:]; continue
                 if buf[0] != 0x7F: log.write("WRITE " + buf[:8].hex() + "\n"); buf = buf[8:] if buf[0] == 0xF7 else b""; continue
                 kind, n = buf[1], struct.unpack("<I", buf[2:6])[0]
                 if len(buf) < 6 + n: break

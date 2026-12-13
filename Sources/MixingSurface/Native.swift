@@ -9,6 +9,34 @@ import Network
 /// `NativeRequest` is everything the app can say on this connection. Only the
 /// controls at the end change anything on the mixer, and one is added only
 /// after it has been tried on a real one.
+/// On/off switches on an SQ input, all tried on a real SQ-5.
+enum SQSwitch: String, CaseIterable {
+    case eq, gate, comp
+
+    var name: String {
+        switch self {
+        case .eq: return "EQ"
+        case .gate: return "Gate"
+        case .comp: return "Comp"
+        }
+    }
+    /// Where its 0 or 1 is in a channel's block of the snapshot.
+    var offset: Int {
+        switch self {
+        case .eq: return 173
+        case .gate: return 121
+        case .comp: return 302
+        }
+    }
+    fileprivate var code: [UInt8] {
+        switch self {
+        case .eq: return [0x38, 0x11, 0x1A]
+        case .gate: return [0x08, 0x0F, 0x0C]
+        case .comp: return [0x08, 0x13, 0x0C]
+        }
+    }
+}
+
 enum NativeRequest: Equatable {
     case meterPort(UInt16)      // where to send meters; also opens the conversation
     case ack
@@ -18,6 +46,7 @@ enum NativeRequest: Equatable {
     case more(UInt8)            // 0D, 11, 0F: three follow-ups MixPad sends
     case stillHere
     case solo(place: UInt8, on: Bool)       // PAFL: what the engineer hears, not the mix
+    case flip(SQSwitch, place: UInt8, on: Bool)
 
     static let followUps: [NativeRequest] = [.more(0x0D), .more(0x11), .more(0x0F)]
 
@@ -31,6 +60,7 @@ enum NativeRequest: Equatable {
         case .more(let k): return frame(k)
         case .stillHere: return frame(0x03)
         case .solo(let place, let on): return [0xF7, 0x08, 0x15, 0x0C, place, 0x00, on ? 1 : 0, 0x00]
+        case .flip(let s, let place, let on): return [0xF7] + s.code + [place, 0x00, on ? 1 : 0, 0x00]
         }
     }
     private func frame(_ kind: UInt8, _ body: [UInt8] = []) -> [UInt8] {
@@ -126,6 +156,33 @@ struct SQSnapshot {
         guard f.kind == 0xF7, b.count == 7, b[1] == 0x15, b[2] == 0x0C, b[4] == 0, b[5] < 2, b[6] == 0, let c = channel(at: Int(b[3])) else { return nil }
         return (c, b[5] == 1)
     }
+
+    /// An EQ, gate or compressor switched somewhere else.
+    static func flipped(_ f: NativeFrame) -> (SQSwitch, Channel, Bool)? {
+        let b = f.body
+        guard f.kind == 0xF7, b.count == 7, b[4] == 0, b[5] < 2, b[6] == 0,
+              let s = SQSwitch.allCases.first(where: { $0.code.dropFirst().elementsEqual(b[1...2]) }), let c = channel(at: Int(b[3])) else { return nil }
+        return (s, c, b[5] == 1)
+    }
+    /// For every input, by channel id.
+    var switches: [String: [SQSwitch: Bool]] {
+        var out: [String: [SQSwitch: Bool]] = [:]
+        for c in MixerModel.sq.channels {
+            guard case .input = c else { continue }
+            for s in SQSwitch.allCases { out[c.id, default: [:]][s] = isOn(s, c) }
+        }
+        return out
+    }
+
+    /// nil if the byte isn't a plain 0 or 1.
+    func isOn(_ s: SQSwitch, _ c: Channel) -> Bool? {
+        guard let p = Self.place(c), Self.places.contains(p) else { return nil }
+        let v = b[884 + p * 336 + s.offset]
+        return v < 2 ? v == 1 : nil
+    }
+    /// For finding out where something is kept.
+    func differences(from o: SQSnapshot) -> [Int] { b.indices.filter { b[$0] != o.b[$0] } }
+    func byte(_ i: Int) -> UInt8 { b[i] }
 
     func name(_ place: Int) -> String {
         let field = b[(884 + place * 336)..<(884 + place * 336 + 16)].prefix { $0 != 0 }
@@ -263,9 +320,13 @@ final class NativeReader {
     /// False if it can't be sent: no such channel here, or the mixer hasn't
     /// sent a snapshot this app understands.
     @discardableResult
-    func solo(_ c: Channel, _ on: Bool) -> Bool {
+    func solo(_ c: Channel, _ on: Bool) -> Bool { change(c) { .solo(place: $0, on: on) } }
+    @discardableResult
+    func flip(_ s: SQSwitch, _ c: Channel, _ on: Bool) -> Bool { change(c) { .flip(s, place: $0, on: on) } }
+
+    private func change(_ c: Channel, _ request: (UInt8) -> NativeRequest) -> Bool {
         guard !finished, case .success? = result, let p = SQSnapshot.place(c).flatMap(UInt8.init(exactly:)) else { return false }
-        send(.solo(place: p, on: on))
+        send(request(p))
         return true
     }
 
