@@ -16,6 +16,7 @@ final class Bridge {
     private var names: NativeReader?
     private var namesAgain: DispatchWorkItem?
     private var namesFailed = 0
+    private var keeping = false
     private var clock: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     static let silentAfter: TimeInterval = 5
@@ -69,10 +70,18 @@ final class Bridge {
             defaults.set(newValue, forKey: "readsNames")
             stopNames()
             controller.mixerLabels = [:]
-            if newValue, controller.mixerOnline { readNames() }
+            if controller.mixerOnline { readNames() }
             onChange()
         }
     }
+
+    /// Levels on the Extender's meters. While it's plugged in this keeps one of
+    /// the mixer's app connections open.
+    var showsMeters: Bool {
+        get { mixer == .sq && (defaults.object(forKey: "showsMeters") as? Bool ?? true) }
+        set { defaults.set(newValue, forKey: "showsMeters"); onChange() }        // the next tick acts on it
+    }
+    private var listens: Bool { showsMeters && controller.surfaceOnline }
 
     private func stopNames() {
         namesAgain?.cancel(); namesAgain = nil
@@ -81,33 +90,42 @@ final class Bridge {
         clear(.namesNotRead); clear(.namesUnknownFormat)
     }
 
-    /// Connects for a moment, reads the names and leaves.
+    /// Connects for a moment, reads the names and leaves; or stays, for meters.
     private func readNames(after delay: TimeInterval = 0) {
-        guard readsNames, !mixerAddress.isEmpty else { return }
-        namesAgain?.cancel()
+        namesAgain?.cancel(); namesAgain = nil
+        keeping = listens
+        guard readsNames || keeping, !mixerAddress.isEmpty else { names?.cancel(); names = nil; return }
         let w = DispatchWorkItem { [weak self] in
-            guard let self, self.readsNames else { return }
+            guard let self, self.readsNames || self.listens else { return }
             self.names?.cancel()
             let r = NativeReader(host: self.mixerAddress, port: self.namesPort) { [weak self] result in
                 guard let self else { return }
                 self.names = nil
                 switch result {
-                case .success(let s):
-                    self.namesFailed = 0
-                    self.clear(.namesNotRead); self.clear(.namesUnknownFormat)
-                    self.controller.mixerLabels = s.labels
-                    self.onChange()
+                case .success(let s): self.namesRead(s)
                 case .failure(let e):
                     self.namesFailed += 1
                     // Another firmware won't change its mind; a busy mixer might.
-                    if e.code == .namesNotRead, self.namesFailed < 3 { self.readNames(after: 5) } else { self.report(e) }
+                    if e.code == .namesNotRead, self.namesFailed < 3 { return self.readNames(after: 5) }
+                    self.report(e)
+                    if e.code == .namesNotRead, self.keeping { self.readNames(after: 30) }
                 }
             }
+            r.keeps = self.keeping
+            r.onSnapshot = { [weak self] in self?.namesRead($0) }
+            r.onMeter = { [weak self] in if let m = SQMeters($0) { self?.controller.metersHeard(m) } }
             self.names = r
             r.start()
         }
         namesAgain = w
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: w)
+    }
+
+    private func namesRead(_ s: SQSnapshot) {
+        namesFailed = 0
+        clear(.namesNotRead); clear(.namesUnknownFormat)
+        let l = readsNames ? s.labels : [:]
+        if l != controller.mixerLabels { controller.mixerLabels = l; onChange() }
     }
     var namesPort = NativeReader.port           // changed by the tests
 
@@ -127,7 +145,7 @@ final class Bridge {
         controller.toMixer = { [weak self] in self?.link.send($0, key: $1) }
         controller.toSurface = { [weak self] in self?.surface.send($0, key: $1) }
         controller.onChange = { [weak self] in self?.onChange() }
-        controller.onScene = { [weak self] in self?.readNames(after: 1.5) }      // a scene can rename channels
+        controller.onScene = { [weak self] in if let self, !self.keeping { self.readNames(after: 1.5) } }      // a scene can rename channels
 
         link.onUp = { [weak self] in
             guard let self else { return }
@@ -169,6 +187,7 @@ final class Bridge {
     private func connectMixer() {
         for c in [ErrorCode.mixerUnreachable, .mixerSilent, .mixerBusy, .badAddress, .noAddress, .localNetworkDenied] { clear(c) }
         silentRestarts = 0
+        stopNames()                                 // the address may be another mixer's
         if mixerAddress.isEmpty { link.stop(); report(AppError(.noAddress)) } else { link.start(host: mixerAddress) }
         onChange()
     }
@@ -188,6 +207,7 @@ final class Bridge {
     private func tick() {
         controller.tick()
         if controller.mixerOnline {
+            if listens != keeping { namesFailed = 0; readNames() }
             if controller.silentFor > Self.silentAfter {
                 report(AppError(.mixerSilent, "\(mixerAddress), MIDI channel \(midiChannel): no reply for \(Int(controller.silentFor)) seconds"))
                 silentRestarts += 1

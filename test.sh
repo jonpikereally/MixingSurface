@@ -10,6 +10,8 @@ mkdir -p "$CACHE"
 swiftc -target arm64-apple-macos13 -module-cache-path "$CACHE" -o "$CACHE/ms-tests" \
   Tests/main.swift $(ls Sources/MixingSurface/*.swift | grep -v -e main.swift)
 if [[ "$1" == "--dump" ]]; then "$CACHE/ms-tests" --dump $2; exit; fi
+# A failed test mustn't leave a pretend mixer running.
+trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
 talk() {     # talk <name> <port> <what the test gets> -- <what the pretend mixer gets>
   local NAME=$1 PORT=$2 PIPE="$CACHE/fake-$1.in" LOG="$CACHE/fake-$1.log"; shift 2
   local -a TEST; while [[ $1 != -- ]]; do TEST+=("$1"); shift; done; shift

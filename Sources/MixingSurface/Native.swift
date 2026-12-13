@@ -148,8 +148,37 @@ struct SQSnapshot {
     }
 }
 
+/// One packet of the SQ's meters, sent about 25 times a second. Of the six
+/// kinds, 16 (hex) has one live level per strip: 7F 16, 32-bit length, then
+/// 16-bit values in threes: left, both sides, something unused here. Levels are
+/// before the fader. Inputs 1-48 come first and LR is at 72 and 73. The 24 in
+/// between should be the auxes, but which is which hasn't been checked.
+struct SQMeters {
+    static let kind: UInt8 = 0x16, size = 6 + 1168
+    private let b: [UInt8]
+
+    init?(_ packet: [UInt8]) {
+        guard packet.count == Self.size, packet[0] == 0x7F, packet[1] == Self.kind,
+              Int(packet[2]) | Int(packet[3]) << 8 == Self.size - 6, packet[4] == 0, packet[5] == 0 else { return nil }
+        b = packet
+    }
+
+    func db(_ c: Channel) -> Double? {
+        let block: Int
+        switch c {
+        case .input(let n) where (1...48).contains(n): block = n - 1
+        case .lr: block = 72
+        default: return nil
+        }
+        func value(_ i: Int) -> Double { (Double(Int(b[6 + i * 2]) | Int(b[7 + i * 2]) << 8) - 0x8000) / 256 }
+        return max(value(block * 3), value(block * 3 + 1))
+    }
+}
+
 /// Connects, reads one snapshot and leaves, so it doesn't hold one of the
-/// mixer's app connections during a show. Callbacks arrive on the main thread.
+/// mixer's app connections for nothing. With `keeps` it stays for the meters
+/// and a fresh snapshot every second, and `done` only reports why it ended.
+/// Callbacks arrive on the main thread.
 final class NativeReader {
     static let port: UInt16 = 51326
     static let patience: TimeInterval = 10
@@ -158,6 +187,9 @@ final class NativeReader {
     var onFrame: (NativeFrame) -> Void = { _ in }
     var onMeter: ([UInt8]) -> Void = { _ in }
     var stay: TimeInterval = 0
+    var keeps = false
+    var onSnapshot: (SQSnapshot) -> Void = { _ in }
+    static let silence: TimeInterval = 6
 
     private(set) var handshake = NativeHandshake()
     private let done: (Result<SQSnapshot, AppError>) -> Void
@@ -170,6 +202,7 @@ final class NativeReader {
     private var result: Result<SQSnapshot, AppError>?
     private var timers: [Timer] = []
     private var finished = false
+    private var lastHeard = ProcessInfo.processInfo.systemUptime
 
     init(host: String, port: UInt16 = NativeReader.port, done: @escaping (Result<SQSnapshot, AppError>) -> Void) {
         self.host = host; portNumber = port; self.done = done
@@ -194,7 +227,7 @@ final class NativeReader {
             }
         }
         c.start(queue: queue)
-        after(Self.patience) { $0.fail("no full answer within \(Int(Self.patience)) seconds (reached step \($0.handshake))") }
+        after(Self.patience) { if $0.result == nil { $0.fail("no full answer within \(Int(Self.patience)) seconds (reached step \($0.handshake))") } }
     }
 
     func cancel() { finished = true; close() }
@@ -223,6 +256,7 @@ final class NativeReader {
     }
 
     private func heard(_ f: NativeFrame) {
+        lastHeard = ProcessInfo.processInfo.systemUptime
         onFrame(f)
         if let r = handshake.heard(f) {
             send(r)
@@ -231,16 +265,23 @@ final class NativeReader {
                 keepAlive()
             }
         }
-        guard handshake.isDone, f.kind == 0x04, f.body.count > 50_000, result == nil else { return }
+        guard handshake.isDone, f.kind == 0x04, f.body.count > 50_000, result == nil || keeps else { return }
         let r: Result<SQSnapshot, AppError> = SQSnapshot(f.body).map { .success($0) }
             ?? .failure(AppError(.namesUnknownFormat, "\(f.body.count) bytes, version \(handshake.version)"))
         result = r
+        if keeps, case .success(let s) = r { onSnapshot(s); return }
         if stay > 0 { after(stay) { $0.finish(r) } } else { finish(r) }
     }
 
-    private func keepAlive() { after(1) { $0.send(.stillHere); $0.keepAlive() } }
+    private func keepAlive() {
+        after(1) {
+            if $0.keeps, ProcessInfo.processInfo.systemUptime - $0.lastHeard > Self.silence { return $0.fail("nothing heard for \(Int(Self.silence)) seconds") }
+            $0.timers.removeAll { !$0.isValid }
+            $0.send(.stillHere); $0.keepAlive()
+        }
+    }
 
-    private func fail(_ why: String) { finish(result ?? .failure(AppError(.namesNotRead, "\(host):\(portNumber): \(why)"))) }
+    private func fail(_ why: String) { finish((keeps ? nil : result) ?? .failure(AppError(.namesNotRead, "\(host):\(portNumber): \(why)"))) }
 
     private func finish(_ r: Result<SQSnapshot, AppError>) {
         guard !finished else { return }
@@ -259,7 +300,7 @@ final class NativeReader {
     deinit { close() }
 
     /// The conversation starts with a port for meters, so there has to be one.
-    /// Outside the probe nothing reads it, and it's closed after a moment.
+    /// When only names are wanted nothing reads it, and it's closed after a moment.
     private func openUDP() -> UInt16 {
         let s = socket(AF_INET, SOCK_DGRAM, 0)
         guard s >= 0 else { return 0 }
@@ -270,7 +311,7 @@ final class NativeReader {
             p.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(s, $0, size) == 0 && getsockname(s, $0, &size) == 0 }
         }
         guard ok else { Darwin.close(s); return 0 }
-        guard stay > 0 else { udp = s; return UInt16(bigEndian: a.sin_port) }
+        guard stay > 0 || keeps else { udp = s; return UInt16(bigEndian: a.sin_port) }
         let source = DispatchSource.makeReadSource(fileDescriptor: s, queue: .main)
         source.setEventHandler { [weak self] in
             var buf = [UInt8](repeating: 0, count: 2048)

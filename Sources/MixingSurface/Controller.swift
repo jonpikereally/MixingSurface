@@ -51,6 +51,10 @@ final class Controller {
     private var parser = MIDIParser()
     private var surfaceParser = MIDIParser()
     private var reader = NRPNReader(channel: 1)
+    /// Highest meter step since the last tick, what was last sent, and clip lights to put out.
+    private var peak = Array(repeating: 0, count: MCU.strips)
+    private var metered = Array(repeating: 0, count: MCU.strips)
+    private var clipped: [Int: TimeInterval] = [:]
 
     static let refreshEvery: TimeInterval = 2
     static let asksPerTick = 12
@@ -181,6 +185,27 @@ final class Controller {
         for (i, n) in notes where n.until <= t { notes[i] = nil; repaint = true }
         if let f = flash, f.until <= t { flash = nil; repaint = true }
         if repaint { paint() }
+        if surfaceOnline { sendMeters() }
+    }
+
+    // MARK: - Meters
+
+    func metersHeard(_ m: SQMeters) {
+        guard surfaceOnline, model == .sq else { return }
+        for i in 0..<MCU.strips {
+            if let c = target(i)?.channel, let db = m.db(c) { peak[i] = max(peak[i], MCU.meterStep(db: db)) }
+        }
+    }
+
+    private func sendMeters() {
+        for i in 0..<MCU.strips {
+            let p = peak[i]
+            peak[i] = 0
+            if p > 0 || metered[i] > 0 { toSurface(MCU.meter(i, p), "v\(i)") }
+            metered[i] = p
+            if p == MCU.clip { clipped[i] = now() + 1.5 }
+            else if let off = clipped[i], off <= now() { clipped[i] = nil; toSurface(MCU.meter(i, MCU.clipOff), "c\(i)") }
+        }
     }
 
     // MARK: - Extender

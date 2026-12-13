@@ -61,15 +61,21 @@ def serve(c):
     stop = threading.Event()
     def send_meters():
         u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        # Kind 16: threes of 16-bit levels. Input 1 at -10 (both sides -9), LR at -20, the rest silent.
+        v = [0x1201] * 584
+        v[0], v[1], v[72 * 3], v[72 * 3 + 1] = (0x8000 - n * 256 for n in (10, 9, 20, 20))
+        meters = msg(0x16, struct.pack("<584H", *v))
         while not stop.wait(0.05):
-            try: u.sendto(bytes(400), ("127.0.0.1", client))
+            try: u.sendto(msg(0x06, bytes(1056)), ("127.0.0.1", client)); u.sendto(meters, ("127.0.0.1", client))
             except OSError: return
     threading.Thread(target=send_meters, daemon=True).start()
     try:
         # A live change arrives first, then big blocks in awkward pieces.
         data = bytes.fromhex("f707070c00000100") + msg(0x0E, bytes(8200)) + msg(0x04, bytes(300)) + msg(0x04, everything()) + msg(0x08, bytes(5407)) + msg(0x19)
         for i in range(0, len(data), 1337): c.sendall(data[i:i + 1337])
-        while True: need([0x03])
+        while True:
+            need([0x03])
+            c.sendall(msg(0x04, everything()))         # as a real SQ-5 does
     finally: stop.set()
 
 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

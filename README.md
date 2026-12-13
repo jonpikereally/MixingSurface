@@ -41,17 +41,17 @@ Each of the 8 layers has 8 strips: any input, group, FX return, LR, aux, FX send
 
 ## Limits
 
-These come from the mixers' MIDI protocols, which don't include them:
+Most of these are things the mixers' MIDI protocols don't include:
 
 - no channel names on a CQ (type them in Settings)
-- no meters
+- no meters on a CQ, and on an SQ none yet for auxes, FX returns or DCAs
 - no PAFL/solo
 
 A CQ accepts only one network MIDI connection at a time, so close Allen & Heath's MIDI Control app or anything else using it. On a CQ, pan to a pair of outputs works when they're linked and Follow Main LR Pan is off.
 
-## Channel names and colours from an SQ
+## Names, colours and meters from an SQ
 
-The displays show the mixer's own names and colours. What you set in Settings wins, and you can turn this off there. It uses the SQ's undocumented control protocol, the one SQ MixPad uses. The app only reads from it, connects for a moment and leaves. Checked on an SQ-5; not yet on an SQ-Rack, which should be the same.
+The displays show the mixer's own names and colours, and the Extender's meters show the level of inputs and LR, before the fader. What you set in Settings wins, and you can turn each of these off there. It uses the SQ's undocumented control protocol, the one SQ MixPad uses. The app only reads from it. While the Extender is plugged in it keeps one of the mixer's app connections open for the meters; otherwise it connects for a moment and leaves. Reading is checked on an SQ-5; not yet on an SQ-Rack, which should be the same.
 
 To check your own mixer, with MixingSurface quit:
 
@@ -59,7 +59,7 @@ To check your own mixer, with MixingSurface quit:
 MixingSurface.app/Contents/MacOS/MixingSurface --sq-probe 192.168.1.60
 ```
 
-Use your SQ's address. It changes nothing on the mixer. It finds the MIDI channel, lists the names and colours, compares levels and mutes with the documented MIDI protocol, and saves what the mixer sent to `~/Library/Logs`. That file includes your channel names, so look before you share it.
+Use your SQ's address. It changes nothing on the mixer. It finds the MIDI channel, lists the names, colours and loudest levels, compares levels and mutes with the documented MIDI protocol, and saves what the mixer sent to `~/Library/Logs`. That file includes your channel names, so look before you share it.
 
 The message format comes from the notes in [allen-heath-sq-tools](https://github.com/hrueger/allen-heath-sq-tools) (MIT).
 

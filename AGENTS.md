@@ -4,7 +4,7 @@
 
 Menu bar app: Behringer X-Touch Extender (USB, Mackie mode) controls an Allen & Heath SQ or CQ, one at a time (bought for an SQ-Rack and a CQ-18T). Swift + AppKit, `swiftc`, no packages. If it stops, the mix stays as it is and the mixer's own screen still works.
 
-**Status 2026-12-13: v0.4, built and tested against pretend mixers only. Never run with a real SQ, CQ or Extender (it was on order). Not for a gig until section 6 passes.**
+**Status 2026-12-13: v0.5, built and tested against pretend mixers only. Never run with a real SQ, CQ or Extender (it was on order). Not for a gig until section 6 passes.**
 
 ## 2. Where it runs
 
@@ -13,7 +13,7 @@ Menu bar app: Behringer X-Touch Extender (USB, Mackie mode) controls an Allen & 
 | Production | Mac app, Apple silicon, macOS 13+, bundle `com.jonpike.mixingsurface` |
 | Repo | github.com/jonpikereally/MixingSurface (public) |
 | Source of truth | This folder |
-| Settings | UserDefaults `readsNames` (on by default), `mixer` (sq or cq), `mixerAddress`, `midiChannel`, `faderLaw`, `extenderPort`; the CQ's end in `-cq`. Layers in `~/Library/Application Support/MixingSurface/`: `layout.json` and `layout-cq.json` |
+| Settings | UserDefaults `readsNames` and `showsMeters` (both on by default), `mixer` (sq or cq), `mixerAddress`, `midiChannel`, `faderLaw`, `extenderPort`; the CQ's end in `-cq`. Layers in `~/Library/Application Support/MixingSurface/`: `layout.json` and `layout-cq.json` |
 | Log | `~/Library/Logs/MixingSurface.log` |
 
 ## 3. Requirements
@@ -89,7 +89,7 @@ The documented MIDI protocol stops at levels, mutes, pans, sends, scenes and Sof
 
 | | Already mapped by others | Not mapped |
 |---|---|---|
-| SQ | Preamp gain, trim, pad, 48V, polarity, delay, HPF, gate, compressor, 4-band PEQ, inserts, PAFL, mute groups, scenes, talkback, names, colours | Meters (format unknown), FX settings. No mention of GEQ. Reading values on connect is only partly worked out. |
+| SQ | Preamp gain, trim, pad, 48V, polarity, delay, HPF, gate, compressor, 4-band PEQ, inserts, PAFL, mute groups, scenes, talkback, names, colours | FX settings. Meters weren't either; we worked out inputs and LR ourselves (below). No mention of GEQ. Reading values on connect is only partly worked out. |
 | CQ | Names, faders, mutes, input and output meters (tested by its author on a CQ-20B) | Everything else. Needs captures of CQ MixPad talking to a real CQ. |
 
 - SQ source: https://github.com/hrueger/allen-heath-sq-tools (MIT), `packages/sq-api/FEATURES.md`. Worked out on an SQ-5 with firmware 1.6; not confirmed on an SQ-Rack (our own checks on an SQ-5 are below). It disagrees with itself in places (compressor ratio codes run both ways), so check each control.
@@ -103,8 +103,14 @@ Done: connect, read one snapshot of every value, show names and colours, leave (
 - The snapshot is 97376 bytes, as in the notes. Names are right, and levels agree with documented MIDI on every channel that answers. No channel was muted, so the mute bit is only checked for "not muted".
 - Colour: after the 16-byte name come R, G, B, 0, then 1 if a colour was picked. The eight SQ colours are the Extender's eight.
 - MIDI doesn't answer for the right half of a stereo pair, or for auxes beyond the mixer's bus setup. Asking again doesn't help. Those strips show "...".
-- The mixer sends a whole new snapshot about once a second, after each `03`. So `03` may be "send me everything" and not only a keepalive.
-- Meters arrive by UDP, six kinds (06 07 09 16 17 18), each about 25 times a second: `7F kind length32`, then 16-bit values, 0x8000 = 0 dB, 256 per dB, and -110 for silence. Kind 06 is 48 channels x 11 values. Columns 0-7 carry level even with the fader down, so they look pre-fader; 8-10 sit at fixed values (-19.9, 0.1, 0). Which tap each column is needs a capture with a known signal.
+- The mixer sends a whole new snapshot about once a second, after each `03`. So `03` may be "send me everything" and not only a keepalive. While the Extender is plugged in the app keeps the connection open for meters (`NativeReader.keeps`), so names and colours follow changes within a second; without it, it reads once and leaves.
+- Meters arrive by UDP, six kinds (06 07 09 16 17 18), each about 25 times a second: `7F kind length32`, then 16-bit values, 0x8000 = 0 dB, 256 per dB, and -110 for silence. Worked out by playing music into one stereo channel:
+  - **16** (the one the app uses): threes of left, both sides, unused. Threes 0-47 are the inputs, 72 and 73 are LR left and right, all before the fader. 48-71 should be the 12 mixes, left and right, but which is which is **not checked**: the test music went to no aux. From value 322 on it's the RTA.
+  - **18**: the same threes, as a peak hold of about half a second.
+  - **06**: 48 inputs x 11 values. 0-5 are this side, 6-7 both sides, all before the fader; 8-10 look like gain reduction.
+  - **07**: 32 blocks of 9, left and right of each bus. Blocks 24 and 25 are LR: values 1-5 are before its fader, 6 after it, 7 both sides.
+  - **17**: one slower value per input, about 5 dB under the peak.
+- Not found yet: FX return meters, and whether 0 dB means full scale. `MCU.meterStep` assumes it does, so a wrong guess lights the clip light early, not late.
 
 Still to do on an SQ-Rack: the same probe (PA down, MixingSurface quit).
 
@@ -113,4 +119,4 @@ Still to do on an SQ-Rack: the same probe (PA down, MixingSurface quit).
 - MS-208 means its snapshot is a different size, so the positions have to be worked out again from the saved file.
 - The saved file (`~/Library/Logs/MixingSurface-probe-….txt`, one line per message: seconds, tcp kind or udp, hex) holds channel names: never commit one.
 
-Next: meters, then one control at a time, checked against MixPad. Start with PAFL and the compressor and gate switches, which are easy to see and undo. Keep MIDI for the faders until the private link has proved itself. Ask before anything that switches 48V or jumps preamp gain.
+Next: aux and FX return meters (send a known signal to each and probe), then one control at a time, checked against MixPad. Start with PAFL and the compressor and gate switches, which are easy to see and undo. Keep MIDI for the faders until the private link has proved itself. Ask before anything that switches 48V or jumps preamp gain.

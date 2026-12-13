@@ -380,6 +380,31 @@ do {    // the SQ's own protocol: framing, connecting, reading
     var scenes = 0; r.c.onScene = { scenes += 1 }; r.c.mixerSent([0xC0, 0x05]); same(scenes, 1, "a scene asks for names again")
     r.c.use(.cq, layout: .standard(.cq)); check(r.c.mixerLabels.isEmpty, "names don't follow to another mixer")
 }
+do {    // meters
+    func packet(_ v: [Int: Double], kind: UInt8 = 0x16, values: Int = 584) -> [UInt8] {
+        var p: [UInt8] = [0x7F, kind, UInt8(values * 2 & 0xFF), UInt8((values * 2) >> 8), 0, 0]
+        for i in 0..<values { let w = Int(0x8000 + (v[i] ?? -110) * 256); p += [UInt8(w & 0xFF), UInt8(w >> 8)] }
+        return p
+    }
+    let m = SQMeters(packet([0: -10, 1: -9, 3: -30, 72 * 3 + 1: -20, 48 * 3: -5]))
+    same(m?.db(.input(1)), -9, "the louder of one side and both"); same(m?.db(.input(2)), -30, "input 2"); same(m?.db(.lr), -20, "LR")
+    same(m?.db(.input(48)), -110, "silence"); same(m?.db(.aux(1)), nil, "auxes aren't guessed"); same(m?.db(.dca(1)), nil, "a DCA has no meter")
+    check(SQMeters(packet([:], kind: 0x18)) == nil && SQMeters(packet([:], values: 583)) == nil && SQMeters([]) == nil, "other packets are ignored")
+    same([-110, -60, -20, -12, -3, -1.1, -1, 5].map(MCU.meterStep), [0, 1, 6, 9, 12, 12, 14, 14], "meter steps")
+    same(MCU.meter(2, 9), [0xD0, 0x29], "meter bytes")
+
+    let r = Rig(); r.up()
+    func sent() -> [[UInt8]] { defer { r.surface = [] }; r.c.tick(); return r.surface.filter { $0.1[0] == 0xD0 }.map(\.1) }
+    func hear(_ v: [Int: Double]) { if let m = SQMeters(packet(v)) { r.c.metersHeard(m) } }
+    _ = sent(); same(sent(), [], "silence sends nothing")
+    hear([0: -10]); hear([0: -50])
+    same(sent(), [[0xD0, 0x09]], "the loudest since the last tick")
+    same(sent(), [[0xD0, 0x00]], "then down"); same(sent(), [], "then quiet")
+    hear([72 * 3: 0]); same(sent(), [[0xD0, 0x7E]], "LR clips on strip 8")
+    r.time += 1; _ = sent(); r.time += 1; same(sent(), [[0xD0, 0x7F]], "the clip light goes out")
+    r.c.show(layer: 1); hear([0: -10, 7 * 3: -10]); same(sent(), [[0xD0, 0x09]], "meters follow the layer")
+    r.c.surfaceDisconnected(); hear([7 * 3: -10]); same(sent(), [], "nothing without an Extender")
+}
 print("offline: \(passed) passed, \(failures) failed")
 
 // MARK: The SQ's own protocol, over TCP
@@ -429,6 +454,17 @@ if let i = CommandLine.arguments.firstIndex(of: "--bridge"), CommandLine.argumen
         wait(4) { b.controller.mixerLabels["lr"]?.name == "Main" }
         same(b.controller.views().first?.top, "Vox", "bridge: the mixer's names are on the displays")
         check(b.problems[.namesNotRead] == nil, "bridge: no names problem")
+        var meters: Set<[UInt8]> = []
+        b.controller.toSurface = { m, _ in if m[0] == 0xD0 { meters.insert(m) } }
+        b.controller.surfaceConnected()
+        wait(4) { meters.contains([0xD0, 0x0A]) && meters.contains([0xD0, 0x76]) }
+        check(meters.contains([0xD0, 0x0A]) && meters.contains([0xD0, 0x76]), "bridge: input 1 and LR meters reach the Extender")
+        wait(8) { false }                           // past every time limit on the connection
+        meters = []; wait(1) { meters.contains([0xD0, 0x0A]) }
+        check(meters.contains([0xD0, 0x0A]) && b.problems.keys.allSatisfy { $0 != .namesNotRead }, "bridge: the meters keep coming")
+        b.showsMeters = false; wait(0.3) { false }; meters = []; wait(0.5) { false }
+        check(!meters.contains([0xD0, 0x0A]), "bridge: meters stop when turned off")
+        UserDefaults.standard.removeObject(forKey: "showsMeters")
     }
     if cq {
         same(b.midiChannel, 1, "bridge: a CQ is always on channel 1")

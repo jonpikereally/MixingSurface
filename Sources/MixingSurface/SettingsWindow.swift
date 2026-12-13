@@ -9,6 +9,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     private let layerPicker = NSPopUpButton(), layerName = NSTextField()
     private var strips: [NSPopUpButton] = [], names: [NSTextField] = [], colours: [NSPopUpButton] = [], buses: [NSPopUpButton] = []
     private let readNames = NSButton(checkboxWithTitle: "Read channel names and colours from the SQ", target: nil, action: nil)
+    private let meters = NSButton(checkboxWithTitle: "Show the SQ's levels on the Extender's meters", target: nil, action: nil)
     private let softKeys = NSButton(checkboxWithTitle: "", target: nil, action: nil)
 
     init(bridge: Bridge) {
@@ -69,6 +70,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         for i in 0..<MCU.strips {
             let s = NSPopUpButton(), n = NSTextField(), c = NSPopUpButton(), b = NSPopUpButton()
             c.addItems(withTitles: ["Automatic"] + Layout.colours)
+            c.widthAnchor.constraint(equalToConstant: 140).isActive = true
             for p in [s, c, b] { p.tag = i; p.target = self }
             s.action = #selector(stripChanged(_:)); c.action = #selector(colourChanged(_:)); b.action = #selector(busChanged(_:))
             n.tag = i; n.delegate = self
@@ -85,6 +87,9 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         readNames.target = self; readNames.action = #selector(readNamesChanged)
         stack.addArrangedSubview(readNames)
         stack.addArrangedSubview(label("Uses the mixer's own protocol, which Allen & Heath doesn't document. It only reads, and what you set here wins.", small: true))
+        meters.target = self; meters.action = #selector(metersChanged)
+        stack.addArrangedSubview(meters)
+        stack.addArrangedSubview(label("For inputs and LR, before the fader. Uses one of the mixer's app connections while the Extender is plugged in.", small: true))
         softKeys.target = self; softKeys.action = #selector(softKeysChanged)
         stack.addArrangedSubview(softKeys)
         stack.addArrangedSubview(label("Check what your SoftKeys do before turning this on: one that recalls a scene would do it from a SOLO button.", small: true))
@@ -112,7 +117,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         mixerNote.stringValue = m == .sq
             ? "The channel and fader law are on the SQ under Utility → General → MIDI."
             : "The CQ always uses MIDI channel 1. Leave the fader law on Automatic, which means audio taper on a CQ."
-        readNames.isEnabled = m == .sq
+        readNames.isEnabled = m == .sq; meters.isEnabled = m == .sq
         channel.isEnabled = m.fixedMIDIChannel == nil
     }
 
@@ -137,6 +142,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         layerPicker.selectItem(at: picked)
         refreshLayer()
         readNames.state = bridge.readsNames ? .on : .off
+        meters.state = bridge.showsMeters ? .on : .off
         softKeys.state = bridge.layout.soloPressesSoftKeys ? .on : .off
     }
 
@@ -174,6 +180,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     @objc private func colourChanged(_ p: NSPopUpButton) { relabel(p.tag) }
     @objc private func busChanged(_ p: NSPopUpButton) { bridge.layout.buses[p.tag] = p.selectedItem?.representedObject as? String ?? "" }
     @objc private func readNamesChanged() { bridge.readsNames = readNames.state == .on }
+    @objc private func metersChanged() { bridge.showsMeters = meters.state == .on }
     @objc private func softKeysChanged() { bridge.layout.soloPressesSoftKeys = softKeys.state == .on }
 
     private func relabel(_ i: Int) {

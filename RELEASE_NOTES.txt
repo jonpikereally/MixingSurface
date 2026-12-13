@@ -1,1 +1,1 @@
-Channel names and colours now come from the SQ by itself (checked on an SQ-5). Set your own in Settings, or turn it off there. The SQ check also finds the MIDI channel.
+New: the Extender's meters show input and LR levels from an SQ. Names and colours now follow changes on the mixer while the Extender is plugged in. Turn either off in Settings.
