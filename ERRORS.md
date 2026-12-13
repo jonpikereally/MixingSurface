@@ -1,0 +1,36 @@
+# MixingSurface error codes
+
+**Getting help from an AI assistant:** in MixingSurface, click the ⚠️ Problem row (or the error alert), press **Copy Error Details**, and paste that into the assistant together with a link to this page.
+
+Every error the app, its installer or its updater shows has a code. Codes are never reused.
+
+| Code | What happened | What to try |
+|---|---|---|
+| MS-101 | No update source is set. | Set one with “Update Source…” in the menu, or leave it empty to use the built-in source. |
+| MS-102 | The update source isn't a web link or a file path. | Set one with “Update Source…” in the menu, or leave it empty to use the built-in source. |
+| MS-103 | Couldn't reach the update source. | Check your internet connection and try again. |
+| MS-104 | The update server returned an error. | Try again in a few minutes. If it keeps happening, download the latest version from GitHub. |
+| MS-105 | The update information is damaged or in the wrong format. | The published update is broken. Download the latest version from GitHub instead. |
+| MS-106 | Couldn't download the update. | Try again in a few minutes. If it keeps happening, download the latest version from GitHub. |
+| MS-107 | Couldn't unpack the downloaded update. | The published update is broken. Download the latest version from GitHub instead. |
+| MS-108 | The downloaded update doesn't contain MixingSurface. | The published update is broken. Download the latest version from GitHub instead. |
+| MS-109 | The downloaded update is a different app. | The published update is broken. Download the latest version from GitHub instead. |
+| MS-110 | The downloaded update is damaged. | The published update is broken. Download the latest version from GitHub instead. |
+| MS-111 | Couldn't start installing the update. | Make sure MixingSurface is in ~/Applications and that the folder isn't locked, then try again. |
+| MS-112 | Installing the update failed, so the previous version was kept. | Make sure MixingSurface is in ~/Applications and that the folder isn't locked, then try again. |
+| MS-113 | The download was an older version than the update announced, so nothing was installed. | GitHub was still serving a cached copy. Wait five minutes and choose Check for Updates again. |
+| MS-201 | No SQ address is set yet. | Choose Settings… in the menu and enter the SQ's IP address. It's on the mixer's network settings screen, under Utility. |
+| MS-202 | Can't connect to the SQ. | Check that the SQ is on, that this Mac is on the same network, and that the address in Settings… matches the one on the mixer. MixingSurface keeps trying. |
+| MS-203 | The SQ is connected but isn't answering. | Check that the MIDI channel in Settings… matches the SQ's (Utility → General → MIDI). MixingSurface keeps trying. |
+| MS-204 | The SQ address isn't a valid IP address. | Enter it as four numbers with dots, such as 192.168.1.60, in Settings…. |
+| MS-205 | macOS is blocking MixingSurface from the local network. | Turn MixingSurface on in System Settings → Privacy & Security → Local Network, then choose Reconnect. |
+| MS-206 | The SQ keeps closing the connection. | Another app or device may be using the SQ's MIDI connection over the network. Quit it, then choose Reconnect. Otherwise MixingSurface tries again every 15 seconds. |
+| MS-301 | Couldn't start CoreMIDI. | Quit and reopen MixingSurface. If it keeps happening, restart the Mac. |
+| MS-302 | The X-Touch Extender isn't connected to this Mac. | Switch the Extender on, connect it by USB, and check it's in MC mode with the USB interface (hold SELECT on channel 1 while switching it on). If it has an unusual name, pick it under Extender Port in the menu. |
+| MS-303 | Sending a message to the X-Touch Extender failed. | Unplug the Extender's USB cable, plug it back in, and choose Reconnect. |
+| MS-501 | The saved layout couldn't be read, so the standard layout is in use. | The old file was kept as layout-unreadable.json in ~/Library/Application Support/MixingSurface. Set the layout up again in Settings…, or send that file to whoever helps you. |
+| MS-502 | The layout couldn't be saved. | Check that the disk isn't full and that ~/Library/Application Support is writable, then change something in Settings… to save again. |
+| MS-999 | Something unexpected went wrong. | Quit and reopen MixingSurface. If it keeps happening, copy the details and ask for help. |
+| MS-601 | The installer couldn't copy the app into ~/Applications. | Check ~/Applications exists and isn't locked, then run the installer again. |
+| MS-602 | The installer couldn't sign the app for this Mac. | Run the installer again; if it repeats, run `xattr -cr ~/Applications/MixingSurface.app` first. |
+| MS-603 | The app was installed but couldn't be opened. | Open it from ~/Applications yourself. |

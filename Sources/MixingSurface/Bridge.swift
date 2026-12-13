@@ -1,0 +1,150 @@
+import Foundation
+
+/// Joins the parts: settings, the network link, the Extender's MIDI port and
+/// the controller. Everything here runs on the main thread.
+final class Bridge {
+    let controller = Controller()
+    let link = SQLink()
+    let surface = SurfaceMIDI()
+    var onChange: () -> Void = {}
+    private(set) var problems: [ErrorCode: AppError] = [:]
+
+    private let defaults = UserDefaults.standard
+    private var ticker: Timer?
+    private var surfaceMissingSince: TimeInterval?
+    private var silentRestarts = 0
+    private var clock: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    static let silentAfter: TimeInterval = 5
+    static let missingAfter: TimeInterval = 4
+
+    var mixerAddress: String {
+        get { defaults.string(forKey: "mixerAddress") ?? "" }
+        set {
+            let v = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard v != mixerAddress else { return }
+            defaults.set(v, forKey: "mixerAddress")
+            connectMixer()
+        }
+    }
+    var midiChannel: Int {
+        get { let c = defaults.integer(forKey: "midiChannel"); return (1...16).contains(c) ? c : 1 }
+        set {
+            guard newValue != midiChannel else { return }
+            defaults.set(newValue, forKey: "midiChannel")
+            controller.midiChannel = midiChannel
+            link.restart(after: 0.1)
+        }
+    }
+    /// Nil is automatic.
+    var faderLaw: FaderLaw? {
+        get { defaults.string(forKey: "faderLaw").flatMap(FaderLaw.init(rawValue:)) }
+        set { defaults.set(newValue?.rawValue, forKey: "faderLaw"); controller.lawChoice = newValue }
+    }
+    var extenderPort: String? {
+        get { defaults.string(forKey: "extenderPort") }
+        set { defaults.set(newValue, forKey: "extenderPort"); surface.exactName = newValue }
+    }
+    var layout: Layout {
+        get { controller.layout }
+        set {
+            guard newValue != controller.layout else { return }
+            controller.layout = newValue
+            do { try LayoutStore.save(newValue); clear(.layoutNotSaved); clear(.layoutUnreadable) }
+            catch { report(AppError(wrapping: error, as: .layoutNotSaved)) }
+        }
+    }
+
+    func start() {
+        controller.midiChannel = midiChannel
+        controller.lawChoice = faderLaw
+        do { controller.layout = try LayoutStore.load() }
+        catch { LayoutStore.setAside(); report(AppError(wrapping: error, as: .layoutUnreadable)) }
+
+        controller.toMixer = { [weak self] in self?.link.send($0, key: $1) }
+        controller.toSurface = { [weak self] in self?.surface.send($0, key: $1) }
+        controller.onChange = { [weak self] in self?.onChange() }
+
+        link.onUp = { [weak self] in
+            guard let self else { return }
+            ErrorReporter.note("SQ connected")
+            for c in [ErrorCode.mixerUnreachable, .localNetworkDenied, .badAddress, .noAddress] { self.clear(c) }
+            self.controller.mixerConnected()
+        }
+        link.onDown = { [weak self] in
+            ErrorReporter.note("SQ disconnected")
+            self?.controller.mixerDisconnected()
+        }
+        link.onBytes = { [weak self] in self?.controller.mixerSent($0) }
+        link.onProblem = { [weak self] in self?.report($0) }
+
+        surface.onBytes = { [weak self] in self?.controller.surfaceSent($0) }
+        surface.onSendError = { [weak self] in self?.report($0) }
+        surface.onConnectionChange = { [weak self] in self?.surfaceChanged() }
+        surface.exactName = extenderPort
+        surfaceMissingSince = clock
+        do { try surface.start() } catch { report(AppError(wrapping: error, as: .midiFailed)) }
+        connectMixer()
+        ticker = Timer.common(0.05) { [weak self] in self?.tick() }
+    }
+
+    private func connectMixer() {
+        for c in [ErrorCode.mixerUnreachable, .mixerSilent, .mixerBusy, .badAddress, .noAddress, .localNetworkDenied] { clear(c) }
+        silentRestarts = 0
+        if mixerAddress.isEmpty { link.stop(); report(AppError(.noAddress)) } else { link.start(host: mixerAddress) }
+        onChange()
+    }
+
+    private func surfaceChanged() {
+        if surface.isConnected {
+            surfaceMissingSince = nil
+            clear(.extenderNotFound); clear(.extenderSendFailed)
+            controller.surfaceConnected()
+        } else {
+            surfaceMissingSince = clock
+            controller.surfaceDisconnected()
+        }
+        onChange()
+    }
+
+    private func tick() {
+        controller.tick()
+        if controller.mixerOnline {
+            if controller.silentFor > Self.silentAfter {
+                report(AppError(.mixerSilent, "\(mixerAddress), MIDI channel \(midiChannel): no reply for \(Int(controller.silentFor)) seconds"))
+                silentRestarts += 1
+                link.restart(after: min(Double(silentRestarts), 5))
+            } else if controller.askedSince == nil, silentRestarts > 0 || problems[.mixerBusy] != nil || problems[.mixerSilent] != nil {
+                silentRestarts = 0
+                clear(.mixerSilent); clear(.mixerBusy)
+            }
+        }
+        if let since = surfaceMissingSince, clock - since > Self.missingAfter, problems[.extenderNotFound] == nil, problems[.midiFailed] == nil {
+            report(AppError(.extenderNotFound, "MIDI ports: " + (SurfaceMIDI.portNames().joined(separator: ", ").nonEmpty ?? "none")))
+        }
+    }
+
+    func reconnect() {
+        surface.reconnect()
+        connectMixer()
+    }
+
+    /// Dark displays and buttons when the app quits. The faders don't move.
+    func stop() {
+        ticker?.invalidate(); ticker = nil
+        controller.surfaceDisconnected()            // lets go of any held SoftKey
+        for m in Controller.blank() where !(m.first.map { $0 & 0xF0 == 0xE0 } ?? true) { surface.sendNow(m) }
+        link.stop()
+    }
+
+    private func report(_ e: AppError) {
+        if problems[e.code] == nil { ErrorReporter.log(e) }     // once, not on every retry
+        problems[e.code] = e
+        onChange()
+    }
+    private func clear(_ c: ErrorCode) { if problems.removeValue(forKey: c) != nil { onChange() } }
+}
+
+extension String {
+    var nonEmpty: String? { isEmpty ? nil : self }
+}

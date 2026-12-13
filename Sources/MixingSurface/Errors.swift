@@ -1,0 +1,178 @@
+import AppKit
+
+/// Every failure a user can run into has a stable code, so it can be looked up
+/// on the error list (ERRORS.md) or pasted into an LLM. Add new codes here and
+/// to ERRORS.md together. Codes are never reused or renumbered.
+enum ErrorCode: String, CaseIterable {
+    // 1xx — updates
+    case noUpdateSource = "MS-101"
+    case badUpdateSource = "MS-102"
+    case updateSourceUnreachable = "MS-103"
+    case updateServerError = "MS-104"
+    case updateInfoMalformed = "MS-105"
+    case updateDownloadFailed = "MS-106"
+    case updateUnpackFailed = "MS-107"
+    case updateMissingApp = "MS-108"
+    case updateWrongApp = "MS-109"
+    case updateDamagedApp = "MS-110"
+    case updateInstallerFailed = "MS-111"
+    case updateSwapFailed = "MS-112"
+    case updateStale = "MS-113"
+    // 2xx — the SQ
+    case noAddress = "MS-201"
+    case mixerUnreachable = "MS-202"
+    case mixerSilent = "MS-203"
+    case badAddress = "MS-204"
+    case localNetworkDenied = "MS-205"
+    case mixerBusy = "MS-206"
+    // 3xx — the X-Touch Extender
+    case midiFailed = "MS-301"
+    case extenderNotFound = "MS-302"
+    case extenderSendFailed = "MS-303"
+    // 5xx — saved data
+    case layoutUnreadable = "MS-501"
+    case layoutNotSaved = "MS-502"
+    // 6xx — the installer script (release.sh)
+    // 9xx — anything else
+    case unexpected = "MS-999"
+
+    var summary: String {
+        switch self {
+        case .noUpdateSource: return "No update source is set."
+        case .badUpdateSource: return "The update source isn't a web link or a file path."
+        case .updateSourceUnreachable: return "Couldn't reach the update source."
+        case .updateServerError: return "The update server returned an error."
+        case .updateInfoMalformed: return "The update information is damaged or in the wrong format."
+        case .updateDownloadFailed: return "Couldn't download the update."
+        case .updateUnpackFailed: return "Couldn't unpack the downloaded update."
+        case .updateMissingApp: return "The downloaded update doesn't contain MixingSurface."
+        case .updateWrongApp: return "The downloaded update is a different app."
+        case .updateDamagedApp: return "The downloaded update is damaged."
+        case .updateInstallerFailed: return "Couldn't start installing the update."
+        case .updateSwapFailed: return "Installing the update failed, so the previous version was kept."
+        case .updateStale: return "The download was an older version than the update announced, so nothing was installed."
+        case .noAddress: return "No SQ address is set yet."
+        case .mixerUnreachable: return "Can't connect to the SQ."
+        case .mixerSilent: return "The SQ is connected but isn't answering."
+        case .badAddress: return "The SQ address isn't a valid IP address."
+        case .localNetworkDenied: return "macOS is blocking MixingSurface from the local network."
+        case .mixerBusy: return "The SQ keeps closing the connection."
+        case .midiFailed: return "Couldn't start CoreMIDI."
+        case .extenderNotFound: return "The X-Touch Extender isn't connected to this Mac."
+        case .extenderSendFailed: return "Sending a message to the X-Touch Extender failed."
+        case .layoutUnreadable: return "The saved layout couldn't be read, so the standard layout is in use."
+        case .layoutNotSaved: return "The layout couldn't be saved."
+        case .unexpected: return "Something unexpected went wrong."
+        }
+    }
+
+    var hint: String {
+        switch self {
+        case .noUpdateSource, .badUpdateSource: return "Set one with “Update Source…” in the menu, or leave it empty to use the built-in source."
+        case .updateSourceUnreachable: return "Check your internet connection and try again."
+        case .updateServerError, .updateDownloadFailed: return "Try again in a few minutes. If it keeps happening, download the latest version from GitHub."
+        case .updateInfoMalformed, .updateUnpackFailed, .updateMissingApp, .updateWrongApp, .updateDamagedApp: return "The published update is broken. Download the latest version from GitHub instead."
+        case .updateStale: return "GitHub was still serving a cached copy. Wait five minutes and choose Check for Updates again."
+        case .updateInstallerFailed, .updateSwapFailed: return "Make sure MixingSurface is in ~/Applications and that the folder isn't locked, then try again."
+        case .noAddress: return "Choose Settings… in the menu and enter the SQ's IP address. It's on the mixer's network settings screen, under Utility."
+        case .mixerUnreachable: return "Check that the SQ is on, that this Mac is on the same network, and that the address in Settings… matches the one on the mixer. MixingSurface keeps trying."
+        case .mixerSilent: return "Check that the MIDI channel in Settings… matches the SQ's (Utility → General → MIDI). MixingSurface keeps trying."
+        case .badAddress: return "Enter it as four numbers with dots, such as 192.168.1.60, in Settings…."
+        case .localNetworkDenied: return "Turn MixingSurface on in System Settings → Privacy & Security → Local Network, then choose Reconnect."
+        case .mixerBusy: return "Another app or device may be using the SQ's MIDI connection over the network. Quit it, then choose Reconnect. Otherwise MixingSurface tries again every 15 seconds."
+        case .midiFailed: return "Quit and reopen MixingSurface. If it keeps happening, restart the Mac."
+        case .extenderNotFound: return "Switch the Extender on, connect it by USB, and check it's in MC mode with the USB interface (hold SELECT on channel 1 while switching it on). If it has an unusual name, pick it under Extender Port in the menu."
+        case .extenderSendFailed: return "Unplug the Extender's USB cable, plug it back in, and choose Reconnect."
+        case .layoutUnreadable: return "The old file was kept as layout-unreadable.json in ~/Library/Application Support/MixingSurface. Set the layout up again in Settings…, or send that file to whoever helps you."
+        case .layoutNotSaved: return "Check that the disk isn't full and that ~/Library/Application Support is writable, then change something in Settings… to save again."
+        case .unexpected: return "Quit and reopen MixingSurface. If it keeps happening, copy the details and ask for help."
+        }
+    }
+}
+
+struct AppError: LocalizedError {
+    let code: ErrorCode
+    let details: String
+    init(_ code: ErrorCode, _ details: String = "") { self.code = code; self.details = details }
+    init(wrapping error: Error, as code: ErrorCode = .unexpected) {
+        if let e = error as? AppError { self = e } else { self.init(code, error.localizedDescription) }
+    }
+    var errorDescription: String? { "\(code.summary) (\(code.rawValue))" }
+}
+
+enum ErrorReporter {
+    static let listPage = "https://github.com/jonpikereally/MixingSurface/blob/main/ERRORS.md"
+    static let listRaw = "https://raw.githubusercontent.com/jonpikereally/MixingSurface/main/ERRORS.md"
+    static var hover: String { "Look this error code up on the MixingSurface error list: \(listPage)" }
+
+    /// A plain diagnostic note in the same log (no user content).
+    static func note(_ text: String) {
+        append("\(ISO8601DateFormatter().string(from: Date())) NOTE \(text)\n")
+    }
+
+    static var logURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/MixingSurface.log")
+    }
+
+    private static func append(_ line: String) {
+        let url = logURL
+        if let h = try? FileHandle(forWritingTo: url) {
+            h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close()
+        } else {
+            try? line.write(to: url, atomically: true, encoding: .utf8)
+        }
+    }
+
+    static func log(_ e: AppError) {
+        append("\(ISO8601DateFormatter().string(from: Date())) \(e.code.rawValue) \(e.code.summary) \(e.details)\n")
+    }
+
+
+    static func details(_ e: AppError) -> String {
+        """
+        MixingSurface error \(e.code.rawValue): \(e.code.summary)
+        Details: \(e.details.isEmpty ? "(none)" : e.details)
+        What to try: \(e.code.hint)
+        MixingSurface \(AppVersion.version) (built \(AppVersion.built)), macOS \(ProcessInfo.processInfo.operatingSystemVersionString)
+        Error list: \(listPage)
+        Plain-text list for AI assistants: \(listRaw)
+        """
+    }
+
+    static func show(_ e: AppError) { present(e, title: e.code.summary) }
+
+    /// Shows the error with its code. `actions` become extra buttons; returns
+    /// the index of the action picked, or nil.
+    @discardableResult
+    static func present(_ e: AppError, title: String, actions: [String] = []) -> Int? {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        let lead = title == e.code.summary ? "" : e.code.summary + "\n\n"
+        alert.informativeText = "\(lead)\(e.details.isEmpty ? "" : e.details + "\n\n")\(e.code.hint)\n\nError code: \(e.code.rawValue)"
+        alert.addButton(withTitle: "OK")
+        for a in actions { alert.addButton(withTitle: a) }
+        alert.addButton(withTitle: "Copy Error Details")
+        alert.addButton(withTitle: "Open Error List")
+        alert.layout()
+        alert.window.contentView?.toolTip = hover
+        addTooltips(alert.window.contentView)
+        let r = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        if r == actions.count + 1 {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(details(e), forType: .string)
+        } else if r == actions.count + 2 {
+            if let url = URL(string: listPage) { NSWorkspace.shared.open(url) }
+        } else if r >= 1 && r <= actions.count {
+            return r - 1
+        }
+        return nil
+    }
+
+    private static func addTooltips(_ view: NSView?) {
+        guard let view else { return }
+        if view is NSTextField { view.toolTip = hover }
+        view.subviews.forEach(addTooltips)
+    }
+}

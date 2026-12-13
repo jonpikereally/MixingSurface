@@ -1,0 +1,1 @@
+First version: faders, mutes, pan, eight layers and sends on faders for an X-Touch Extender and an SQ mixer.

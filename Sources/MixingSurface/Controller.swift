@@ -1,0 +1,342 @@
+import Foundation
+
+/// The logic between the Extender and the SQ. No networking, MIDI or clock in
+/// here: everything goes through closures, so the tests can drive it.
+///
+/// The rule that keeps it safe at a gig: the mixer is always right. A fader
+/// only sends once the mixer has told us that level, and only while a finger
+/// is on it. Connecting, changing layer or changing bus never sends a level.
+final class Controller {
+    var toMixer: (_ bytes: [UInt8], _ key: String?) -> Void = { _, _ in }
+    var toSurface: (_ bytes: [UInt8], _ key: String) -> Void = { _, _ in }
+    var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    var onChange: () -> Void = {}
+
+    var layout: Layout = .standard { didSet { if layout != oldValue { layoutChanged() } } }
+    var midiChannel = 1 { didSet { reader = NRPNReader(channel: midiChannel) } }
+    /// Nil works it out from what the mixer sends.
+    var lawChoice: FaderLaw? { didSet { updateLaw(); paint() } }
+    /// Ignore fader messages from a fader nobody is touching.
+    var needsTouch = true
+
+    private(set) var layer = 0
+    private(set) var bus: Bus?
+    private(set) var mixerOnline = false
+    private(set) var surfaceOnline = false
+    private(set) var values: [Param: Int] = [:]
+    /// Until a linear number turns up this stays on audio taper, whose numbers
+    /// are lower for the same dB: guessing wrong can only come out quieter.
+    private(set) var law: FaderLaw = .audio
+    private(set) var lastHeard: TimeInterval = 0
+    private(set) var askedSince: TimeInterval?
+
+    private var received: [Param: Int] = [:]
+    private var touched = Array(repeating: false, count: MCU.strips)
+    /// The strip changed job under a finger: wait for it to lift.
+    private var mustLift = Array(repeating: false, count: MCU.strips)
+    private var softKeyDown = Array(repeating: false, count: MCU.strips)
+    private var snapBack: [Int: TimeInterval] = [:]
+    /// Parameters we just set: the mixer's older answers are ignored until then.
+    private var held: [Param: TimeInterval] = [:]
+    private var toAsk: [Param] = []
+    private var nextRefresh: TimeInterval = 0
+    private var notes: [Int: (text: String, until: TimeInterval)] = [:]
+    private var flash: (text: String, until: TimeInterval)?
+    private var painter = SurfacePainter()
+    private var parser = MIDIParser()
+    private var surfaceParser = MIDIParser()
+    private var reader = NRPNReader(channel: 1)
+
+    static let refreshEvery: TimeInterval = 2
+    static let asksPerTick = 12
+    static let holdFor: TimeInterval = 0.35
+
+    struct Target: Equatable {
+        let channel: Channel
+        let level: Param, mute: Param
+        let pan: Param?
+    }
+
+    func target(_ strip: Int) -> Target? {
+        guard let c = layout.channel(layer: layer, strip: strip) else { return nil }
+        guard let bus else { return Target(channel: c, level: c.level, mute: c.mute, pan: c.pan) }
+        if c == .lr { return Target(channel: bus.master, level: bus.master.level, mute: bus.master.mute, pan: bus.master.pan) }
+        guard let send = c.send(to: bus) else { return nil }
+        return Target(channel: c, level: send, mute: c.mute, pan: c.pan(to: bus))
+    }
+
+    private var visible: [Param] {
+        let t = (0..<MCU.strips).compactMap(target)
+        var seen = Set<Param>()
+        return (t.map(\.level) + t.map(\.mute) + t.compactMap(\.pan)).filter { seen.insert($0).inserted }
+    }
+
+    // MARK: - Mixer
+
+    func mixerConnected() {
+        mixerOnline = true
+        values = [:]; received = [:]; held = [:]
+        parser.reset()
+        reader = NRPNReader(channel: midiChannel)
+        lastHeard = now(); askedSince = nil
+        liftTouched()
+        askVisible()
+        paint(); onChange()
+    }
+
+    func mixerDisconnected() {
+        guard mixerOnline else { return }
+        mixerOnline = false
+        values = [:]; received = [:]; held = [:]; toAsk = []
+        askedSince = nil
+        softKeyDown = Array(repeating: false, count: MCU.strips)
+        paint(); onChange()
+    }
+
+    func mixerSent(_ bytes: [UInt8]) {
+        guard mixerOnline else { return }
+        var changed = false, sceneChanged = false
+        parser.feed(bytes) { m in
+            if m.count == 2, m[0] == 0xC0 | UInt8((midiChannel - 1) & 0x0F) { sceneChanged = true; return }
+            guard let (p, v) = reader.read(m) else { return }
+            lastHeard = now(); askedSince = nil
+            received[p] = v
+            if held[p] != nil { return }
+            if values[p] != v { values[p] = v; changed = true }
+        }
+        if sceneChanged { askVisible() }
+        if changed { updateLaw(); paint(); onChange() }
+    }
+
+    /// The mixer has been asked for values and hasn't answered for this long.
+    var silentFor: TimeInterval { askedSince.map { now() - $0 } ?? 0 }
+
+    private func updateLaw() {
+        if let lawChoice { law = lawChoice; return }
+        let levels = (0..<MCU.strips).compactMap { target($0).flatMap { received[$0.level] } }
+        if let found = Levels.detect(levels) { law = found }
+    }
+
+    private func askVisible() {
+        guard mixerOnline else { return }
+        toAsk = visible.filter { held[$0] == nil }
+        nextRefresh = now() + Self.refreshEvery
+        askSome()
+    }
+
+    private func askSome() {
+        guard mixerOnline, !toAsk.isEmpty else { return }
+        for p in toAsk.prefix(Self.asksPerTick) { toMixer(NRPN.get(p, channel: midiChannel), "get\(p.number)") }
+        toAsk.removeFirst(min(Self.asksPerTick, toAsk.count))
+        if askedSince == nil { askedSince = now() }
+    }
+
+    private func set(_ p: Param, _ v: Int) {
+        values[p] = v
+        held[p] = now() + Self.holdFor
+        toMixer(NRPN.set(p, v, channel: midiChannel), "set\(p.number)")
+    }
+
+    // MARK: - Timer (about 20 times a second)
+
+    func tick() {
+        let t = now()
+        var repaint = false
+        if mixerOnline {
+            // A finger resting on a fader keeps its level ours.
+            for i in 0..<MCU.strips where touched[i] && !mustLift[i] {
+                if let p = target(i)?.level, held[p] != nil { held[p] = t + Self.holdFor }
+            }
+            let done = held.filter { $0.value <= t }.map(\.key)
+            for p in done { held[p] = nil }
+            if !done.isEmpty { toAsk = done.sorted() + toAsk.filter { !done.contains($0) } }
+            if t >= nextRefresh, toAsk.isEmpty { askVisible() } else { askSome() }
+        }
+        for (i, when) in snapBack where when <= t {
+            snapBack[i] = nil
+            if !touched[i] { painter.moved(i, to: nil); repaint = true }
+        }
+        for (i, n) in notes where n.until <= t { notes[i] = nil; repaint = true }
+        if let f = flash, f.until <= t { flash = nil; repaint = true }
+        if repaint { paint() }
+    }
+
+    // MARK: - Extender
+
+    func surfaceConnected() {
+        surfaceOnline = true
+        surfaceParser.reset()
+        painter.forget()
+        touched = Array(repeating: false, count: MCU.strips)
+        mustLift = touched
+        paint(); onChange()
+    }
+
+    func surfaceDisconnected() {
+        surfaceOnline = false
+        releaseSoftKeys()
+        touched = Array(repeating: false, count: MCU.strips)
+        mustLift = touched
+        onChange()
+    }
+
+    func surfaceSent(_ bytes: [UInt8]) {
+        surfaceParser.feed(bytes) { m in if let e = MCU.decode(m) { handle(e) } }
+    }
+
+    func handle(_ e: SurfaceEvent) {
+        switch e {
+        case .touch(let i, let down):
+            touched[i] = down
+            mustLift[i] = false
+            if !down { paint() }                        // the motor settles on the real level
+        case .fader(let i, let position):
+            moved(i, position)
+        case .mute(let i, let down):
+            guard down, mixerOnline, let p = target(i)?.mute, let v = values[p] else { return }
+            set(p, v == 0 ? 1 : 0)
+            paint()
+        case .knob(let i, let clicks):
+            guard mixerOnline, let p = target(i)?.pan, let v = values[p] else { return }
+            turnPan(i, p, Pan.turned(v, by: clicks))
+        case .knobPress(let i, let down):
+            guard down, mixerOnline, let p = target(i)?.pan, values[p] != nil else { return }
+            turnPan(i, p, Pan.centre)
+        case .rec(let i, let down):
+            if down { show(layer: i) }
+        case .select(let i, let down):
+            guard down, let b = layout.bus(i) else { return }
+            show(bus: bus == b ? nil : b)
+        case .solo(let i, let down):
+            if down {
+                guard layout.soloPressesSoftKeys, mixerOnline else { return }
+                softKeyDown[i] = true
+                toMixer(NRPN.softKey(i + 1, down: true, channel: midiChannel), nil)
+            } else if softKeyDown[i] {
+                softKeyDown[i] = false
+                toMixer(NRPN.softKey(i + 1, down: false, channel: midiChannel), nil)
+            }
+            paint()
+        }
+    }
+
+    private func moved(_ i: Int, _ position: Int) {
+        if needsTouch && !touched[i] {
+            // Nudged without a finger on it, or the motor reporting its own
+            // move. Put it back if it ends up somewhere else.
+            if let want = target(i).flatMap({ values[$0.level] }).map({ Levels.position(raw: $0, law: law) }),
+               abs(want - position) > 200 { snapBack[i] = now() + 0.5 } else { snapBack[i] = nil }
+            return
+        }
+        painter.moved(i, to: position)
+        guard mixerOnline, !mustLift[i], let p = target(i)?.level, let old = values[p] else {
+            if !touched[i] { snapBack[i] = now() + 0.5 }
+            return
+        }
+        let v = Levels.raw(position: position, law: law)
+        guard v != old else { return }
+        set(p, v)
+        paint()
+    }
+
+    private func turnPan(_ i: Int, _ p: Param, _ v: Int) {
+        set(p, v)
+        notes[i] = (Pan.text(v), now() + 1.5)
+        paint()
+    }
+
+    private func releaseSoftKeys() {
+        for i in 0..<MCU.strips where softKeyDown[i] {
+            softKeyDown[i] = false
+            if mixerOnline { toMixer(NRPN.softKey(i + 1, down: false, channel: midiChannel), nil) }
+        }
+    }
+
+    // MARK: - Layers and buses
+
+    func show(layer n: Int) {
+        guard layout.layers.indices.contains(n) else { return }
+        layer = n
+        say("Layer \(n + 1): \(layout.layers[n].name)")
+        jobsChanged()
+    }
+
+    func show(bus b: Bus?) {
+        bus = b
+        say(b.map { "Sends on faders: \(layout.name($0.master))" } ?? "Main mix")
+        jobsChanged()
+    }
+
+    private func layoutChanged() {
+        if let b = bus, !layout.buses.contains(b.id) { bus = nil }
+        jobsChanged()
+    }
+
+    /// The strips now control other things. Old values are dropped rather than
+    /// trusted, so the faders wait for fresh ones (a tenth of a second or so).
+    private func jobsChanged() {
+        liftTouched()
+        notes = [:]; snapBack = [:]
+        let keep = held
+        values = values.filter { keep[$0.key] != nil }
+        received = [:]
+        askVisible()
+        paint(); onChange()
+    }
+
+    private func liftTouched() { for i in 0..<MCU.strips where touched[i] { mustLift[i] = true } }
+
+    private func say(_ text: String) { flash = (text, now() + 1.2) }
+
+    // MARK: - Painting
+
+    func views() -> [StripView] {
+        let message: [String]? = {
+            let text = !mixerOnline ? "SQ not connected" : flash?.text
+            guard let text else { return nil }
+            let c = Array(String(text.prefix(56)).padding(toLength: 56, withPad: " ", startingAt: 0))
+            return (0..<MCU.strips).map { String(c[($0 * 7)..<($0 * 7 + 7)]) }
+        }()
+        return (0..<MCU.strips).map { i in
+            var v = StripView()
+            v.rec = i == layer
+            v.select = bus != nil && layout.bus(i) == bus
+            v.solo = softKeyDown[i]
+            if let t = target(i) {
+                v.top = layout.name(t.channel)
+                v.colour = layout.colour(t.channel)
+                if mixerOnline {
+                    v.mute = (values[t.mute] ?? 0) != 0
+                    if let p = t.pan, let pan = values[p] { v.ring = 1 + Int((Double(pan) / Double(Pan.full) * 10).rounded()) }
+                    if let raw = values[t.level] {
+                        let db = Levels.text(db: Levels.db(raw: raw, law: law))
+                        v.fader = Levels.position(raw: raw, law: law)
+                        v.bottom = db.count <= 5 && db != "-inf" ? db + "dB" : db
+                    } else { v.bottom = "..." }
+                    if let n = notes[i] { v.bottom = n.text }
+                }
+            } else {
+                v.fader = mixerOnline ? 0 : nil
+                // Keep the backlight on while a message runs across the strips.
+                v.colour = message == nil ? 0 : 7
+            }
+            if let message { v.bottom = message[i] }
+            return v
+        }
+    }
+
+    func paint() {
+        guard surfaceOnline else { return }
+        for (key, bytes) in painter.paint(views(), touched: touched) { toSurface(bytes, key) }
+    }
+
+    /// Menu "Resend Everything to the Extender".
+    func repaintAll() { painter.forget(); paint() }
+
+    /// Dark strips and buttons, for when the app quits. Motors stay put.
+    static func blank() -> [[UInt8]] {
+        var p = SurfacePainter()
+        return p.paint(Array(repeating: StripView(), count: MCU.strips),
+                       touched: Array(repeating: false, count: MCU.strips)).map(\.bytes)
+    }
+}

@@ -1,0 +1,343 @@
+import Foundation
+
+// Test runner: ./test.sh. Offline checks first, then a real TCP conversation
+// with Tests/fake_sq.py when a port is given.
+
+var passed = 0, failures = 0
+func check(_ ok: Bool, _ what: String) { if ok { passed += 1 } else { failures += 1; print("FAIL: \(what)") } }
+func same<T: Equatable>(_ a: T, _ b: T, _ what: String) { check(a == b, "\(what): got \(a), expected \(b)") }
+func hex(_ s: String) -> [UInt8] { s.split(separator: " ").compactMap { UInt8($0, radix: 16) } }
+func P(_ s: String) -> Param { let b = hex(s); return Param(Int(b[0]), Int(b[1])) }
+
+if CommandLine.arguments.contains("--dump") {
+    // Every parameter the app can use, for comparing with the document.
+    func p(_ kind: String, _ c: String, _ d: String, _ x: Param?) {
+        if let x { print(kind, c, d, String(format: "%02X %02X", x.msb, x.lsb)) }
+    }
+    for c in Channel.all {
+        p("mute", c.id, "-", c.mute); p("level", c.id, "main", c.level); p("pan", c.id, "main", c.pan)
+        for b in Bus.all { p("level", c.id, b.id, c.send(to: b)); p("pan", c.id, b.id, c.pan(to: b)) }
+    }
+    exit(0)
+}
+
+// MARK: Examples printed in the document
+same(NRPN.set(Channel.input(1).level, Levels.raw(db: 0, law: .linear), channel: 1), hex("B0 63 40 B0 62 00 B0 06 76 B0 26 5C"), "Ip1 to LR 0dB linear")
+// The document's linear examples for -12, -20 and -24 dB are 0.6 to 0.9 dB away
+// from its own table; the 0 dB ones agree. The app follows the table.
+same(NRPN.set(Channel.input(40).send(to: .aux(5))!, Levels.raw(db: 0, law: .linear), channel: 4), hex("B3 63 44 B3 62 1C B3 06 76 B3 26 5C"), "Ip40 to Aux5 0dB, Ch4")
+same(NRPN.set(Channel.input(36).send(to: .fx(3))!, Levels.raw(db: -12, law: .audio), channel: 14), hex("BD 63 4D BD 62 22 BD 06 3B BD 26 00"), "Ip36 to FX3 audio")
+same(NRPN.set(Channel.group(4).send(to: .aux(8))!, Levels.raw(db: -24, law: .audio), channel: 4), hex("B3 63 45 B3 62 2F B3 06 28 B3 26 40"), "Grp4 to Aux8 audio")
+same(NRPN.set(Channel.lr.mute, 0, channel: 1), hex("B0 63 00 B0 62 44 B0 06 00 B0 26 00"), "LR mute off")
+same(NRPN.get(Channel.input(1).level, channel: 1), hex("B0 63 40 B0 62 00 B0 60 7F"), "get Ip1 to LR")
+same(NRPN.softKey(7, down: true, channel: 5), hex("94 36 7F"), "SoftKey 7 down")
+same(NRPN.softKey(1, down: false, channel: 1), hex("80 30 00"), "SoftKey 1 up")
+same(Channel.input(24).pan(to: .aux(5))!, P("52 5C"), "Ip24 pan to Aux5")
+same(Channel.group(3).pan(to: .aux(2))!, P("55 1D"), "Grp3 balance to Aux2")
+check(Channel.group(12).send(to: .aux(1)) == nil && Channel.group(11).send(to: .aux(1)) != nil, "groups only feed the auxes the SQ allows")
+check(Set(Channel.all.map(\.id)).count == Channel.all.count && Channel.all.allSatisfy { Channel(id: $0.id) == $0 }, "channel ids")
+
+// MARK: Levels
+same(Levels.linear.count, 59, "linear table rows")
+same(Levels.audio.count, Levels.linear.count, "audio table rows")
+for law in [FaderLaw.linear, .audio] {
+    let t = law == .linear ? Levels.linear : Levels.audio
+    check(zip(t, t.dropFirst()).allSatisfy { $0.db < $1.db && $0.raw < $1.raw }, "\(law) table rises")
+    for (db, raw) in t {
+        same(Levels.raw(db: db, law: law), raw, "\(law) \(db) dB")
+        check(abs(Levels.db(raw: raw, law: law) - db) < 0.001, "\(law) back from \(db) dB")
+    }
+    var last = -1
+    for pos in 0...0x3FFF {
+        let r = Levels.raw(position: pos, law: law)
+        if r < last { check(false, "\(law) falls at \(pos)"); break }
+        last = r
+        if pos >= 200, abs(Levels.position(raw: r, law: law) - pos) > 64 { check(false, "\(law) position \(pos) comes back as \(Levels.position(raw: r, law: law))"); break }
+    }
+    same(Levels.raw(position: 0, law: law), 0, "\(law) bottom is off")
+    same(Levels.raw(position: 0x3FFF, law: law), t.last!.raw, "\(law) top is +10")
+    same(Levels.text(db: Levels.db(raw: 0, law: law)), "-inf", "\(law) off")
+}
+check(zip(Levels.linear, Levels.audio).allSatisfy { $0.raw > $1.raw }, "a wrong guess of audio taper is always quieter")
+same(Levels.detect([0, 0]), nil, "no levels, no guess")
+same(Levels.detect([0x62 << 7]), nil, "one level isn't enough for audio")
+same(Levels.detect([0x62 << 7, 0x2E << 7 | 0x40]), .audio, "audio found")
+same(Levels.detect([0x62 << 7, 0x76 << 7 | 0x5C]), .linear, "linear found")
+same(Pan.text(Pan.centre), "CTR", "pan centre"); same(Pan.text(0), "L100", "pan left"); same(Pan.text(Pan.full), "R100", "pan right")
+same(Pan.turned(Pan.centre - 30, by: 1), Pan.centre, "pan stops at the centre")
+same(Pan.turned(Pan.full, by: 5), Pan.full, "pan stops at the end")
+
+// MARK: Parser
+var parser = MIDIParser(), got: [[UInt8]] = []
+parser.feed(hex("B0 63 40 62 00 06 76 FE 26 5C F0 00 01")) { got.append($0) }
+parser.feed(hex("02 F8 F7 C0 05 90 10 7F F0 01 90 11 00")) { got.append($0) }
+same(got, [hex("B0 63 40"), hex("B0 62 00"), hex("B0 06 76"), hex("B0 26 5C"), hex("F0 00 01 02 F7"), hex("C0 05"), hex("90 10 7F"), hex("90 11 00")], "running status, real time, split SysEx")
+var reader = NRPNReader(channel: 1)
+check(reader.read(hex("B0 26 11")) == nil && reader.read(hex("B1 63 40")) == nil, "stray data ignored")
+same(SurfaceMIDI.bytes(fromUMP: [0x20E30A0B, 0x30160000, 0x66151200, 0x30314142, 0x00000000]), hex("E3 0A 0B F0 00 00 66 15 12 00 41 F7"), "UMP to bytes")
+
+// MARK: Extender messages
+same(MCU.decode(hex("E3 00 62")), .fader(3, 0x62 << 7), "fader"); same(MCU.decode(hex("E8 00 62")), nil, "no ninth fader")
+same(MCU.decode(hex("B0 11 03")), .knob(1, 3), "knob right"); same(MCU.decode(hex("B0 11 42")), .knob(1, -2), "knob left")
+same(MCU.decode(hex("90 68 7F")), .touch(0, true), "touch"); same(MCU.decode(hex("90 6F 00")), .touch(7, false), "let go")
+same(MCU.decode(hex("90 10 7F")), .mute(0, true), "mute"); same(MCU.decode(hex("80 18 40")), .select(0, false), "select up")
+same(MCU.text(2, row: 1, "Café"), hex("F0 00 00 66 15 12 46 43 61 66 65 20 20 20 F7"), "display text")
+same(MCU.text(0, row: 0, "Saxophone").count, 15, "long names are cut to 7")
+same(SurfaceMIDI.pick(["IAC", "X-Touch INT", "X-Touch-Ext"]), "X-Touch-Ext", "picks the Extender")
+same(SurfaceMIDI.pick(["IAC", "Morningstar MC6"]), nil, "nothing to pick")
+
+// MARK: Controller, with a clock and a mixer made of closures
+final class Rig {
+    let c = Controller()
+    var time: TimeInterval = 100
+    var mixer: [Param: Int] = [:]
+    var answers = true
+    var sets: [(Param, Int)] = []
+    var notes: [[UInt8]] = []
+    var surface: [(String, [UInt8])] = []
+    var law: FaderLaw
+    private var parser = MIDIParser(), sel = (0, 0), coarse = 0, replies: [UInt8] = []
+
+    init(law: FaderLaw = .linear) {
+        self.law = law
+        c.now = { [unowned self] in time }
+        c.toSurface = { [unowned self] in surface.append(($1, $0)) }
+        c.toMixer = { [unowned self] b, _ in
+            parser.feed(b) { m in
+                guard m[0] == 0xB0 else { notes.append(m); return }
+                switch m[1] {
+                case 0x63: sel.0 = Int(m[2]); case 0x62: sel.1 = Int(m[2]); case 0x06: coarse = Int(m[2])
+                case 0x26: let p = Param(sel.0, sel.1); mixer[p] = coarse << 7 | Int(m[2]); sets.append((p, coarse << 7 | Int(m[2])))
+                case 0x60 where answers:
+                    let p = Param(sel.0, sel.1)
+                    replies += NRPN.set(p, value(p), channel: 1)
+                default: break
+                }
+            }
+        }
+    }
+    func value(_ p: Param) -> Int {
+        if let v = mixer[p] { return v }
+        if p.msb < 0x10 { return 0 }
+        return p.msb >= 0x50 ? Pan.centre : Levels.raw(db: p.number % 2 == 0 ? -20 : 0, law: law)
+    }
+    func run(_ seconds: TimeInterval) {
+        let end = time + seconds
+        while time < end { time += 0.05; let r = replies; replies = []; if !r.isEmpty { c.mixerSent(r) }; c.tick() }
+    }
+    func up() { c.surfaceConnected(); c.mixerConnected(); run(0.5); surface = [] }
+    func change(_ p: Param, _ v: Int) { mixer[p] = v; c.mixerSent(NRPN.set(p, v, channel: 1)) }
+    func motors(_ i: Int) -> [Int] { surface.filter { $0.0 == "f\(i)" }.map { Int($0.1[2]) << 7 | Int($0.1[1]) } }
+    func db(_ p: Param) -> Double { Levels.db(raw: value(p), law: law) }
+}
+
+for law in [FaderLaw.linear, .audio] {
+    let r = Rig(law: law)
+    r.c.surfaceConnected()
+    check(r.c.views().map(\.bottom).joined().hasPrefix("SQ not connected"), "says the mixer is missing")
+    check(r.surface.allSatisfy { !$0.0.hasPrefix("f") }, "no motor moves without the mixer")
+    r.c.mixerConnected(); r.run(0.5)
+    same(r.sets.count, 0, "\(law): connecting sends no levels")
+    same(r.c.law, law, "\(law): taper worked out")
+    same(r.c.views()[7].top, "LR", "strip 8 is LR")
+    same(r.c.views()[7].bottom, r.db(Channel.lr.level) == 0 ? "0.0dB" : "-20.0dB", "\(law): LR level shown")
+    let ip1 = Channel.input(1).level
+    // a fader moved without a finger doesn't send, and is put back
+    r.surface = []
+    r.c.handle(.fader(0, 16000)); r.run(1)
+    same(r.sets.count, 0, "\(law): an untouched fader sends nothing")
+    same(r.motors(0).count, 1, "\(law): and is put back once")
+    // touched
+    r.surface = []
+    r.c.handle(.touch(0, true))
+    for p in stride(from: 6000, through: 12544, by: 64) { r.c.handle(.fader(0, p)) }
+    check(abs(r.db(ip1)) < 0.11, "\(law): fader at 0 dB sets 0 dB, got \(r.db(ip1))")
+    check(r.motors(0).isEmpty, "\(law): motor still while touched")
+    r.change(ip1, 0)                                            // a stale answer mid-move
+    check(r.c.values[ip1] != 0, "\(law): an old answer can't fight the finger")
+    r.mixer[ip1] = r.sets.last?.1
+    r.c.handle(.touch(0, false)); r.run(1)
+    check(r.motors(0).allSatisfy { abs($0 - 12544) <= 64 }, "\(law): no jump after letting go: \(r.motors(0))")
+    // somebody moves it at the mixer
+    r.surface = []
+    r.change(ip1, Levels.raw(db: -10, law: law))
+    same(r.motors(0).last.map { abs($0 - 0x3E << 7) < 64 }, true, "\(law): motor follows the mixer")
+    // mute
+    r.sets = []
+    r.c.handle(.mute(0, true)); r.c.handle(.mute(0, false))
+    check(r.sets.count == 1 && r.sets[0] == (Channel.input(1).mute, 1), "\(law): mute on")
+    check(r.c.views()[0].mute, "mute light on"); r.run(1)
+    r.change(Channel.input(1).mute, 0); check(!r.c.views()[0].mute, "mute light follows the mixer")
+    // pan
+    r.sets = []
+    r.c.handle(.knob(0, -5)); same(r.c.views()[0].bottom, "L5", "pan shown while turning")
+    r.run(2); check(r.c.views()[0].bottom.contains("dB"), "then the level again")
+    r.c.handle(.knobPress(0, true)); same(r.mixer[Channel.input(1).level.offset(0x800)], Pan.centre, "press centres the pan")
+}
+
+do {    // layers and sends
+    let r = Rig(); r.up()
+    r.c.handle(.touch(2, true)); r.c.handle(.fader(2, 9000)); r.sets = []
+    r.c.handle(.rec(1, true))
+    same(r.c.layer, 1, "REC 2 picks layer 2")
+    r.run(0.5)
+    r.c.handle(.fader(2, 15000))
+    same(r.sets.count, 0, "a finger left on a fader can't move the new layer's channel")
+    r.c.handle(.touch(2, false)); r.run(0.2); r.c.handle(.touch(2, true)); r.c.handle(.fader(2, 15000))
+    same(r.sets.last?.0, Channel.input(10).level, "after lifting, it controls the new channel")
+    r.c.handle(.touch(2, false)); r.run(1)
+    check(r.c.views()[1].rec && !r.c.views()[0].rec, "REC light shows the layer")
+    r.c.handle(.select(2, true)); same(r.c.bus, .aux(3), "SELECT 3 picks Aux 3")
+    same(r.c.views().map(\.bottom).joined().trimmingCharacters(in: .whitespaces), "Sends on faders: Aux 3", "says so")
+    r.run(1.5); r.sets = []
+    r.c.handle(.touch(0, true)); r.c.handle(.fader(0, 10000)); r.c.handle(.touch(0, false))
+    same(r.sets.last?.0, Channel.input(8).send(to: .aux(3)), "fader 1 is now Ip 8's send")
+    r.c.handle(.mute(7, true)); same(r.sets.last?.0, Channel.aux(3).mute, "strip 8 is the Aux 3 master")
+    r.run(1)
+    r.c.handle(.rec(7, true)); r.run(0.5)
+    same(r.c.views()[0].fader, 0, "DCAs have no sends, so their strips rest")
+    r.sets = []; r.c.handle(.touch(0, true)); r.c.handle(.fader(0, 9000)); r.c.handle(.mute(0, true)); r.c.handle(.touch(0, false))
+    same(r.sets.count, 0, "and send nothing")
+    r.c.handle(.select(2, true)); same(r.c.bus, nil, "SELECT again goes back to LR")
+    r.run(0.5); r.sets = []; r.c.handle(.mute(0, true)); same(r.sets.last?.0, Channel.dca(1).mute, "DCA 1 mute")
+}
+
+do {    // before the mixer has answered
+    let r = Rig(); r.answers = false
+    r.c.surfaceConnected(); r.c.mixerConnected(); r.run(1)
+    r.c.handle(.touch(0, true)); r.c.handle(.fader(0, 16000)); r.c.handle(.mute(0, true)); r.c.handle(.knob(0, 5)); r.c.handle(.touch(0, false))
+    same(r.sets.count, 0, "nothing is sent until the mixer has said where it is")
+    r.run(6); check(r.c.silentFor > 5, "silence is noticed")
+    r.answers = true; r.run(3); same(r.c.silentFor < 1, true, "and forgotten when it answers")
+    r.c.mixerDisconnected(); r.surface = []
+    r.c.handle(.touch(0, true)); r.c.handle(.fader(0, 100)); r.c.handle(.touch(0, false)); r.run(1)
+    same(r.sets.count, 0, "nothing is sent while disconnected")
+    r.mixer[Channel.input(1).level] = Levels.raw(db: 5, law: .linear)
+    r.c.mixerConnected(); r.run(0.5)
+    same(r.sets.count, 0, "reconnecting sends nothing")
+    check(r.motors(0).last ?? 0 > 14000, "faders move to the mixer's levels after reconnecting")
+}
+
+do {    // a scene, and a change nobody announced
+    let r = Rig(); r.up()
+    r.mixer[Channel.input(3).level] = 0
+    r.c.mixerSent([0xC0, 0x05]); r.run(0.2)
+    same(r.c.views()[2].bottom, "-inf", "a scene change is read back at once")
+    r.mixer[Channel.input(4).mute] = 1; r.run(2.5)
+    check(r.c.views()[3].mute, "unannounced changes turn up within 2 seconds")
+    // the taper setting is switched at the mixer
+    r.law = .audio; r.mixer = [:]; r.run(2.5)
+    same(r.c.law, .audio, "notices the mixer's taper changing")
+}
+
+do {    // SoftKeys
+    let r = Rig(); r.up()
+    r.c.handle(.solo(0, true)); r.c.handle(.solo(0, false)); same(r.notes.count, 0, "SOLO does nothing by default")
+    r.c.layout.soloPressesSoftKeys = true
+    r.c.handle(.solo(1, true)); r.c.handle(.solo(1, false))
+    same(r.notes, [hex("90 31 7F"), hex("80 31 00")], "SOLO 2 presses SoftKey 2")
+    r.c.handle(.solo(1, true)); r.c.surfaceDisconnected(); same(r.notes.last, hex("80 31 00"), "unplugging lets go of a held SoftKey")
+}
+
+do {    // painting
+    let r = Rig(); r.c.surfaceConnected(); r.c.mixerConnected(); r.run(0.5)
+    r.surface = []; r.run(10)
+    same(r.surface.count, 0, "nothing is sent to the Extender when nothing changes")
+    r.c.repaintAll(); check(r.surface.count > 50, "resend sends everything")
+    check(r.surface.allSatisfy { $0.1.dropFirst().dropLast($0.1[0] == 0xF0 ? 1 : 0).allSatisfy { $0 < 0x80 } }, "all data bytes are 7-bit")
+}
+
+do {    // layout file
+    let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory()).appendingPathComponent("ms-test-\(UUID().uuidString)")
+    let f = dir.appendingPathComponent("layout.json")
+    var l = Layout.standard
+    l.labels["ip1"] = .init(name: "Vox", colour: 1)
+    do {
+        same(try LayoutStore.load(from: f), .standard, "no file gives the standard layout")
+        try LayoutStore.save(l, to: f); same(try LayoutStore.load(from: f), l, "layout saved and loaded")
+        same(l.name(.input(1)), "Vox", "name"); same(l.colour(.input(1)), 1, "colour"); same(l.name(.input(2)), "Ip 2", "default name")
+        try Data("{oops".utf8).write(to: f)
+        do { _ = try LayoutStore.load(from: f); check(false, "a damaged layout is reported") }
+        catch { same((error as? AppError)?.code, .layoutUnreadable, "a damaged layout is reported") }
+        LayoutStore.setAside(f)
+        check(FileManager.default.fileExists(atPath: dir.appendingPathComponent("layout-unreadable.json").path), "and kept")
+    } catch { check(false, "layout file: \(error)") }
+    try? FileManager.default.removeItem(at: dir)
+    let short = Layout(layers: [.init(name: "x", strips: ["ip1", "nope"])], buses: ["aux1", "zzz"]).repaired()
+    check(short.layers.count == 8 && short.layers.allSatisfy { $0.strips.count == 8 } && short.layers[0].strips[1] == "" && short.buses.count == 8 && short.buses[1] == "", "a short layout is filled in")
+}
+print("offline: \(passed) passed, \(failures) failed")
+
+// MARK: The whole bridge on the SQ's real port, with the pretend mixer
+if let i = CommandLine.arguments.firstIndex(of: "--bridge"), CommandLine.arguments.count > i + 1 {
+    let fifo = FileHandle(forWritingAtPath: CommandLine.arguments[i + 1])
+    func mixer(_ s: String) { fifo?.write(Data((s + "\n").utf8)) }
+    func wait(_ s: TimeInterval, until done: () -> Bool) {
+        let end = Date().addingTimeInterval(s)
+        while Date() < end, !done() { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
+    }
+    UserDefaults.standard.register(defaults: ["mixerAddress": "127.0.0.1"])
+    let b = Bridge()
+    b.start()
+    wait(3) { b.controller.values.count >= 24 }
+    check(b.controller.mixerOnline && b.controller.values.count == 24, "bridge: connected and read the mixer")
+    check(b.problems[.mixerSilent] == nil && b.problems[.mixerUnreachable] == nil, "bridge: no mixer problems")
+    mixer("mute-me"); wait(10) { b.problems[.mixerSilent] != nil }
+    check(b.problems[.mixerSilent] != nil, "bridge: a silent mixer is MS-203")
+    mixer("talk"); wait(10) { b.problems[.mixerSilent] == nil }
+    check(b.problems[.mixerSilent] == nil && !b.controller.values.isEmpty, "bridge: recovers by itself")
+    wait(1) { false }
+    check(b.problems[.extenderNotFound] != nil || b.problems[.midiFailed] != nil || b.surface.isConnected, "bridge: a missing Extender is reported")
+    b.stop()
+    print("bridge: \(failures == 0 ? "ok" : "FAILED")")
+    exit(failures == 0 ? 0 : 1)
+}
+
+// MARK: Over TCP, with the pretend mixer
+if let i = CommandLine.arguments.firstIndex(of: "--port"), CommandLine.arguments.count > i + 3,
+   let port = UInt16(CommandLine.arguments[i + 1]), let law = FaderLaw(rawValue: CommandLine.arguments[i + 2]) {
+    let fifo = FileHandle(forWritingAtPath: CommandLine.arguments[i + 3])
+    func mixer(_ s: String) { fifo?.write(Data((s + "\n").utf8)) }
+    let before = failures, link = SQLink(), c = Controller()
+    var problems: [AppError] = [], ups = 0, downs = 0, motor: [Int: Int] = [:], slowest = 0.0
+    c.toMixer = { link.send($0, key: $1) }
+    c.toSurface = { b, _ in if b[0] & 0xF0 == 0xE0 { motor[Int(b[0] & 15)] = Int(b[2]) << 7 | Int(b[1]) } }
+    link.onUp = { ups += 1; c.mixerConnected() }; link.onDown = { downs += 1; c.mixerDisconnected() }
+    link.onBytes = { c.mixerSent($0) }; link.onProblem = { problems.append($0) }
+    c.surfaceConnected()
+    let t = Timer.common(0.05) { c.tick() }
+    func wait(_ s: TimeInterval, until done: () -> Bool = { false }) {
+        let end = Date().addingTimeInterval(s)
+        while Date() < end, !done() { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
+    }
+    link.start(host: "127.0.0.1", port: port)
+    let t0 = Date()
+    wait(3) { (0..<8).allSatisfy { motor[$0] != nil } }
+    check(motor.count == 8, "tcp \(law): all 8 faders placed")
+    print(String(format: "  connect to all faders placed: %.0f ms", Date().timeIntervalSince(t0) * 1000))
+    wait(0.5)
+    same(c.law, law, "tcp \(law): taper worked out")
+    let start = Date()
+    mixer(law == .linear ? "set 40 02 7F 7F" : "set 40 02 7F 40")
+    wait(1) { (motor[2] ?? 0) > 16000 }
+    slowest = Date().timeIntervalSince(start)
+    check((motor[2] ?? 0) > 16000, "tcp \(law): fader 3 follows the mixer to +10")
+    print(String(format: "  mixer change to motor: %.0f ms", slowest * 1000))
+    c.handle(.touch(0, true))
+    for p in stride(from: 16000, through: 0, by: -100) { c.handle(.fader(0, p)); wait(0.004) }
+    c.handle(.touch(0, false)); wait(1)
+    same(c.values[Channel.input(1).level], 0, "tcp \(law): fader 1 ends at off")
+    c.handle(.mute(1, true)); wait(1)
+    same(c.values[Channel.input(2).mute], 1, "tcp \(law): mute stays after the mixer confirms it")
+    mixer("drop"); wait(3) { ups == 2 }
+    check(ups == 2 && downs == 1, "tcp \(law): reconnects after a drop (\(ups) up, \(downs) down)")
+    wait(0.6); same(c.values[Channel.input(2).mute], 1, "tcp \(law): reads the mixer again")
+    mixer("mute-me"); wait(4); check(c.silentFor > 1.5, "tcp \(law): silence noticed"); mixer("talk")
+    link.stop(); same(downs, 2, "tcp \(law): stops cleanly")
+    link.start(host: "127.0.0.1", port: 1); wait(4) { !problems.isEmpty }
+    same(problems.first?.code, .mixerUnreachable, "tcp \(law): nobody there is MS-202")
+    link.start(host: "mixer"); same(problems.last?.code, .badAddress, "tcp \(law): a bad address is MS-204")
+    t.invalidate()
+    print("tcp \(law): \(failures == before ? "ok" : "FAILED")")
+}
+exit(failures == 0 ? 0 : 1)
