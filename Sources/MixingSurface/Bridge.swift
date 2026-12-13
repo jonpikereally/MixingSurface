@@ -7,6 +7,10 @@ final class Bridge {
     let link = MixerLink()
     let surface = SurfaceMIDI()
     var onChange: () -> Void = {}
+    var onSurfacePaint: ([StripView]) -> Void = { _ in }
+    var onMeterStep: (Int, Int) -> Void = { _, _ in }
+    var virtualSurfaceOpen = false { didSet { if virtualSurfaceOpen != oldValue { surfaceChanged() } } }
+    private var hasSurface: Bool { surface.isConnected || virtualSurfaceOpen }
     private(set) var problems: [ErrorCode: AppError] = [:]
 
     private let defaults = UserDefaults.standard
@@ -63,11 +67,13 @@ final class Bridge {
         get { defaults.string(forKey: "extenderPort") }
         set { defaults.set(newValue, forKey: "extenderPort"); surface.exactName = newValue }
     }
-    /// Names and colours, over the SQ's own undocumented protocol.
+    /// Names (and colours on an SQ), over the mixer's own undocumented protocol.
+    /// On a CQ it decides about meters and opening channels too, because staying connected
+    /// keeps CQ MixPad on a computer out.
     var readsNames: Bool {
-        get { mixer == .sq && (defaults.object(forKey: "readsNames") as? Bool ?? true) }
+        get { defaults.object(forKey: key("readsNames")) as? Bool ?? true }
         set {
-            defaults.set(newValue, forKey: "readsNames")
+            defaults.set(newValue, forKey: key("readsNames"))
             stopNames()
             controller.mixerLabels = [:]
             if controller.mixerOnline { readNames() }
@@ -78,18 +84,21 @@ final class Bridge {
     /// Levels on the Extender's meters. While it's plugged in this keeps one of
     /// the mixer's app connections open.
     var showsMeters: Bool {
-        get { mixer == .sq && (defaults.object(forKey: "showsMeters") as? Bool ?? true) }
-        set { defaults.set(newValue, forKey: "showsMeters"); onChange() }        // the next tick acts on it
+        get { defaults.object(forKey: key("showsMeters")) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: key("showsMeters")); onChange() }        // the next tick acts on it
     }
     /// Meters, solo and opening a channel need the connection to stay open.
-    private var listens: Bool { mixer == .sq && controller.surfaceOnline }
+    private var listens: Bool { (mixer == .sq || readsNames) && controller.surfaceOnline }
+
+    private func clearNameProblems() { for c in [ErrorCode.namesNotRead, .namesUnknownFormat, .mixerTaken] { clear(c) } }
 
     private func stopNames() {
         namesAgain?.cancel(); namesAgain = nil
         names?.cancel(); names = nil
         controller.settingsRead([:])
+        if mixer == .cq { controller.clearSolos() }
         namesFailed = 0
-        clear(.namesNotRead); clear(.namesUnknownFormat)
+        clearNameProblems()
     }
 
     /// Connects for a moment, reads the names and leaves; or stays, for meters.
@@ -100,25 +109,32 @@ final class Bridge {
         let w = DispatchWorkItem { [weak self] in
             guard let self, self.readsNames || self.listens else { return }
             self.names?.cancel()
-            let r = NativeReader(host: self.mixerAddress, port: self.namesPort) { [weak self] result in
+            let model = self.mixer
+            let r = NativeReader(model, host: self.mixerAddress, port: self.namesPort) { [weak self] result in
                 guard let self else { return }
                 self.names = nil
                 self.controller.settingsRead([:])
+                if model == .cq { self.controller.clearSolos() }
                 switch result {
                 case .success(let s): self.namesRead(s)
                 case .failure(let e):
                     self.namesFailed += 1
                     // Another firmware won't change its mind; a busy mixer might.
                     if e.code == .namesNotRead, self.namesFailed < 3 { return self.readNames(after: 5) }
+                    if e.code != .mixerTaken { self.clear(.mixerTaken) } else { self.clear(.namesNotRead) }
                     self.report(e)
-                    if e.code == .namesNotRead, self.keeping { self.readNames(after: 30) }
+                    if e.code == .mixerTaken || e.code == .namesNotRead && self.keeping { self.readNames(after: 30) }
                 }
             }
             r.keeps = self.keeping
             r.onSnapshot = { [weak self] in self?.namesRead($0) }
-            r.onMeter = { [weak self] in if let self, self.showsMeters, let m = SQMeters($0) { self.controller.metersHeard(m) } }
-            r.onFrame = { [weak self] in if let (c, on) = SQSnapshot.solo($0) { self?.controller.soloHeard(c, on) }
-                else if let (s, c, v) = SQSnapshot.changed($0) { self?.controller.settingHeard(s, c, v) } }
+            r.onMeter = { [weak self] packet in
+                guard let self else { return }
+                if model == .cq, let s = MixerSnapshot.cqSolos(packet) { self.controller.solosHeard(s) }
+                else if self.showsMeters, let m = MixerMeters(packet, from: model) { self.controller.metersHeard(m) }
+            }
+            r.onFrame = { [weak self] in if model == .sq, let (c, on) = MixerSnapshot.solo($0) { self?.controller.soloHeard(c, on) }
+                else if let (s, c, v) = MixerSnapshot.changed($0, on: model) { self?.controller.settingHeard(s, c, v) } }
             self.names = r
             r.start()
         }
@@ -126,9 +142,9 @@ final class Bridge {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: w)
     }
 
-    private func namesRead(_ s: SQSnapshot) {
+    private func namesRead(_ s: MixerSnapshot) {
         namesFailed = 0
-        clear(.namesNotRead); clear(.namesUnknownFormat)
+        clearNameProblems()
         controller.mixerAuxes = s.auxes
         controller.settingsRead(keeping ? s.settings : [:])
         let l = readsNames ? s.labels : [:]
@@ -150,7 +166,14 @@ final class Bridge {
         useMixer()
 
         controller.toMixer = { [weak self] in self?.link.send($0, key: $1) }
-        controller.toSurface = { [weak self] in self?.surface.send($0, key: $1) }
+        controller.toSurface = { [weak self] bytes, key in
+            guard let self else { return }
+            self.surface.send(bytes, key: key)
+            if bytes.count == 2, bytes[0] == 0xD0 {
+                self.onMeterStep(Int(bytes[1] >> 4), Int(bytes[1] & 0x0F))
+            }
+        }
+        controller.onPaint = { [weak self] in self?.onSurfacePaint($0) }
         controller.toSolo = { [weak self] c, on in
             guard let self, let r = self.names, r.keeps else { return false }
             if case .aux(let n) = c, n > self.controller.mixerAuxes ?? 0 { return false }
@@ -209,13 +232,15 @@ final class Bridge {
     }
 
     private func surfaceChanged() {
-        if surface.isConnected {
+        if hasSurface {
             surfaceMissingSince = nil
             clear(.extenderNotFound); clear(.extenderSendFailed)
-            controller.surfaceConnected()
+            if !controller.surfaceOnline { controller.surfaceConnected() }
+            else { controller.repaintAll() }
+            if controller.mixerOnline, listens != keeping || (listens && names == nil) { namesFailed = 0; readNames() }
         } else {
             surfaceMissingSince = clock
-            controller.surfaceDisconnected()
+            if controller.surfaceOnline { controller.surfaceDisconnected() }
         }
         onChange()
     }

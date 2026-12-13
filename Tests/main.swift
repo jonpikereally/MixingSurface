@@ -8,6 +8,7 @@ func check(_ ok: Bool, _ what: String) { if ok { passed += 1 } else { failures +
 func same<T: Equatable>(_ a: T, _ b: T, _ what: String) { check(a == b, "\(what): got \(a), expected \(b)") }
 func hex(_ s: String) -> [UInt8] { s.split(separator: " ").compactMap { UInt8($0, radix: 16) } }
 func P(_ s: String) -> Param { let b = hex(s); return Param(Int(b[0]), Int(b[1])) }
+func bytes(_ s: MixerControl, _ m: MixerModel, _ place: UInt8, _ v: Int) -> [UInt8] { m.channel(at: Int(place)).flatMap { s.spot(for: $0, on: m) }.map { NativeRequest.set($0, place: place, v).bytes } ?? [] }
 
 if CommandLine.arguments.contains("--dump") {
     // Every parameter the app can use, for comparing with the document.
@@ -256,7 +257,7 @@ do {    // a CQ
     r.c.handle(.touch(0, true)); r.c.handle(.fader(0, 0x62 << 7)); r.c.handle(.touch(0, false))
     check(r.sets.last.map { $0 == (P("40 00"), 0x62 << 7) } ?? false, "CQ: fader 1 to 0 dB")
     r.run(1); r.sets = []
-    r.c.handle(.knob(0, 5)); r.c.handle(.knobPress(0, true))
+    r.c.handle(.knob(0, 5)); r.c.handle(.knobPress(0, true)); r.c.handle(.knobPress(0, false))
     same(r.sets.last?.1, 0x2000, "CQ: pan centre is 40 00")
     r.run(1)
     // A linear-looking number must not switch the CQ to linear: 0 dB there is +6 on audio taper.
@@ -324,20 +325,22 @@ do {    // solo
 
     let solo = NativeRequest.solo(place: 0x2C, on: true).bytes
     same(solo, hex("F7 08 15 0C 2C 00 01 00"), "solo: the message that worked on a real SQ-5")
-    var f = NativeFramer(), heard: [(Channel, Bool)] = []
-    f.feed(solo + hex("F7 08 15 0C 2C 00 00 00 F7 08 15 0C 2C 00 02 00 F7 07 07 0C 2C 00 01 00 F7 08 15 0C 7F 00 01 00")) { if let s = SQSnapshot.solo($0) { heard.append(s) } }
+    var f = NativeFramer(.sq), heard: [(Channel, Bool)] = []
+    f.feed(solo + hex("F7 08 15 0C 2C 00 00 00 F7 08 15 0C 2C 00 02 00 F7 07 07 0C 2C 00 01 00 F7 08 15 0C 7F 00 01 00")) { if let s = MixerSnapshot.solo($0) { heard.append(s) } }
     check(heard.count == 2 && heard.allSatisfy { $0.0 == .input(45) } && heard.map(\.1) == [true, false], "solo: only real solos of known channels are heard")
 }
 
 do {    // one channel's settings on the knobs
     let r = Rig(); r.up()
-    var sent: [(SQControl, Channel, Int)] = [], works = true
+    var sent: [(MixerControl, Channel, Int)] = [], works = true
     r.c.toSet = { sent.append(($0, $1, $2)); return works }
     // As they were on a real SQ-5's vocal channel
-    let vox: [SQControl: Int] = [.hpf: 1, .hpfFreq: 23142, .gate: 0, .gateThreshold: 23530, .comp: 1, .compThreshold: 31231, .eq: 1,
+    let vox: [MixerControl: Int] = [.hpf: 1, .hpfFreq: 23142, .gate: 0, .gateThreshold: 23530, .comp: 1, .compThreshold: 31231, .eq: 1,
                                  .lfGain: 32208, .lfFreq: 20698, .lmGain: 31968, .lmFreq: 28727, .hmGain: 32768, .hmFreq: 42798, .hfGain: 32768, .hfFreq: 52016,
                                  .hpfSlope: 1, .gateDepth: 37888, .gateAttack: 12966, .gateHold: 30840, .gateRelease: 31584,
-                                 .compRatio: 20, .compAttack: 21823, .compRelease: 31374, .compGain: 32768, .lmWidth: 16, .hmWidth: 16]
+                                 .compRatio: 20, .compAttack: 21823, .compRelease: 31374, .compGain: 32768, .lmWidth: 16, .hmWidth: 16,
+                                 .lfWidth: 16, .hfWidth: 16, .lfShape: 0, .hfShape: 0]
+    same(Set(vox.keys), Set(MixerControl.list(for: .input(1), on: .sq)), "an input has everything but the graphic EQ")
     let state = ["ip1": vox, "ip2": vox]
     func press(_ i: Int, hold: TimeInterval = 0.1) { r.c.handle(.knobPress(i, true)); r.run(hold); r.c.handle(.knobPress(i, false)) }
     func shown(_ i: Int) -> String { r.c.views()[i].bottom }
@@ -356,7 +359,7 @@ do {    // one channel's settings on the knobs
     r.c.handle(.knob(1, 2)); check(sent.count == 1 && sent[0].0 == .hpfFreq && sent[0].1 == .input(1) && sent[0].2 == 23142 + 768 && r.sets.isEmpty, "knob 2 turns the high-pass, and no pan")
     same(shown(1), "HPF 146", "two semitones up")
     r.c.handle(.knob(2, -1)); same(shown(2), "Gt-36.5", "a gate that's off shows its threshold while it's turned")
-    same(sent.last?.2, SQControl.raw(dB: -36.5), "in steps of half a dB")
+    same(sent.last?.2, MixerControl.raw(dB: -36.5), "in steps of half a dB")
     r.run(1.6); same(shown(2), "Gate --", "and goes back to off")
     press(2); check(sent.last?.0 == .gate && sent.last?.2 == 1, "knob 3 switches the gate on"); same(shown(2), "Gt-36.5", "and its threshold stays up")
     r.c.settingsRead(state); same(shown(2), "Gt-36.1", "an older snapshot doesn't undo what was just switched")
@@ -365,8 +368,8 @@ do {    // one channel's settings on the knobs
     r.c.handle(.knob(4, 5)); check(sent.last?.0 == .lfGain, "an EQ knob turns gain"); same(shown(4), "LF +0.5", "shown with its sign")
     press(4); same(shown(4), "LF 90Hz", "a press changes it to frequency")
     r.c.handle(.knob(4, 12)); check(sent.last?.0 == .lfFreq, "and then it turns that"); same(shown(4), "LF180Hz", "an octave up")
-    press(4); same(shown(4), "LF +0.5", "and back")
-    press(7); same(shown(7), "HF  10k", "kHz"); press(7)
+    press(4); press(4); same(shown(4), "LF bell", "then come width and shape"); press(4); same(shown(4), "LF +0.5", "and back")
+    press(7); same(shown(7), "HF  10k", "kHz"); for _ in 0..<3 { press(7) }
     press(5); press(5); same(shown(5), "LM  0.5", "a second press on a mid band is its width")
     r.c.handle(.knob(5, 2)); check(sent.last?.0 == .lmWidth && sent.last?.2 == 18, "a step per click"); r.c.handle(.knob(5, 99)); same(sent.last?.2, 25, "up to the last one")
     press(5); same(shown(5), "LM -3.1", "and a third is its gain again")
@@ -393,7 +396,7 @@ do {    // one channel's settings on the knobs
     press(5, hold: 0.7); check(sent.count == before + 1 && sent.last?.0 == .eq && sent.last?.2 == 0, "holding an EQ knob switches the EQ off")
     r.run(1.6); same(r.c.views()[4...7].map(\.bottom), ["LF   --", "LM   --", "HM   --", "HF   --"], "all four bands show it")
     check(r.c.views()[5].ring == nil, "and go dark")
-    r.c.handle(.knob(6, 99)); same(sent.last?.2, SQControl.raw(dB: 15), "stops at the end of its range")
+    r.c.handle(.knob(6, 99)); same(sent.last?.2, MixerControl.raw(dB: 15), "stops at the end of its range")
     let end = sent.count; r.c.handle(.knob(6, 3)); same(sent.count, end, "and sends nothing past it")
 
     r.c.settingHeard(.comp, .input(1), 0); same(shown(3), "Comp --", "a change from another app shows")
@@ -403,42 +406,211 @@ do {    // one channel's settings on the knobs
     r.run(0.1); r.sets = []; r.c.handle(.knob(0, 3)); same(r.sets.count, 1, "and the knobs are pans again")
     press(0, hold: 0.7); r.c.handle(.rec(1, true)); check(r.c.opened == nil, "changing layer goes back too")
     r.c.handle(.rec(0, true)); r.run(1)
-    press(7, hold: 0.7); check(r.c.opened == nil, "LR can't be opened")
+    press(7, hold: 0.7); check(r.c.opened == nil, "LR doesn't open before the mixer has said how it's set")
     r.run(0.5); press(0, hold: 0.7); sent = []; r.c.settingsRead([:]); r.run(2)
     press(1); r.c.handle(.knob(1, 2)); press(5, hold: 0.7); check(sent.isEmpty, "nothing is sent when the mixer's state isn't known")
     r.run(2); same(shown(1), "HPF   ?", "and the display says so")
     r.c.mixerDisconnected(); check(r.c.opened == nil, "losing the mixer closes the channel")
 
-    for (s, value, m) in [(SQControl.eq, 1, "F7 38 11 1A 2C 00 01 00"), (.gate, 1, "F7 08 0F 0C 2C 00 01 00"), (.comp, 1, "F7 08 13 0C 2C 00 01 00"),
+    for (s, value, m) in [(MixerControl.eq, 1, "F7 38 11 1A 2C 00 01 00"), (.gate, 1, "F7 08 0F 0C 2C 00 01 00"), (.comp, 1, "F7 08 13 0C 2C 00 01 00"),
                           (.compThreshold, 0x7A00, "F7 38 13 0E 2C 00 00 7A"), (.hfFreq, 0xCB30, "F7 38 11 17 2C 00 30 CB"),
                           (.compRatio, 40, "F7 13 13 0F 2C 00 28 00"), (.gateHold, 24832, "F7 0F 0F 12 2C 00 00 61"), (.hpfSlope, 3, "F7 0E 0E 0E 2C 00 03 00")] {
-        same(NativeRequest.set(s, place: 0x2C, value).bytes, hex(m), "\(s.name): its message")
-        let f = NativeFrame(kind: 0xF7, body: Array(hex(m).dropFirst())), h = SQSnapshot.changed(f)
-        check(h?.0 == s && h?.1 == .input(45) && h?.2 == value && SQSnapshot.solo(f) == nil, "\(s.name): heard from another app")
+        same(bytes(s, .sq, 0x2C, value), hex(m), "\(s.name): its message")
+        let f = NativeFrame(kind: 0xF7, body: Array(hex(m).dropFirst())), h = MixerSnapshot.changed(f, on: .sq)
+        check(h?.0 == s && h?.1 == .input(45) && h?.2 == value && MixerSnapshot.solo(f) == nil, "\(s.name): heard from another app")
     }
-    same(Set(SQControl.allCases.map { Array($0.code.dropFirst()) }).count, SQControl.allCases.count, "no two controls share a message")
+    for (m, c) in [(MixerModel.sq, Channel.input(1)), (.sq, .lr), (.cq, .input(1)), (.cq, .aux(1)), (.cq, .lr)] {
+        let all = MixerControl.list(for: c, on: m), spots = all.compactMap { $0.spot(for: c, on: m) }
+        same(spots.count, all.count, "\(m) \(c): every control has a place")
+        same(Set(spots.map { Array($0.code.dropFirst()) + [$0.index] }).count, all.count, "\(m) \(c): no two controls share a message")
+        same(Set(zip(all, spots).flatMap { s, p in (0..<s.size).map { p.offset + $0 } }).count, all.map(\.size).reduce(0, +), "\(m) \(c): or a byte")
+    }
     // What the mixer stores for its own default settings
-    same([0x5396, 0x4797, 0x6811, 0xA72E, 0xCB30].map { SQControl.lfFreq.text($0) }, ["100", "63", "220", "2.5k", "10k"], "the SQ's frequencies")
-    same([0x6200, 0x7A00, 0x8000].map { SQControl.gateThreshold.text($0) }, ["-30", "-6", "0"], "and levels")
+    same([0x5396, 0x4797, 0x6811, 0xA72E, 0xCB30].map { MixerControl.lfFreq.text($0) }, ["100", "63", "220", "2.5k", "10k"], "the SQ's frequencies")
+    same([0x6200, 0x7A00, 0x8000].map { MixerControl.gateThreshold.text($0) }, ["-30", "-6", "0"], "and levels")
     // The lowest and highest MixPad sends, against Allen & Heath's published ranges
-    func ends(_ s: SQControl) -> [String] { [s.words(s.range.lowerBound), s.words(s.range.upperBound)] }
+    func ends(_ s: MixerControl) -> [String] { [s.words(s.range.lowerBound), s.words(s.range.upperBound)] }
     same(ends(.gateAttack), ["50us", "300ms"], "gate attack's range"); same(ends(.gateHold), ["10ms", "5s"], "hold's"); same(ends(.gateRelease), ["10ms", "1s"], "release's")
     same(ends(.compAttack), ["30us", "300ms"], "compressor attack's"); same(ends(.compRelease), ["50ms", "2s"], "release's")
     same(ends(.compRatio), ["1:1", "inf:1"], "ratio's"); same(ends(.compGain), ["0 dB", "18 dB"], "make-up's"); same(ends(.gateDepth), ["0 dB", "60 dB"], "depth's")
     // As MixPad's screen showed them
-    same([1, 16, 25].map { SQControl.lmWidth.text($0) }, ["1.5", "0.5", "1/9"], "EQ width in octaves")
-    same([SQControl.lmFreq.words(28284), SQControl.lmGain.words(33922), SQControl.hpfFreq.words(21402), SQControl.hmFreq.words(42785)], ["282 Hz", "+4.5 dB", "100 Hz", "2.5kHz"], "frequency and gain")
-    same(Set(SQControl.lmWidth.range.map { SQControl.lmWidth.text($0) }).count, 25, "a name for every width step")
+    same([1, 16, 25].map { MixerControl.lmWidth.text($0) }, ["1.5", "0.5", "1/9"], "EQ width in octaves")
+    same([MixerControl.lmFreq.words(28284), MixerControl.lmGain.words(33922), MixerControl.hpfFreq.words(21402), MixerControl.hmFreq.words(42785)], ["282 Hz", "+4.5 dB", "100 Hz", "2.5kHz"], "frequency and gain")
+    same(Set(MixerControl.lmWidth.range.map { MixerControl.lmWidth.text($0) }).count, 25, "a name for every width step")
     same(ends(.hpfSlope), ["12 dB/octave", "24 dB/octave"], "slope's")
     check(zip(0..<40, 1...40).allSatisfy { a, b in
-        func n(_ v: Int) -> Double { Double(SQControl.compRatio.text(v).replacingOccurrences(of: "~", with: "")) ?? .infinity }
+        func n(_ v: Int) -> Double { Double(MixerControl.compRatio.text(v).replacingOccurrences(of: "~", with: "")) ?? .infinity }
         return n(a) < n(b) }, "each ratio step is more than the last")
-    check(SQSnapshot.changed(NativeFrame(kind: 0xF7, body: hex("13 13 0F 2C 00 29 00"))) == nil, "a ratio step that doesn't exist is ignored")
-    for s in SQControl.allCases {
+    check(MixerSnapshot.changed(NativeFrame(kind: 0xF7, body: hex("13 13 0F 2C 00 29 00")), on: .sq) == nil, "a ratio step that doesn't exist is ignored")
+    for s in MixerControl.allCases {
         let r = s.range
         check(r.lowerBound >= 0 && r.upperBound <= 0xFFFF && s.turned(r.lowerBound, by: -9) == r.lowerBound && s.turned(r.upperBound, by: 9) == r.upperBound, "\(s.name): stays in range")
         check(stride(from: r.lowerBound, through: r.upperBound, by: 37).allSatisfy { s.text($0).count <= 5 }, "\(s.name): fits the display")
     }
+}
+
+do {    // an aux or LR on the knobs
+    let r = Rig(); r.up()
+    var sent: [(MixerControl, Channel, Int)] = []
+    r.c.toSet = { sent.append(($0, $1, $2)); return true }
+    var lr: [MixerControl: Int] = [.comp: 0, .compThreshold: 0x7A00, .compRatio: 20, .compAttack: 21823, .compRelease: 31374, .compGain: 32768, .eq: 1,
+                                .lfGain: 32768, .lfFreq: 18327, .lfWidth: 16, .lfShape: 0, .lmGain: 32768, .lmFreq: 26641, .lmWidth: 16,
+                                .hmGain: 32768, .hmFreq: 42798, .hmWidth: 16, .hfGain: 32768, .hfFreq: 52016, .hfWidth: 16, .hfShape: 0, .geq: 1]
+    for s in MixerControl.graphic { lr[s] = 0x8000 }
+    lr[.g31] = 32806; lr[.g3k1] = MixerControl.raw(dB: -11.4)
+    same(Set(lr.keys), Set(MixerControl.list(for: .lr, on: .sq)), "LR has everything but a high-pass and gate")
+    var limiter = lr; limiter[.comp] = 1; limiter[.compThreshold] = MixerControl.raw(dB: -1); limiter[.compRatio] = 40
+    r.c.settingsRead(["lr": lr, "aux1": limiter])
+    func press(_ i: Int, hold: TimeInterval = 0.1) { r.c.handle(.knobPress(i, true)); r.run(hold); r.c.handle(.knobPress(i, false)) }
+    func bottoms() -> [String] { r.c.views().map(\.bottom) }
+    func next() { r.c.handle(.knob(0, 1)); r.run(1.6) }
+    r.run(1); press(7, hold: 0.7); check(r.c.opened == .lr, "holding LR's knob opens it"); r.run(1.6); r.sets = []
+    same(bottoms(), ["<LR", "GEQ  on", "", "Comp --", "LF    0", "LM    0", "HM    0", "HF    0"], "LR's main settings")
+    press(1); check(sent.last?.0 == .geq && sent.last?.1 == .lr && sent.last?.2 == 0, "knob 2 switches the graphic EQ"); same(bottoms()[1], "GEQ off", "and says so")
+    check(r.c.views()[1].ring == nil, "dark when off"); press(1)
+    var quiet = sent.count; r.c.handle(.knob(1, 3)); press(2); r.c.handle(.knob(2, 3)); same(sent.count, quiet, "a switch doesn't turn, and knob 3 does nothing here")
+    press(4); press(4); same(bottoms()[4], "LF  0.5", "LF has a width"); press(4); same(bottoms()[4], "LF bell", "and a shape")
+    r.c.handle(.knob(4, 1)); check(sent.last?.0 == .lfShape && sent.last?.2 == 6, "a click is the next shape"); same(bottoms()[4], "LFshelf", "shelf")
+    r.c.handle(.knob(4, 9)); same(sent.last?.2, 11, "the last is a high-pass")
+    for _ in 0..<3 { press(4) }; same(bottoms()[4], "LF   --", "which has no width"); quiet = sent.count
+    r.c.handle(.knob(4, 2)); check(sent.count == quiet && bottoms().joined().hasPrefix("Only a bell has a width"), "so turning it sends nothing and says why"); press(4)
+    r.c.handle(.knob(4, -9)); same(sent.last?.2, 0, "and back to a bell")
+    next(); same(Array(bottoms().prefix(6)), ["<LR", "Comp --", "Ratio 3", "A 4.6ms", "R 184ms", "Gain  0"], "LR's compressor")
+    press(1); check(sent.last?.0 == .comp && sent.last?.2 == 1, "which can be switched"); press(1)
+    r.c.handle(.knob(0, 1)); check(bottoms().joined().hasPrefix("Page 3 of 6: graphic EQ, 31 to 125"), "then the graphic EQ"); r.run(1.6)
+    same(bottoms(), ["<LR", "31 +0.1", "40    0", "50    0", "63    0", "80    0", "100   0", "125   0"], "its first seven bands")
+    r.c.handle(.knob(7, -3)); check(sent.last?.0 == .g125 && sent.last?.2 == MixerControl.raw(dB: -3), "a whole dB per click"); same(bottoms()[7], "125  -3", "shown")
+    r.c.handle(.knob(7, -99)); same(sent.last?.2, 29696, "down to -12"); same(bottoms()[7], "125 -12", "which still fits")
+    quiet = sent.count; press(7); press(7, hold: 0.7); same(sent.count, quiet, "pressing a band does nothing, so a cut can't be undone by accident")
+    next(); next(); same(bottoms()[7], "3k1 -11", "a setting between steps is rounded"); next()
+    same(bottoms(), ["<LR", "4k    0", "5k    0", "6k3   0", "8k    0", "10k   0", "12k   0", "16k   0"], "and the last")
+    check(r.c.views()[0].ring == 11 && r.c.views()[1].ring == 6, "page 6 of 6, and flat is in the middle")
+    r.c.handle(.knob(0, 1)); same(r.c.page, 5, "there's no page 7")
+    press(0); check(r.c.opened == nil && r.sets.isEmpty, "and back, without touching a pan")
+
+    r.c.handle(.select(0, true)); r.run(2); press(7, hold: 0.7); check(r.c.opened == .aux(1), "with sends on the faders, the LR strip's knob opens that aux"); r.run(1.6); r.sets = []
+    same(bottoms()[3], "Comp -1", "its limiter shows"); quiet = sent.count
+    press(3); check(bottoms().joined().hasPrefix("Aux compressors are locked"), "says why it won't change"); r.c.handle(.knob(3, 4))
+    next(); for i in 1...5 { press(i); r.c.handle(.knob(i, 2)) }
+    same(sent.count, quiet, "nothing about an aux's compressor is ever sent"); r.run(1.6)
+    same(Array(bottoms()[1...2]), ["Comp -1", "Rat inf"], "and it still shows what the mixer has")
+    next(); r.c.handle(.knob(1, -2)); check(sent.last?.0 == .g31 && sent.last?.1 == .aux(1), "its graphic EQ does change"); press(0)
+    r.c.handle(.select(0, true)); r.c.handle(.rec(5, true)); r.run(1); press(0, hold: 0.7); check(r.c.opened == nil, "an FX return can't be opened")
+
+    same(bytes(.g16k, .sq, 0x5F, 0x7F00), hex("F7 12 12 0E 5F 1B 00 7F"), "a graphic EQ band's message")
+    func heard(_ m: String) -> (MixerControl, Channel, Int)? { MixerSnapshot.changed(NativeFrame(kind: 0xF7, body: hex(m)), on: .sq) }
+    check(heard("12 12 0E 5F 1B 00 7F").map { $0.0 == .g16k && $0.1 == .aux(8) && $0.2 == 0x7F00 } == true, "heard from MixPad")
+    check(heard("12 12 0E 5F 1C 00 7F") == nil && heard("12 12 0E 2C 00 00 7F") == nil && heard("0F 0F 0C 68 00 01 00") == nil, "a band, or a channel, that doesn't have it is ignored")
+    check(heard("11 11 0F 68 00 05 00") == nil && heard("11 11 0F 68 00 06 00")?.0 == .lfShape, "so is a shape nobody has seen")
+    same(MixerControl.graphic.map(\.label).joined(separator: " "), "31 40 50 63 80 100 125 160 200 250 315 400 500 630 800 1k 1k2 1k6 2k 2k5 3k1 4k 5k 6k3 8k 10k 12k 16k", "28 bands")
+    same([MixerControl.g31.spot(for: .lr, on: .sq)?.offset, MixerControl.g16k.spot(for: .lr, on: .sq)?.offset], [176, 230], "where they are")
+    same([MixerControl.geq, .eq, .g1k, .lfShape].map { $0.locked(on: .aux(1)) } + [MixerControl.compRatio.locked(on: .lr), MixerControl.compGain.locked(on: .aux(3))], [false, false, false, false, false, true], "only an aux's compressor is locked")
+}
+
+do {    // a CQ's own protocol, and an input of it on the knobs
+    var h = NativeHandshake(.cq)
+    same([0x02, 0x00, 0x15, 0x02, 0x04, 0x0D, 0x0D].map { h.heard(.init(kind: $0, body: [1, 0])) }, [[], [.ack], [], [.changes, .join], [], [.stillHere], []], "CQ: handshake order")
+    check(h.isDone && !h.isRefused, "CQ: it's in")
+    h = NativeHandshake(.cq)
+    for (k, b) in [(0x00, [0, 0]), (0x02, [5]), (0x0D, [0, 0])] as [(UInt8, [UInt8])] { if k == 0x0D { same(h.heard(.init(kind: k, body: b)), [], "CQ: a refusal gets no answer") } else { _ = h.heard(.init(kind: k, body: b)) } }
+    check(h.isRefused && !h.isDone, "CQ: refused")
+    same(NativeRequest.join.bytes, hex("7F 0C 02 00 00 00 02 00"), "CQ: asks to join as MixPad does")
+    check(NativeRequest.changes.bytes.prefix(6) == ArraySlice(hex("7F 0B 00 20 00 00")) && NativeRequest.changes.bytes.count == 8198 && NativeRequest.changes.bytes.dropFirst(6).allSatisfy { $0 == 0xFF }, "CQ: and for every change")
+    same(NativeRequest.alive.bytes, hex("7F 05 00 00 00 00"), "CQ: still here")
+    for step in [1, 5, 40] {
+        let stream = hex("F7 12 00 23 00 00 00 00 AA F7 13 00 16 00 00 00 00 BB F7 12 00 24 00 00 01 00 7F 05 00 00 00 00")
+        var f = NativeFramer(.cq), got: [Int] = []
+        for i in stride(from: 0, to: stream.count, by: step) { f.feed(Array(stream[i..<min(i + step, stream.count)])) { got.append($0.body.count) } }
+        check(got == [8, 8, 7, 0] && !f.broken, "CQ: the two longer messages, in pieces of \(step)")
+    }
+
+    // Channel 8 as CQ MixPad left it on a real CQ-18T on 2026-12-13
+    let sent: [(String, MixerControl, Int)] = [
+        ("0C 0C 0C 07 00 01 00", .hpf, 1), ("0C 0C 0D 07 00 62 A1", .hpfFreq, 41314), ("0D 0D 0C 07 00 01 00", .gate, 1), ("0D 0D 0E 07 00 00 92", .gateThreshold, 37376),
+        ("0D 0D 0F 07 00 00 BC", .gateDepth, 48128), ("0D 0D 10 07 00 79 7F", .gateAttack, 32633), ("0D 0D 11 07 00 A3 8B", .gateRelease, 35747), ("0D 0D 12 07 00 E8 9B", .gateHold, 39912),
+        ("10 10 0C 07 00 01 00", .comp, 1), ("10 10 0E 07 00 00 92", .compThreshold, 37376), ("10 10 0F 07 00 28 00", .compRatio, 40), ("10 10 10 07 00 00 80", .compGain, 32768),
+        ("10 10 11 07 00 61 22", .compAttack, 8801), ("10 10 12 07 00 5C 6D", .compRelease, 27996),
+        ("0F 0F 10 07 00 01 00", .eq, 1), ("0F 0F 0F 07 00 0B 00", .lfShape, 11), ("0F 0F 0F 07 03 0A 00", .hfShape, 10),     // and on the iPad, later
+        ("0F 0F 0C 07 01 00 71", .lmGain, 28928), ("0F 0F 0D 07 01 CB 29", .lmFreq, 10699), ("0F 0F 0E 07 01 01 00", .lmWidth, 1)]
+    var b = [UInt8](repeating: 0, count: MixerModel.cq.map.size)
+    b.replaceSubrange((0x180 + 7 * 280 + 100)..<(0x180 + 7 * 280 + 136), with: hex("62 A1 01 01 79 7F A3 8B E8 9B 00 92 00 BC 00 00 00 00 00 00 00 00 00 00 00 00 00 00 97 41 0B 00 00 01 00 00"))
+    b.replaceSubrange((0x180 + 7 * 280 + 136)..<(0x180 + 7 * 280 + 160), with: hex("00 80 97 47 10 0B 00 71 CB 29 01 00 00 80 2E A7 10 00 00 80 30 CB 10 0A")); b[0x180 + 7 * 280 + 185] = 1
+    // Main's lowest-but-one band, moved on the iPad
+    b.replaceSubrange((0x180 + 0x38 * 280 + 144)..<(0x180 + 0x38 * 280 + 146), with: hex("53 72")); b[0x180 + 0x38 * 280 + 226] = 1
+    b.replaceSubrange((0x180 + 7 * 280 + 188)..<(0x180 + 7 * 280 + 197), with: hex("61 22 5C 6D 00 92 00 80 28")); b[0x180 + 7 * 280 + 226] = 1
+    b.replaceSubrange((0x180 + 0x1C * 280)..<(0x180 + 0x1C * 280 + 3), with: Array("USB".utf8)); b.replaceSubrange((0x180 + 16)..<(0x180 + 21), with: hex("05 00 00 00 01"))
+    for (i, c) in [(1, 1), (2, 2), (3, 3), (4, 4), (5, 6), (6, 7)] as [(Int, UInt8)] { b[0x180 + i * 280 + 16] = c; b[0x180 + i * 280 + 20] = 1 }
+    b[0x180 + 7 * 280 + 16] = 5                                 // not picked (+20 == 0)
+    b[0x180 + 279] = 0x82; b[0x180 + 280 + 279] = 0x80; b[0x728C + 1] = 0x7D
+    check(MixerSnapshot(b, from: .sq) == nil && MixerSnapshot(Array(b.dropLast()), from: .cq) == nil, "CQ: another size is refused")
+    if let s = MixerSnapshot(b, from: .cq) {
+        for (m, control, v) in sent {
+            same(s.value(control, .input(8)), v, "CQ: \(control.name) is where MixPad's change went")
+            same(bytes(control, .cq, 7, v), hex("F7 " + m), "CQ: \(control.name): its message")
+            let heard = MixerSnapshot.changed(NativeFrame(kind: 0xF7, body: [0x3F] + hex(m).dropFirst()), on: .cq)
+            check(heard?.0 == control && heard?.1 == .input(8) && heard?.2 == v, "CQ: \(control.name): heard from its own screen")
+        }
+        same([.lfFreq, .hmFreq, .hfFreq].map { (c: MixerControl) in s.value(c, .input(8)).map(c.text) }, ["63", "2.5k", "10k"], "CQ: the other bands start as an SQ's do")
+        same(s.labels, ["usb": .init(name: "USB", colour: nil), "ip1": .init(name: "", colour: 4), "ip2": .init(name: "", colour: 1),
+                        "ip3": .init(name: "", colour: 3), "ip4": .init(name: "", colour: 3), "ip5": .init(name: "", colour: 2),
+                        "ip6": .init(name: "", colour: 5)], "CQ: all 6 colours mapped, with unknown and unpicked left out")
+        for (m, control, v) in [("28 28 0D 38 01 53 72", .lmFreq, 29267), ("10 10 0C 38 00 01 00", .comp, 1)] as [(String, MixerControl, Int)] {
+            same(s.value(control, .lr), v, "CQ: LR's \(control.name) is where the iPad's change went"); same(bytes(control, .cq, 0x38, v), hex("F7 " + m), "CQ: its message")
+            check(MixerSnapshot.changed(NativeFrame(kind: 0xF7, body: hex(m)), on: .cq).map { $0.0 == control && $0.1 == .lr && $0.2 == v } == true, "CQ: heard")
+        }
+        same(bytes(.eq, .cq, 0x30, 0), hex("F7 28 28 16 30 00 00 00"), "CQ: an output's EQ switch")
+        check(s.muted(0) && !s.muted(1) && s.db(0x38) == -3 && s.db(0) == Levels.minusInfinity, "CQ: mutes and levels")
+        same(s.settings.count, 23, "CQ: settings for its 16 inputs, 6 outputs and LR"); same(s.settings["ip8"]?.count, 29, "CQ: all of them")
+    } else { check(false, "CQ: its size is right") }
+    check(MixerSnapshot.changed(NativeFrame(kind: 0xF7, body: hex("3F 06 0E 07 10 00 80")), on: .cq) == nil, "CQ: a fader isn't a setting")
+    check(MixerSnapshot.changed(NativeFrame(kind: 0xF7, body: hex("0C 0C 0C 1C 00 01 00")), on: .cq) == nil && MixerSnapshot.changed(NativeFrame(kind: 0xF7, body: hex("0F 0F 0C 38 00 00 80")), on: .cq) == nil && MixerSnapshot.changed(NativeFrame(kind: 0xF7, body: hex("0F 0F 0C 07 04 00 80")), on: .cq) == nil, "CQ: nor is a channel or band that can't be opened")
+    for m in MixerModel.allCases { same(m.channels.compactMap(m.place).count, Set(m.channels.compactMap(m.place)).count, "\(m): no two channels share a place") }
+
+    let r = Rig(law: .audio, .cq); r.up()
+    var set: [(MixerControl, Channel, Int)] = []
+    r.c.toSet = { set.append(($0, $1, $2)); return true }
+    func bottoms() -> [String] { r.c.views().map(\.bottom) }
+    func press(_ i: Int, hold: TimeInterval = 0.1) { r.c.handle(.knobPress(i, true)); r.run(hold); r.c.handle(.knobPress(i, false)) }
+    press(0, hold: 0.7); check(r.c.opened == nil && bottoms().joined().hasPrefix("The CQ isn't answering for Ip 1"), "CQ: nothing opens before its settings are read"); r.run(1.6)
+    var state = Dictionary(uniqueKeysWithValues: MixerControl.list(for: .input(1), on: .cq).map { ($0, $0.range.lowerBound) })
+    for (c, v) in [(.hpf, 1), (.hpfFreq, 0x5396), (.gateThreshold, 0x6200), (.compThreshold, 0x7A00), (.lfGain, 0x8000), (.lfFreq, 0x4797), (.lfWidth, 16), (.eq, 1)] as [(MixerControl, Int)] { state[c] = v }
+    r.c.settingsRead(["ip1": state, "lr": state.filter { MixerControl.list(for: .lr, on: .cq).contains($0.key) }, "aux1": state]); press(0, hold: 0.7); check(r.c.opened == .input(1), "CQ: holding the knob opens an input"); r.run(1.6)
+    same(Array(bottoms().prefix(5)), ["<Ip 1", "HPF 100", "Gate --", "Comp --", "LF    0"], "CQ: its settings")
+    press(4); same(bottoms()[4], "LF 63Hz", "CQ: a press moves on to frequency"); press(4); same(bottoms()[4], "LF ~0.5".replacingOccurrences(of: "~", with: " "), "CQ: then width")
+    press(4); same(bottoms()[4], "LF bell", "CQ: then shape"); press(4); same(bottoms()[4], "LF    0", "CQ: then back to gain"); r.c.handle(.knob(4, -2)); check(set.last?.0 == .lfGain && set.last?.2 == 0x7F00, "CQ: turning it sends")
+    press(4, hold: 0.7); check(set.last?.0 == .eq && set.last?.2 == 0, "CQ: holding it switches the EQ"); r.run(1.6); let n = set.count
+    r.c.handle(.knob(0, 1)); r.run(1.6); same(bottoms()[2], "", "CQ: no slope on page 2"); r.c.handle(.knob(2, 3)); press(2); same(set.count, n, "CQ: so its knob does nothing")
+    same(bottoms()[4], "Dep   0", "CQ: the rest of the gate is there")
+    press(0); r.run(0.2); press(7, hold: 0.7); check(r.c.opened == .lr, "CQ: LR opens"); r.run(1.6)
+    same(bottoms(), ["<LR", "", "", "Comp --", "LF    0", "LM  -15", "HM  -15", "HF  -15"], "CQ: LR has a compressor and EQ, and no graphic EQ yet")
+    r.c.handle(.knob(0, 1)); check(bottoms().joined().hasPrefix("Page 2 of 2: compressor") && r.c.views()[0].ring == 11, "CQ: on two pages"); r.run(0.5); r.c.handle(.knob(0, 1)); same(r.c.page, 1, "CQ: and no more")
+    press(0); r.c.handle(.select(0, true)); r.run(1.6); press(7, hold: 0.7); check(r.c.opened == .aux(1), "CQ: output 1 opens"); r.run(1.6)
+    let m = set.count; press(3); check(set.count == m && bottoms().joined().hasPrefix("Aux compressors are locked"), "CQ: its compressor is locked too"); press(0); r.c.handle(.select(0, true))
+    r.c.handle(.rec(2, true)); r.run(1.6); let strip = (0..<8).first { r.c.target($0)?.channel == .usb }
+    if let strip { press(strip, hold: 0.7); check(r.c.opened == nil && bottoms().joined().hasPrefix("Inputs 1-16, outputs and LR can be opened, not USB"), "CQ: USB can't be opened") } else { check(false, "CQ: USB is on layer 3") }
+
+    // CQ solo: UDP 0A bitmask + toggle message
+    same(NativeRequest.toggleSolo(place: 0x07).bytes, hex("F7 17 17 0C 07 00 00 00"), "CQ: solo toggle message")
+    func soloPacket(_ bytes: [Int: UInt8] = [:]) -> [UInt8] {
+        var p: [UInt8] = [0x7F, 0x0A, 92, 0, 0, 0] + Array(repeating: 0, count: 92)
+        for (i, v) in bytes { p[6 + i] = v }
+        return p
+    }
+    same(MixerSnapshot.cqSolos(soloPacket()), [], "CQ: empty 0A bitmask")
+    same(MixerSnapshot.cqSolos(soloPacket([4: 0x80, 7: 0x40, 10: 0x01])), ["ip8", "bt", "aux1"], "CQ: 0A bitmask matches real CQ-18T (ip8, bt, aux1)")
+    check(MixerSnapshot.cqSolos(Array(soloPacket().dropLast())) == nil && MixerSnapshot.cqSolos([0x7F, 0x09, 92, 0, 0, 0] + Array(repeating: 0, count: 92)) == nil, "CQ: wrong 0A size or kind ignored")
+    r.c.handle(.rec(0, true)); r.run(0.2)
+    var cqSolosSent: [(Channel, Bool)] = []
+    r.c.toSolo = { cqSolosSent.append(($0, $1)); return true }
+    r.c.solosHeard(["ip2"]); check(r.c.views()[1].solo && !r.c.views()[0].solo, "CQ: live 0A lights already-soloed channel")
+    r.c.handle(.solo(0, true)); r.c.handle(.solo(0, false))
+    check(cqSolosSent.count == 1 && cqSolosSent[0].0 == .input(1) && cqSolosSent[0].1 && r.c.views()[0].solo, "CQ: pressing SOLO lights it and sends")
+    r.c.solosHeard(["ip2"]); check(r.c.views()[0].solo, "CQ: stale 0A in flight doesn't flicker it off")
+    r.run(0.3); r.c.solosHeard(["ip2"]); check(!r.c.views()[0].solo && r.c.views()[1].solo, "CQ: after hold, 0A is truth")
+    r.c.handle(.solo(1, true)); check(cqSolosSent.count == 2 && !cqSolosSent[1].1 && !r.c.views()[1].solo, "CQ: pressing SOLO on an active channel switches it off")
+    r.c.solosHeard(["ip2"]); check(!r.c.views()[1].solo, "CQ: stale 0A doesn't flicker it back on")
+    r.run(0.3); r.c.solosHeard([]); check(!r.c.views()[1].solo, "CQ: off confirmed")
+    r.c.solosHeard(["ip1"]); r.c.clearSolos(); check(!r.c.views()[0].solo, "CQ: clearSolos puts lights out")
 }
 
 do {    // SoftKeys
@@ -480,33 +652,33 @@ do {    // layout file
 do {    // the SQ's own protocol: framing, connecting, reading
     let stream = hex("F7 07 07 0C 00 00 01 00 7F 02 03 00 00 00 04 01 06 7F 19 00 00 00 00")
     for step in [1, 3, 23] {
-        var f = NativeFramer(), got: [NativeFrame] = []
+        var f = NativeFramer(.sq), got: [NativeFrame] = []
         for i in stride(from: 0, to: stream.count, by: step) { f.feed(Array(stream[i..<min(i + step, stream.count)])) { got.append($0) } }
         same(got, [.init(kind: 0xF7, body: hex("07 07 0C 00 00 01 00")), .init(kind: 2, body: [4, 1, 6]), .init(kind: 0x19, body: [])], "native frames in pieces of \(step)")
     }
-    var bad = NativeFramer(); bad.feed(hex("7F 04 FF FF FF FF")) { _ in check(false, "absurd length") }; check(bad.broken, "an absurd length stops the reader")
-    bad = NativeFramer(); bad.feed(hex("48 54 54 50")) { _ in check(false, "not SQ") }; check(bad.broken, "something that isn't an SQ stops the reader")
-    var h = NativeHandshake()
-    same([0x02, 0x00, 0x02, 0x15, 0x0C, 0x0C].map { h.heard(.init(kind: $0, body: [4])) }, [nil, .ack, .stateAck, .type, .everything, nil], "handshake order")
+    var bad = NativeFramer(.sq); bad.feed(hex("7F 04 FF FF FF FF")) { _ in check(false, "absurd length") }; check(bad.broken, "an absurd length stops the reader")
+    bad = NativeFramer(.sq); bad.feed(hex("48 54 54 50")) { _ in check(false, "not SQ") }; check(bad.broken, "something that isn't an SQ stops the reader")
+    var h = NativeHandshake(.sq)
+    same([0x02, 0x00, 0x02, 0x15, 0x0C, 0x0C].map { h.heard(.init(kind: $0, body: [4])) }, [[], [.ack], [.stateAck], [.type], [.everything], []], "handshake order")
     // Everything the app can send there, and only that. Nothing may start with F7 (a value change).
     let all: [NativeRequest] = [.meterPort(0x1234), .ack, .stateAck, .type, .everything, .stillHere] + NativeRequest.followUps
     same(all.map { $0.bytes[1] }, [0, 1, 0x14, 0x0B, 0x0A, 3, 0x0D, 0x11, 0x0F], "only read requests")
     check(all.allSatisfy { $0.bytes[0] == 0x7F && $0.bytes.count == 6 + Int($0.bytes[2]) + Int($0.bytes[3]) << 8 }, "request lengths")
     same(NativeRequest.meterPort(0x1234).bytes, hex("7F 00 02 00 00 00 34 12"), "meter port bytes")
-    check(SQSnapshot(Array(repeating: 0, count: 97375)) == nil, "another firmware's block is refused")
-    var b = [UInt8](repeating: 0, count: SQSnapshot.size)
+    check(MixerSnapshot(Array(repeating: 0, count: 97375), from: .sq) == nil, "another firmware's block is refused")
+    var b = [UInt8](repeating: 0, count: MixerModel.sq.map.size)
     b.replaceSubrange((884 + 0x68 * 336)..<(884 + 0x68 * 336 + 4), with: Array("Main".utf8)); b[884 + 0x68 * 336 + 332] = 3
     b[43520 + 0x68 * 300 + 97] = 0x76
     b.replaceSubrange(884..<(884 + 16), with: Array("SixteenCharName!".utf8)); b[884 + 336] = 0xFF
     b.replaceSubrange((884 + 0x68 * 336 + 16)..<(884 + 0x68 * 336 + 21), with: hex("00 FF FF 00 01"))
     b.replaceSubrange((884 + 16)..<(884 + 21), with: hex("00 00 00 00 01"))             // black: nothing to light
     b.replaceSubrange((884 + 336 + 16)..<(884 + 336 + 21), with: hex("FF 00 00 00 00"))  // not picked
-    b[61] = 4; b[62] = 4; b[65] = 8; same(SQSnapshot(b)?.auxes, 8, "8 auxes and 4 groups")
-    b[65] = 7; same(SQSnapshot(b)?.auxes, nil, "a setup that doesn't add up is left alone"); b[65] = 12; b[61] = 0; same(SQSnapshot(b)?.auxes, 12, "all auxes")
-    let s = SQSnapshot(b)
+    b[61] = 4; b[62] = 4; b[65] = 8; same(MixerSnapshot(b, from: .sq)?.auxes, 8, "8 auxes and 4 groups")
+    b[65] = 7; same(MixerSnapshot(b, from: .sq)?.auxes, nil, "a setup that doesn't add up is left alone"); b[65] = 12; b[61] = 0; same(MixerSnapshot(b, from: .sq)?.auxes, 12, "all auxes")
+    let s = MixerSnapshot(b, from: .sq)
     same(s?.labels, ["lr": .init(name: "Main", colour: 6), "ip1": .init(name: "SixteenCharName!", colour: nil)], "names and colours, with unreadable and black ones left out")
     same(s?.db(0x68), -10, "level"); same(s?.db(0), Levels.minusInfinity, "off"); same(s?.muted(0x68), true, "mute")
-    _ = SQSnapshot.places.map { s?.name($0) }
+    _ = MixerModel.sq.map.places.map { s?.name($0) }
 
     let r = Rig(); r.up()
     r.c.mixerLabels = ["ip1": .init(name: "Vox", colour: 5), "ip2": .init(name: "Gtr", colour: 2), "ip3": .init(name: "", colour: 4)]; r.c.layout.labels["ip2"] = .init(name: "Mine", colour: 7)
@@ -522,23 +694,28 @@ do {    // meters
         for i in 0..<values { let w = Int(0x8000 + (v[i] ?? -110) * 256); p += [UInt8(w & 0xFF), UInt8(w >> 8)] }
         return p
     }
-    let m = SQMeters(packet([0: -10, 1: -9, 3: -30, 72 * 3 + 1: -20, 48 * 3: -5]))
+    let m = MixerMeters(packet([0: -10, 1: -9, 3: -30, 72 * 3 + 1: -20, 48 * 3: -5]), from: .sq)
     func db(_ c: Channel, _ auxes: Int? = nil) -> Double? { m?.db(c, auxes: auxes) }
     same(db(.input(1)), -9, "the louder of one side and both"); same(db(.input(2)), -30, "input 2"); same(db(.lr), -20, "LR")
     same(db(.input(48)), -110, "silence"); same(db(.dca(1)), nil, "a DCA has no meter"); same(db(.fxReturn(1)), nil, "FX returns are in the other packet")
     // 48 * 3 is the first mix: aux 1 with 12 auxes, a group with fewer.
     same(db(.aux(1), 12), -5, "aux 1 of 12"); same(db(.aux(1)), nil, "auxes wait until the setup is known")
     same(db(.aux(1), 8), -110, "aux 1 of 8 comes after 4 groups"); same(db(.aux(9), 8), nil, "no ninth aux of 8")
-    same(SQMeters(packet([56 * 3: -19, 58 * 3: -29])).map { [$0.db(.aux(1), auxes: 8), $0.db(.aux(2), auxes: 8)] }, [-19, -29], "8 auxes, as on a real SQ-5")
-    let fx = SQMeters(packet([471: -21, 472: -26, 489: -40], kind: 7, values: 708))
+    same(MixerMeters(packet([56 * 3: -19, 58 * 3: -29]), from: .sq).map { [$0.db(.aux(1), auxes: 8), $0.db(.aux(2), auxes: 8)] }, [-19, -29], "8 auxes, as on a real SQ-5")
+    let fx = MixerMeters(packet([471: -21, 472: -26, 489: -40], kind: 7, values: 708), from: .sq)
     same([1, 2, 4].map { fx?.db(.fxReturn($0), auxes: 8) }, [-21, -40, -110], "FX returns"); same(fx?.db(.input(1), auxes: 8), nil, "inputs aren't in that packet")
-    check(SQMeters(packet([:], kind: 0x18)) == nil && SQMeters(packet([:], values: 583)) == nil && SQMeters([]) == nil, "other packets are ignored")
+    let cq = MixerMeters(packet([0: -10, 1: 5, 15 * 3: -12, 17 * 3: -14, 18 * 3: -15, 21 * 3: -16, 32 * 3: -17, 37 * 3: -18, 38 * 3: -21, 39 * 3: -20], kind: 0x17, values: 380), from: .cq)
+    same([.input(1), .input(2), .input(16), .stereo(1), .usb, .bluetooth, .aux(1), .aux(6), .lr].map { cq?.db($0, auxes: 6) }, [-10, -110, -12, -14, -15, -16, -17, -18, -20], "a CQ's meters")
+    let cqfx = MixerMeters(packet([298: -21, 299: -19, 322: -30], kind: 0x09, values: 404), from: .cq)
+    same([1, 2, 4].map { cqfx?.db(.fxReturn($0), auxes: 6) }, [-19, -110, -30], "CQ FX returns")
+    check(cqfx?.db(.input(1), auxes: 6) == nil && cq?.db(.fxReturn(1), auxes: 6) == nil && cq?.db(.dca(1), auxes: 6) == nil && MixerMeters(packet([:]), from: .cq) == nil, "and what it has none for")
+    check(MixerMeters(packet([:], kind: 0x18), from: .sq) == nil && MixerMeters(packet([:], values: 583), from: .sq) == nil && MixerMeters([], from: .sq) == nil, "other packets are ignored")
     same([-110, -42, -10, 0, 12, 14.9, 15, 18].map(MCU.meterStep), [0, 1, 6, 8, 12, 12, 14, 14], "meter steps: clip lights where the SQ's Pk does")
     same(MCU.meter(2, 9), [0xD0, 0x29], "meter bytes")
 
     let r = Rig(); r.up()
     func sent() -> [[UInt8]] { defer { r.surface = [] }; r.c.tick(); return r.surface.filter { $0.1[0] == 0xD0 }.map(\.1) }
-    func hear(_ v: [Int: Double]) { if let m = SQMeters(packet(v)) { r.c.metersHeard(m) } }
+    func hear(_ v: [Int: Double]) { if let m = MixerMeters(packet(v), from: .sq) { r.c.metersHeard(m) } }
     _ = sent(); same(sent(), [], "silence sends nothing")
     hear([0: -10]); hear([0: -50])
     same(sent(), [[0xD0, 0x06]], "the loudest since the last tick")
@@ -555,16 +732,18 @@ print("offline: \(passed) passed, \(failures) failed")
 
 // MARK: The SQ's own protocol, over TCP
 if let i = CommandLine.arguments.firstIndex(of: "--native"), CommandLine.arguments.count > i + 2, let port = UInt16(CommandLine.arguments[i + 1]) {
-    let want = CommandLine.arguments[i + 2], began = Date()
-    var result: Result<SQSnapshot, AppError>?
-    let reader = NativeReader(host: "127.0.0.1", port: port) { result = $0 }
+    let want = CommandLine.arguments[i + 2], began = Date(), m: MixerModel = CommandLine.arguments.contains("--cq") ? .cq : .sq
+    var result: Result<MixerSnapshot, AppError>?
+    let reader = NativeReader(m, host: "127.0.0.1", port: port) { result = $0 }
     reader.start()
     while result == nil, Date().timeIntervalSince(began) < 13 { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
     switch result {
     case .success(let s)?:
         same("ok", want, "native: read")
-        same(s.labels.mapValues(\.name), ["ip1": "Vox", "ip2": "Gtr L", "ip7": "Sax", "fxr1": "Verb", "aux1": "WedgeA", "lr": "Main"], "native: names")
-        same(s.labels["ip1"]?.colour, 5, "native: colour")
+        if m == .cq { same(s.labels.mapValues(\.name), ["ip1": "Kick", "ip3": "Sax", "st1": "ST IN", "usb": "USB", "bt": "BT", "aux1": "Wedge", "lr": "Main"], "native: a CQ's names") }
+        else { same(s.labels.mapValues(\.name), ["ip1": "Vox", "ip2": "Gtr L", "ip7": "Sax", "fxr1": "Verb", "aux1": "WedgeA", "lr": "Main"], "native: names") }
+        same(s.labels["ip1"]?.colour, m == .cq ? 4 : 5, "native: colour")
+        if m == .cq { same(s.labels["ip3"]?.colour, 3, "native: CQ orange maps to yellow") }
         print(String(format: "  names read in %.0f ms", Date().timeIntervalSince(began) * 1000))
     case .failure(let e)?: same(e.code.rawValue, want, "native: \(e.details)")
     case nil: check(false, "native: no result")
@@ -601,7 +780,8 @@ if let i = CommandLine.arguments.firstIndex(of: "--bridge"), CommandLine.argumen
         same(b.controller.views().first?.top, "Vox", "bridge: the mixer's names are on the displays")
         check(b.problems[.namesNotRead] == nil, "bridge: no names problem")
         var meters: Set<[UInt8]> = []
-        b.controller.toSurface = { m, _ in if m[0] == 0xD0 { meters.insert(m) } }
+        let prevSurface = b.controller.toSurface
+        b.controller.toSurface = { m, k in prevSurface(m, k); if m[0] == 0xD0 { meters.insert(m) } }
         b.controller.surfaceConnected()
         wait(4) { meters.contains([0xD0, 0x06]) && meters.contains([0xD0, 0x74]) }
         check(meters.contains([0xD0, 0x06]) && meters.contains([0xD0, 0x74]), "bridge: input 1 and LR meters reach the Extender")
@@ -612,10 +792,10 @@ if let i = CommandLine.arguments.firstIndex(of: "--bridge"), CommandLine.argumen
         check(!meters.contains([0xD0, 0x06]), "bridge: meters stop when turned off")
         // Solo, with the meters off. A second app listens, and solos something itself.
         var heard: [(Channel, Bool)] = [], ready = false
-        let other = NativeReader(host: "127.0.0.1") { _ in }
+        let other = NativeReader(.sq, host: "127.0.0.1") { _ in }
         other.keeps = true
         other.onSnapshot = { _ in ready = true }
-        other.onFrame = { if let s = SQSnapshot.solo($0) { heard.append(s) } }
+        other.onFrame = { if let s = MixerSnapshot.solo($0) { heard.append(s) } }
         other.start(); wait(4) { ready }; wait(1) { false }
         func press() { b.controller.handle(.solo(0, true)); b.controller.handle(.solo(0, false)) }
         press(); wait(2) { heard.count == 1 }
@@ -631,10 +811,12 @@ if let i = CommandLine.arguments.firstIndex(of: "--bridge"), CommandLine.argumen
         same(heard.count, 0, "bridge: no solo when SOLO presses SoftKeys")
         b.layout.soloPressesSoftKeys = false
         // Open input 1, switch its compressor and turn its high-pass and an EQ band.
-        var changes: [(SQControl, Channel, Int)] = []
-        other.onFrame = { if let s = SQSnapshot.changed($0) { changes.append(s) } }
+        var changes: [(MixerControl, Channel, Int)] = []
+        other.onFrame = { if let s = MixerSnapshot.changed($0, on: .sq) { changes.append(s) } }
         wait(5) { b.controller.settings["ip1"] != nil }
-        same(b.controller.settings["ip1"]?.count, SQControl.allCases.count, "bridge: the settings are read")
+        same(b.controller.settings["ip1"]?.count, MixerControl.list(for: .input(1), on: .sq).count, "bridge: the settings are read")
+        same(Set(b.controller.settings.keys.filter { !$0.hasPrefix("ip") }), Set(["lr"] + (1...8).map { "aux\($0)" }), "bridge: for LR and the 8 auxes too")
+        same([b.controller.settings["aux1"]?[.compRatio], b.controller.settings["lr"]?[.geq]], [40, 1], "bridge: from the right places")
         same(b.controller.settings["ip1"]?[.compThreshold], 0x7A00, "bridge: from the right place")
         b.controller.handle(.knobPress(0, true)); wait(2) { b.controller.opened != nil }; b.controller.handle(.knobPress(0, false))
         check(b.controller.opened == .input(1), "bridge: holding knob 1 opens input 1")
@@ -653,11 +835,85 @@ if let i = CommandLine.arguments.firstIndex(of: "--bridge"), CommandLine.argumen
         check(changes.last?.0 == .compRatio && changes.last?.2 == 22 && b.controller.settings["ip1"]?[.compRatio] == 22, "bridge: the ratio on page 3 reaches the mixer, which agrees")
         b.controller.handle(.knobPress(0, true)); b.controller.handle(.knobPress(0, false))
         check(b.controller.opened == nil, "bridge: knob 1 goes back")
+        // LR's graphic EQ, then an aux's, whose compressor can't be touched.
+        changes = []
+        b.controller.handle(.knobPress(7, true)); wait(2) { b.controller.opened != nil }; b.controller.handle(.knobPress(7, false))
+        for _ in 0..<2 { b.controller.handle(.knob(0, 1)); wait(0.4) { false } }
+        b.controller.handle(.knob(2, -6)); wait(3.5) { false }
+        check(changes.count == 1 && changes[0].0 == .g40 && changes[0].1 == .lr && b.controller.settings["lr"]?[.g40] == 0x7A00, "bridge: LR's 40 Hz goes down 6 dB, and the mixer agrees")
+        b.controller.handle(.knobPress(0, true)); b.controller.handle(.knobPress(0, false))
+        b.controller.handle(.select(0, true)); wait(1) { false }
+        b.controller.handle(.knobPress(7, true)); wait(2) { b.controller.opened != nil }; b.controller.handle(.knobPress(7, false))
+        check(b.controller.opened == .aux(1), "bridge: aux 1 opens")
+        b.controller.handle(.knobPress(3, true)); b.controller.handle(.knobPress(3, false)); b.controller.handle(.knob(3, 4))
+        check(!other.set(.comp, .aux(1), 0) && !other.set(.compThreshold, .aux(1), 0x8000) && !other.set(.gate, .lr, 1), "bridge: an aux's compressor can't be changed from anywhere in the app")
+        b.controller.handle(.knobPress(1, true)); b.controller.handle(.knobPress(1, false)); wait(1) { changes.count == 2 }
+        check(changes.count == 2 && changes[1].0 == .geq && changes[1].1 == .aux(1) && changes[1].2 == 0, "bridge: but its graphic EQ can")
+        b.controller.handle(.knobPress(0, true)); b.controller.handle(.knobPress(0, false)); b.controller.handle(.select(0, true))
         other.cancel()
         UserDefaults.standard.removeObject(forKey: "showsMeters")
     }
     if cq {
         same(b.midiChannel, 1, "bridge: a CQ is always on channel 1")
+        wait(4) { b.controller.mixerLabels["lr"]?.name == "Main" }
+        same(b.controller.views().first?.top, "Kick", "bridge: the CQ's names are on the displays")
+        check(b.controller.settings.isEmpty, "bridge: without an Extender it doesn't stay connected")
+        b.controller.surfaceConnected(); wait(4) { b.controller.settings["ip1"] != nil }
+        same(b.controller.settings["ip1"]?.count, 29, "bridge: with one it reads the inputs' settings")
+        same(b.controller.views().first?.colour, 4, "bridge: and a colour it knows")
+        same(b.controller.views()[2].colour, 3, "bridge: CQ orange maps to yellow")
+        var meters: Set<[UInt8]> = []
+        let prevSurface = b.controller.toSurface
+        b.controller.toSurface = { m, k in prevSurface(m, k); if m[0] == 0xD0 { meters.insert(m) } }
+        wait(2) { meters.contains([0xD0, 0x06]) && meters.contains([0xD0, 0x74]) }
+        check(meters.contains([0xD0, 0x06]) && meters.contains([0xD0, 0x74]), "bridge: input 1 and LR meters reach the Extender")
+        b.controller.show(layer: 3); meters = []
+        wait(2) { meters.contains([0xD0, 0x04]) }
+        check(meters.contains([0xD0, 0x04]), "bridge: CQ FX return 1 meter reaches the Extender")
+        b.controller.show(layer: 0)
+        // CQ solo: works even with meters turned off, confirmed by UDP 0A past the hold.
+        b.showsMeters = false
+        b.controller.handle(.solo(0, true)); b.controller.handle(.solo(0, false))
+        wait(0.6) { false }
+        check(b.controller.views()[0].solo, "bridge: CQ SOLO 1 stays lit from UDP 0A")
+        b.controller.handle(.solo(0, true)); b.controller.handle(.solo(0, false))
+        wait(0.6) { false }
+        check(!b.controller.views()[0].solo, "bridge: and switches off again")
+        b.showsMeters = true; UserDefaults.standard.removeObject(forKey: "showsMeters-cq")
+        b.controller.handle(.knobPress(0, true)); wait(2) { b.controller.opened != nil }; b.controller.handle(.knobPress(0, false))
+        check(b.controller.opened == .input(1), "bridge: holding knob 1 opens input 1")
+        b.controller.handle(.knob(1, 12)); b.controller.handle(.knob(5, -4))
+        b.controller.handle(.knobPress(3, true)); b.controller.handle(.knobPress(3, false))
+        wait(2) { b.controller.settings["ip1"]?[.gate] == 1 }
+        same(b.controller.settings["ip1"]?[.gate], 1, "bridge: a change made on the CQ shows at once")
+        wait(8) { false }                           // past every time limit on the connection
+        let now = b.controller.settings["ip1"]
+        check(now?[.hpfFreq] == 0x5396 + 4608 && now?[.lmGain] == 0x7E00 && now?[.comp] == 1 && now?[.gate] == 1, "bridge: the CQ has what was turned, and is still connected")
+        var refused: ErrorCode?
+        let second = NativeReader(.cq, host: "127.0.0.1") { if case .failure(let e) = $0 { refused = e.code } }
+        second.start(); wait(3) { refused != nil }
+        same(refused, .mixerTaken, "bridge: a second app like it is told the CQ is taken")
+        b.controller.handle(.knobPress(0, true)); b.controller.handle(.knobPress(0, false))
+        b.readsNames = false; wait(1) { false }
+        check(b.controller.settings.isEmpty && b.controller.mixerLabels.isEmpty && b.controller.mixerOnline, "bridge: turning names off lets go of the CQ")
+        var free = false
+        let third = NativeReader(.cq, host: "127.0.0.1") { _ in }
+        third.keeps = true; third.onSnapshot = { _ in free = true }
+        third.start(); wait(3) { free }; check(free, "bridge: so another app can have it")
+        b.readsNames = true; wait(3) { b.problems[.mixerTaken] != nil }
+        check(b.problems[.mixerTaken] != nil && b.controller.mixerOnline, "bridge: and while it does, that's MS-209 and the faders still work")
+        third.cancel(); UserDefaults.standard.removeObject(forKey: "readsNames-cq")
+        b.controller.surfaceDisconnected()
+        // Virtual surface opens without a physical Extender, keeps the native link alive, and closes cleanly.
+        var painted = 0, meterHeard = false
+        b.onSurfacePaint = { _ in painted += 1 }
+        b.onMeterStep = { s, step in if s == 0 && step == 6 { meterHeard = true } }
+        b.virtualSurfaceOpen = true
+        wait(4) { b.controller.surfaceOnline && b.controller.settings["ip1"] != nil && meterHeard }
+        check(b.controller.surfaceOnline && b.problems[.extenderNotFound] == nil && painted > 0 && meterHeard, "bridge: virtual surface activates controller, meters and native settings")
+        b.virtualSurfaceOpen = false
+        wait(3) { !b.controller.surfaceOnline && b.controller.settings.isEmpty }
+        check(!b.controller.surfaceOnline && b.controller.settings.isEmpty, "bridge: closing virtual surface releases the CQ cleanly")
         b.mixer = .sq
         check(!b.controller.mixerOnline && b.problems[.noAddress] != nil && b.controller.model == .sq, "bridge: the SQ has its own address")
         wait(0.5) { false }

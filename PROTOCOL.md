@@ -1,0 +1,145 @@
+# The mixers' private protocol
+
+What has been worked out about TCP 51326 on the SQ and the CQ, and how each part was checked. Split out of section 9 of `AGENTS.md` to keep that file short.
+
+The documented MIDI protocol stops at levels, mutes, pans, sends, scenes and SoftKeys. EQ, dynamics, preamps, names and meters need the private protocol MixPad uses (TCP 51326 plus UDP). Allen & Heath doesn't publish it and a firmware update could change it. Checked 2026-12-13:
+
+| | Already mapped by others | Not mapped |
+|---|---|---|
+| SQ | Preamp gain, trim, pad, 48V, polarity, delay, HPF, gate, compressor, 4-band PEQ, inserts, PAFL, mute groups, scenes, talkback, names, colours | FX settings. Meters weren't either; we worked out inputs and LR ourselves (below). No mention of GEQ. Reading values on connect is only partly worked out. |
+| CQ | Names, faders, mutes, input and output meters (tested by its author on a CQ-20B) | Everything else. What we worked out is below. |
+
+- SQ source: https://github.com/hrueger/allen-heath-sq-tools (MIT), `packages/sq-api/FEATURES.md`. Worked out on an SQ-5 with firmware 1.6; not confirmed on an SQ-Rack (our own checks on an SQ-5 are below). It disagrees with itself in places (compressor ratio codes run both ways), so check each control.
+- Where it came from: its README says network captures only, but comments in `buffer.ts` and `discovery.ts` cite decompiled Java. Our code was written from the message format, copies none of theirs, and leaves out mixer discovery, which came from there.
+- CQ source: https://github.com/jskeet/DemoCode, `DigiMixer/DigiMixer.CqSeries` (Apache 2.0).
+
+Done: connect, read one snapshot of every value, show names and colours, leave (v0.3, v0.4).
+
+**Checked on a real SQ-5 on 2026-12-13** with `--sq-probe` (version bytes `01 01 06 01 0A 13`):
+
+- The snapshot is 97376 bytes, as in the notes. Names are right, and levels agree with documented MIDI on every channel that answers. No channel was muted, so the mute bit is only checked for "not muted".
+- Colour: after the 16-byte name come R, G, B, 0, then 1 if a colour was picked. The eight SQ colours are the Extender's eight.
+- MIDI doesn't answer for the right half of a stereo pair, or for auxes beyond the mixer's bus setup. Asking again doesn't help. Those strips show "...".
+- The mixer sends a whole new snapshot about once a second, after each `03`. So `03` may be "send me everything" and not only a keepalive. While the Extender is plugged in the app keeps the connection open for meters (`NativeReader.keeps`), so names and colours follow changes within a second; without it, it reads once and leaves.
+- Meters arrive by UDP, six kinds (06 07 09 16 17 18), each about 25 times a second: `7F kind length32`, then 16-bit values, 0x8000 = 0 dB, 256 per dB, and -110 for silence. Worked out by playing music into one stereo channel:
+  - **16** (the one the app uses): threes of left, both sides, unused. Threes 0-47 are the inputs, 72 and 73 are LR left and right, all before the fader. 48-71 are the 12 mixes, left and right, **groups first, then auxes**: with 4 groups and 8 auxes, aux 1 is at 56 and 57, aux 2 at 58 and 59 (checked with a 0 dB and a -10 dB send). The app uses byte 65 (below) for how many auxes there are, and shows no aux meters if the numbers don't add up. From value 322 on it's the RTA.
+  - **18**: the same threes, as a peak hold of about half a second.
+  - **06**: 48 inputs x 11 values. 0-5 are this side, 6-7 both sides, all before the fader; 8-10 look like gain reduction.
+  - **07**: 32 blocks of 9, left and right of each bus. Blocks 24 and 25 are LR: values 1-5 are before its fader, 6 after it, 7 both sides.
+  - **17**: one slower value per input, about 5 dB under the peak.
+- Bus setup: near the start of the snapshot, bytes 61-69 read `04 04 00 00 08 00 03 01 01` on a mixer with 4 groups, 8 auxes and 3 matrices. Byte 65 looks like the aux count. Seen on one setup only.
+- Places: groups 48-4B, auxes from 58, FX sends 6B-6E, LR 68, matrices 73-75 (hex), from the mixer's own list of strips at byte 96.
+- The mute bit (block +332, bit 1) is checked: one muted input read `FA`, all the others `F8`.
+- Message `15`, sent while connecting, holds the mixer's user profiles. The saved capture includes it, so never share or commit one.
+- FX units are in kind 07: eight units of 18 values from 468. In unit 1, values 0-2 follow what goes in and 3 and 4 come out as FX return 1 left and right (the reverb matched what it added to two auxes). All four are checked: a tone sent to FX 1-4 at 0, -5.8, -10.3 and -15.2 dB read 1.6, -4.0, -8.7 and -13.4 going in, with a return from each.
+- Scale: a tone raised in steps read up to +4.5 dB with nothing clipping, so 0 dB isn't full scale. Allen & Heath's support pages say 0 dB on the meters is -18 dBFS and the Pk light is at -3 dBFS, so `MCU.meterStep` lights clip at +15. Seeing the Extender's clip light and the SQ's Pk light come on together is **not checked**.
+
+**Solo (PAFL), the first control that writes (v0.7).** `F7 08 15 0C <place> 00 <1 or 0> 00`. Switched on and off for ST3 on the SQ-5: it lit on the mixer and was heard in the headphones.
+
+- The mixer doesn't answer whoever sent it, and solo isn't in the snapshot. It does tell every other connected app, with the same 8 bytes, so the app lights its SOLO button when it sends, and follows other apps from those messages.
+- The PAFL bus is in meter kind 07 from value 288: left at 289 and 301, right at 295 and 307, then its RTA from about 341 (a 1 kHz tone peaked at 353). All -110 while nothing is soloed, so it can tell that *something* is soloed, but not what.
+- **Not checked:** soloing anything but an input (auxes, FX returns and LR use the same message and should work); what the mixer's own PAFL keys send; whether an app that connects while a solo is on is told about it.
+- `--sq-solo-test <address> <channel id>` switches one solo on for 3 seconds and off, and listens on a second connection for the mixer passing it on. Passing it on isn't proof the light came on, so look at the mixer too. The shortened version that's in the app now has only run against the pretend SQ.
+
+**EQ, gate and compressor on/off (v0.8).** Flipped one at a time on ST3 on the SQ-5 and put back; each time only the expected byte changed and the rest of the snapshot stayed the same.
+
+| | Message (`<v>` is 1 or 0) | In the channel's block |
+|---|---|---|
+| EQ | `F7 38 11 1A <place> 00 <v> 00` | +173 |
+| Gate | `F7 08 0F 0C <place> 00 <v> 00` | +121 |
+| Compressor | `F7 08 13 0C <place> 00 <v> 00` | +302 |
+
+- Like solo, the mixer passes the same bytes to every other app and doesn't answer the sender. Unlike solo, the snapshot has them, so the app takes its state from there and only switches from a state the mixer has reported.
+- Holding a knob for half a second opens the channel (`Controller.opened`, `holdTime`). Because of that the pan centres when the knob is let go, not when it's pressed (on an SQ).
+- Offered on inputs only, the one kind tried. Other places have these bytes too, but FX returns and mixes don't all have a gate or compressor, so try each kind first.
+- `--sq-control-test <address> <channel id> <control>...` moves each setting for 3 seconds (a switch flips, levels go down 6 dB, frequencies up an octave), puts it back, checks the whole snapshot and stops at the first surprise. `compRatio=20` sets one, in the mixer's own units, and leaves it there. `--look` only prints the settings and sends nothing. v0.8 had this as `--sq-switch-test`, for the switches only.
+
+**High-pass, thresholds and EQ bands (v0.9).** `MixerControl.swift` has every message, place and range. All 12 were moved one at a time on ST3 on the SQ-5 on 2026-12-13 and put back: each stored exactly the number sent, changed nothing else, and was passed on to the other app with the same 8 bytes. MixPad's screen showed the same numbers as the app for six of them (282 Hz, +4.5 dB, 63 Hz, 2.5 kHz, 10 kHz, 100 Hz). **Not checked:** that the mixer accepts the ends of each range, and whether it rounds half-dB steps. If it does, the app follows its snapshot within two seconds.
+
+- Levels: 16 bits, 256 per dB around 8000 hex. Compressor threshold is at +248. The notes' table says about 56 per dB for its message and their code says 256; the snapshot says 256.
+- Frequencies: `4 x 2^(value / 4608)` Hz, so 4608 per octave. It gives exactly 100, 63, 220 and 2500 Hz for the SQ's defaults (and 10003 for 10 kHz). The notes' formula is the same curve, rounded.
+- The knob layouts are `Controller.inputPages` and `mixPages`. Turning knob 1 changes page.
+
+**High-pass slope, the rest of the gate and compressor, EQ width (v0.9).** Learned on 2026-12-13 by moving each one end to end in MixPad with `--sq-watch` running. The app then sent all 11 itself with `--sq-control-test` on ST3: each stored exactly the number sent, changed nothing else and was passed on with the same 8 bytes.
+
+| | Message (`F7 ... <place> 00 <value>`) | In the block | Lowest to highest MixPad sent |
+|---|---|---|---|
+| High-pass slope | `0E 0E 0E` | +86, one byte | 1-3 = 12, 18, 24 dB/octave |
+| Gate depth | `0F 0F 0F` | +100 | 0 to 60 dB |
+| Gate attack | `0F 0F 10` | +92 | 10123-32633 = 50 us to 300 ms |
+| Gate release | `0F 0F 11` | +94 | 23832-35747 = 10 ms to 1 s |
+| Gate hold | `0F 0F 12` | +96 | 23832-39912 = 10 ms to 5 s |
+| Ratio | `13 13 0F` | +267, one byte | 0-40 = 1:1 to infinity |
+| Make-up | `13 13 10` | +250 | 0 to 18 dB |
+| Compressor attack | `13 13 11` | +244 | 8801-32633 = 30 us to 300 ms |
+| Compressor release | `13 13 12` | +246 | 27996-37541 = 50 ms to 2 s |
+| EQ LM width | `11 11 12` | +134, one byte | 1-25 = 1.5 to 1/9 octave |
+
+- The meanings of the ends are Allen & Heath's published ranges. Times follow one curve, `value = 1.1 + 5957.75 x log10(microseconds)`, which fits all eight ends to within one.
+- MixPad sends the second byte twice (`13 13 0F`); the notes have 38 first (`38 13 0F`), and 08 turns up too. 38 and 08 both work on the settings above. Nobody knows what the first byte means, so the app ignores it when listening.
+- Ratio steps: the values come from the notes' code, which leaves out 15, 16, 21, 23, 25, 28, 31, 34, 37 and 1-10. The app estimates those and marks them with `~`. **Compare with MixPad's screen.**
+- EQ width: MixPad's screen shows 1.5 at step 1, 0.5 at 16 (the default) and 1/9 at 25, and its bars follow the step. The steps between are a guess that fits the count exactly (tenths down to 1, twentieths down to 0.4, then 1/3 to 1/9), so the app marks them `~`. **Compare a few with MixPad's screen.** The notes' "Q x 8" is wrong. HM width (+140, `11 11 15`) is by analogy with LM. LF and HF have one too (below), which only matters when the band is a bell.
+
+**To learn a new control, listen instead of guessing.** `--sq-watch <address> [minutes]` never changes the mixer. It prints every change made in MixPad or another app: the message, its values, and which bytes of the snapshot moved. Change one thing at a time in MixPad and note what its screen says. The log it saves in `~/Library/Logs` can hold channel names, so never commit it.
+
+**Auxes, LR and FX returns** keep the same settings at the same offsets: read on the SQ-5 on 2026-12-13 with `--look` (aux 1, LR, FX return 1). Their blocks hold gate and high-pass numbers too, at the defaults, whether or not the mixer uses them. On the same day the app changed settings on Aux 8 and LR there too. Aux 1's compressor was set up as a limiter (infinity:1 at -1 dB, 30 us) for in-ears, so **never move an aux compressor without asking**. The app shows them and refuses to change them (`MixerControl.locked`, checked again in `NativeReader.set`).
+
+**SQ graphic EQ and band shapes** (learned from MixPad on 2026-12-13, then sent by the app itself with `--sq-control-test` on Aux 8, LR and ST3 the same day: each stored exactly, changed nothing else and was put back):
+
+- Graphic EQ: `12 12 0E <place> <band 0-27> <value>`, 256 per dB around 8000 hex, down to -12 dB, stored two bytes a band from +176 in the place's block. 28 bands, 31 Hz to 16 kHz. On or off is `12 12 0C <place> 00`, stored at +241.
+- HF width `11 11 18` (+146).
+- **The SQ ignores a new LF width while the band is a high-pass**: no change and nothing passed on. So the app shows `--` and sends nothing unless the shape is a bell (a shelf wasn't tried).
+- Tried: the 31 Hz band (aux 8, LR) and 1 kHz (LR), the graphic EQ switch (aux 8), LM gain (LR), shapes to shelf and bell and both widths (ST3), HF width (aux 8). The other 26 bands follow the same numbering; MixPad moved 40 Hz and 16 kHz.
+- LF width `11 11 0E` (+128), LF shape `11 11 0F` (+129): 0 bell, 6 shelf, 11 high-pass. HF shape `11 11 19` (+147): 0 bell, 7 shelf, 10 low-pass.
+
+### The CQ (a CQ-18T, firmware 1.2.2, 2026-12-13)
+
+Learned from a recording of CQ MixPad for Mac talking to it (`tcpdump`, then picked apart). The app (from 2026-12-13, not published yet) reads names, colours, meters and the settings of inputs, outputs and LR this way, and sends the settings in the table.
+
+- **Greeting:** `7F 00` with the UDP port for meters, `7F 01` (version), `7F 0B` with 8192 x FF, `7F 0C 02 00`, then `7F 03` for everything. The `0B` is what makes the CQ pass on changes: without it our listener got answers to requests and nothing else; with it, `F7` and `07` messages arrive at once. (The SQ's is `0A`.) A fader moved on the CQ's own screen arrives as `3F 06 0E 07 10`: the first byte differs from MixPad's (`06`), as on the SQ, so match on the second and third only.
+- **One computer at a time, but an iPad can share:** the answer to `0C 02 00` is `0D 01 00`, or `0D 00 00` and a hang-up if it's taken (sometimes only a connection reset). CQ MixPad for Mac was refused while our listener was connected, and the other way round; it says "a maximum of 2 CQ Mixpad connections, or a single editor sync session". **CQ MixPad on an iPad connected and worked while our listener had that place**, and its fader move was passed on to us. What it sends after `0C` hasn't been seen. A phone wasn't tried. The app says MS-209 when it's taken and tries again every 30 seconds.
+- **Keepalive:** MixPad sends `7F 05` by UDP once a second to the port the CQ gave in its `00`, and the CQ answers the same way. MixPad asks for everything (`03`) only once; asking every 2 seconds did no harm.
+- Snapshot: 42824 bytes, channel blocks of 280 from 180 hex, sends of 168 from 4D9C hex (per output 6 bytes: level, pan; main at +48).
+- **Values use the SQ's scales exactly**: 256 per dB around 8000 hex, 4608 per octave, the same times, ratio 0-40 and width 1-25, and the same ends. `MixerControl`'s conversions work unchanged.
+
+| | Message (`F7 ... <place> <index> <value>`) | In the block |
+|---|---|---|
+| Fader | `06 06 0E`, index = output (10 hex is main) | sends |
+| Mute | `06 06 0C` | +279 bit 1 |
+| Pan | `06 06 10`, index = output; 0-74, 37 is centre | sends +2 |
+| High-pass on, frequency | `0C 0C 0C`, `0C 0C 0D` | +103, +100 |
+| Gate on, threshold, depth | `0D 0D 0C`, `0E`, `0F` | +133, +110, +112 |
+| Gate attack, release, hold | `0D 0D 10`, `11`, `12` | +104, +106, +108 |
+| Compressor on, threshold, ratio | `10 10 0C`, `0E`, `0F` | +226, +192, +196 |
+| Make-up, attack, release | `10 10 10`, `11`, `12` | +194, +188, +190 |
+| EQ on | `0F 0F 10` | +185 |
+| Shape of band 1: 0 bell, 6 shelf, 11 high-pass | `0F 0F 0F`, index 0 | +141 |
+| Shape of band 4: 0 bell, 7 shelf, 10 low-pass | `0F 0F 0F`, index 3 | +159 |
+| **Outputs and main:** EQ on; gain, frequency, width, shape | `28 28 16`; `0C`, `0D`, `0E`, `0F` | as an input |
+| Compressor switches, meaning unknown | `10 10 0D` (normally 1), `10 10 13` (normally 0) | ? |
+| EQ gain, frequency, width | `0F 0F 0C`, `0D`, `0E`, index = band 0-3 | +136, +138, +140, then 6 bytes a band |
+
+- Places (hex): inputs 00-0F, ST1 18, ST2 1A, USB 1C, Bluetooth 1E, FX returns 20-23, outputs 30-35, main 38. **Checked on the CQ-18T with `--cq-probe` on 2026-12-13:** 30 of 31 levels and mutes were the same over MIDI, and ST2 doesn't exist there. Most faders were at off or 0 dB, so the outputs and FX returns are only as sure as that. `--cq-control-test ... ip8 --look` read all 26 settings as MixPad had left them.
+- Names are at +0.
+- **Writing checked the same day:** `--cq-control-test` moved all 29 input settings on input 8 (high-pass, gate, compressor, 4-band EQ including on/off and LF/HF shapes), all 21 LR settings (EQ and compressor), and all 15 EQ settings on Out 1 (`aux1`, leaving its locked compressor untouched), one at a time, and put each back. Every one stored exactly where the table says, changed nothing else in the snapshot, and read the same before and after. The CQ doesn't echo a change to whoever made it. Faders, mutes and pans go over MIDI in the app, so those messages haven't been sent.
+- **Learned later that day from CQ MixPad on an iPad** while `cq_watch.py` listened:
+  - The EQ switch, band 1 and 4 shapes, and the `28 28` output/main EQ messages (all confirmed by writing above). The EQ of an output or main is kept in the same bytes as an input's.
+  - Colour: `7F 07` with `23 23 0D 00 <place> 00 00 <colour> 00 00 00 <set> 00 00 00`, kept at +16, with `+20` = 1 when set (0 for grey/none). All seven swatches confirmed in order: `0` grey/none (`+20 = 0`), `1` red, `2` orange, `3` yellow, `4` green, `5` blue, `6` purple. On the Extender (which has no orange), `2` maps to yellow and `6` to magenta.
+  - Solo (Listen): `F7 17 17 0C <place> 00 00 00` from MixPad (`F7 3F 17 0C <place> 00 00 00` from the CQ's own screen) is a **toggle** (identical bytes for on and off). The live solo state is broadcast ~25 times a second in **UDP packet `0A`** (92 bytes): a bitmask starting at body byte 4 (`byte[4 + place / 8]`, bit `place % 8`). Confirmed on three channels: input 8 (`07`, byte 4 = `80`), Bluetooth (`1E`, byte 7 = `40`), and Out 1 (`30`, byte 10 = `01`). **Checked on a real CQ-18T on 2026-12-13** with `--cq-solo-test` on input 8: Listen lit on the mixer/MixPad and UDP `0A` reported on and off cleanly.
+  - The CQ-18T has **no graphic EQ** (4-band PEQ and Feedback Assistant only).
+- Seen on the CQ's own screen: fader, mute and pan start with `3F`. Preamp gain is `40 0A 0C <input> 01`, 256 per dB around 8000 hex, kept at byte 31248 for input 1, then 4 bytes an input. `49 31 0C 00 00` came twice, meaning unknown.
+- Not known yet: how the two unknown compressor switches (`10 10 0D`, `10 10 13`) are kept; USB meters (inferred at threes 18-19 between ST and Bluetooth).
+- **Meters:** UDP kinds 08 (320 values), 09 (404), 17 (380), 18 (32), 25 a second each, in the SQ's units (and 0A, 92 bytes, is the solo bitmask above). A unity (0 dBFS) 1 kHz sine tone over Bluetooth read `+18.0 dB` (`0x9200`), confirming 0 dB = -18 dBFS just like the SQ:
+  - **17** (used for inputs, outputs and LR): threes, level first, the third looks like gain reduction. Confirmed with real signals on input 1 (`0`), ST L/R (`48, 51`, threes 16-17), Bluetooth L/R (`60, 63`, threes 20-21), Outputs 1-6 (`96, 99, 102, 105, 108, 111`, threes 32-37; Out 1 read post-compressor), and LR L/R (`114, 117`, threes 38-39). USB L/R (`54, 57`, threes 18-19) sits between ST and Bluetooth.
+  - **09** (used for FX returns): the four FX units sit from index 296 in blocks of 8 values — `0-1` input L/R and `2-3` **FX return L/R** (`298/299`, `306/307`, `314/315`, `322/323`, confirmed for FX 1-4 including the reverb decay tail on FX 1). Outputs 1-6 and LR also appear in `09[0..63]` (8 values per bus).
+  - **08**: ten values a channel, the same order. Value 3 went from -20 to 0 when the microphone opened, so probably the gate.
+  - **18**: 0 followed LR. Not worked out further.
+- **Positions checked 2026-12-13:** after the MixPad moves, channel 8's block held exactly the last value sent for each of them (16 of 16), and nothing outside channel 8 had changed. Compressor on (+226) is by elimination: the only other byte that went from 0 to 1. EQ was checked on band 1 (from 0) only; the other bands' places come from their default frequencies.
+- `python3 -I tools/cq_watch.py <address>` listens like `--sq-watch` does, and waits if another app has the CQ. Its logs, and any recording, hold channel names and settings: never commit one.
+
+Still to do on an SQ-Rack: the same probe (PA down, MixingSurface quit).
+
+`MixingSurface.app/Contents/MacOS/MixingSurface --sq-probe <address> [MIDI channel]`
+
+- MS-208 means its snapshot is a different size, so the positions have to be worked out again from the saved file.
+- The saved file (`~/Library/Logs/MixingSurface-probe-….txt`, one line per message: seconds, tcp kind or udp, hex) holds channel names: never commit one.

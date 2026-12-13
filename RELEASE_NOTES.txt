@@ -1,1 +1,3 @@
-New on an SQ: open an input (hold its knob) and all eight knobs are its own: high-pass, gate and compressor thresholds with their on/off, and the four EQ bands. Turn knob 1 for two more pages with the rest of the gate and compressor. Press knob 1 to go back.
+• Virtual Surface: open Mixing Surface (⌘M) from the menu bar for an on-screen 8-strip X-Touch Extender with live meters, scribble strips, faders, knobs, and buttons.
+• SQ: auxes and LR now open on the knobs, with the 28-band graphic EQ and LF/HF width and shape (aux compressors stay locked).
+• CQ: channel names, all 6 colours, meters (including FX returns), live solo (Listen), and opening inputs, outputs, and LR on the knobs.

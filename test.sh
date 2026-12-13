@@ -11,13 +11,15 @@ swiftc -target arm64-apple-macos13 -module-cache-path "$CACHE" -o "$CACHE/ms-tes
   Tests/main.swift $(ls Sources/MixingSurface/*.swift | grep -v -e main.swift)
 if [[ "$1" == "--dump" ]]; then "$CACHE/ms-tests" --dump $2; exit; fi
 # A failed test mustn't leave a pretend mixer running.
-trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
+# (zsh's $(jobs -p) is empty in here, so they're listed by hand.)
+typeset -a FAKES
+trap 'kill $FAKES 2>/dev/null || true' EXIT
 talk() {     # talk <name> <port> <what the test gets> -- <what the pretend mixer gets>
   local NAME=$1 PORT=$2 PIPE="$CACHE/fake-$1.in" LOG="$CACHE/fake-$1.log"; shift 2
   local -a TEST; while [[ $1 != -- ]]; do TEST+=("$1"); shift; done; shift
   rm -f "$PIPE"; mkfifo "$PIPE"
   python3 -I Tests/fake_mixer.py $PORT "$@" --log "$LOG" < "$PIPE" > /dev/null &
-  local FAKE=$!
+  local FAKE=$!; FAKES+=($FAKE)
   exec 3> "$PIPE"
   sleep 0.7
   local OK=0; "$CACHE/ms-tests" "${TEST[@]/PIPE/$PIPE}" || OK=1
@@ -28,19 +30,24 @@ talk() {     # talk <name> <port> <what the test gets> -- <what the pretend mixe
 talk linear 52326 --port 52326 linear PIPE -- linear
 talk audio  52327 --port 52327 audio PIPE -- audio --echo
 talk cq     52328 --port 52328 audio PIPE --cq -- --cq
-native() {   # native <port> <expected> [pretend SQ options]: reading names; nothing may be written
-  local PORT=$1 WANT=$2 LOG="$CACHE/native-$2.log"; shift 2
-  python3 -I Tests/fake_sq_native.py $PORT "$@" --log "$LOG" & local FAKE=$!
+native() {   # native <sq|cq> <port> <expected> [pretend mixer's options]: reading names; nothing may be written
+  local KIND=$1 PORT=$2 WANT=$3 LOG="$CACHE/native-$1-$2.log"; shift 3
+  python3 -I Tests/fake_${KIND}_native.py $PORT "$@" --log "$LOG" & local FAKE=$!; FAKES+=($FAKE)
   sleep 0.5
-  local OK=0; "$CACHE/ms-tests" --native $PORT $WANT || OK=1
+  local OK=0; "$CACHE/ms-tests" --native $PORT $WANT --$KIND || OK=1
   kill $FAKE 2>/dev/null || true
   [[ $OK == 0 ]] || exit 1
-  if grep -E "WRITE|SOLO|^SET" "$LOG"; then echo "FAIL: the app tried to change something on the SQ"; exit 1; fi
+  if grep -E "WRITE|SOLO|^SET" "$LOG"; then echo "FAIL: the app tried to change something on the mixer"; exit 1; fi
 }
-native 52331 ok
-native 52332 MS-208 --size 97400
-native 52333 MS-207 --hang-up
-python3 -I Tests/fake_sq_native.py 51326 --log "$CACHE/native-bridge.log" & NATIVE=$!
+rm -f "$CACHE"/native-*.log(N)
+native sq 52331 ok
+native sq 52332 MS-208 --size 97400
+native sq 52333 MS-207 --hang-up
+native cq 52334 ok
+native cq 52335 MS-208 --size 42900
+native cq 52336 MS-209 --taken
+native cq 52337 MS-209 --reset
+python3 -I Tests/fake_sq_native.py 51326 --log "$CACHE/native-bridge.log" & NATIVE=$!; FAKES+=($NATIVE)
 talk bridge-sq 51325 --bridge PIPE -- linear
 # The probe, on the real app: everything matches, then one thing doesn't.
 probe() {
@@ -48,8 +55,8 @@ probe() {
     MixingSurface.app/Contents/MacOS/MixingSurface --sq-probe 127.0.0.1 > "$CACHE/probe.txt" || true
   grep -q "$2" "$CACHE/probe.txt" || { cat "$CACHE/probe.txt"; echo "FAIL: probe should say '$2'"; exit 1; }
 }
-python3 -I Tests/fake_mixer.py 52341 linear --log "$CACHE/fake-probe.log" < /dev/null > /dev/null & MIDI=$!
-python3 -I Tests/fake_sq_native.py 52342 --wrong --log "$CACHE/native-wrong.log" & WRONG=$!
+python3 -I Tests/fake_mixer.py 52341 linear --log "$CACHE/fake-probe.log" < /dev/null > /dev/null & MIDI=$!; FAKES+=($MIDI)
+python3 -I Tests/fake_sq_native.py 52342 --wrong --log "$CACHE/native-wrong.log" & WRONG=$!; FAKES+=($WRONG)
 sleep 0.5
 probe 51326 "65 of 65 match"; echo "probe: ok"
 MS_PROBE_NATIVE_PORT=52342 MixingSurface.app/Contents/MacOS/MixingSurface --sq-solo-test 127.0.0.1 ip45 > "$CACHE/solo.txt" || { cat "$CACHE/solo.txt"; echo "FAIL: solo test"; exit 1; }
@@ -57,14 +64,20 @@ MS_PROBE_NATIVE_PORT=52342 MixingSurface.app/Contents/MacOS/MixingSurface --sq-s
 [[ "$(grep SOLO "$CACHE/native-bridge.log" | tr '\n' ' ')" == "SOLO 00 1 SOLO 00 0 SOLO 01 1 SOLO 01 0 " ]] || { echo "FAIL: the app sent other solos"; exit 1; }
 echo "solo: ok"
 sets() { grep "^SET " "$CACHE/native-$1.log" | cut -d' ' -f2- | tr '\n' ' '; }
-[[ "$(sets bridge)" == "COMP 00 1 HPF-FREQ 00 26006 LM-GAIN 00 32256 GATE 00 1 RATIO 00 22 " ]] || { echo "FAIL: the app sent other settings: $(sets bridge)"; exit 1; }
+[[ "$(sets bridge)" == "COMP 00 1 HPF-FREQ 00 26006 LM-GAIN 00 32256 GATE 00 1 RATIO 00 22 GEQ-1 68 31232 GEQ 58 0 " ]] || { echo "FAIL: the app sent other settings: $(sets bridge)"; exit 1; }
 control() { MS_PROBE_NATIVE_PORT=$1 MixingSurface.app/Contents/MacOS/MixingSurface --sq-control-test 127.0.0.1 ip45 "${@:2}" > "$CACHE/control.txt"; }
 control 52342 --look || { echo "FAIL: control test, looking"; exit 1; }
 [[ -z "$(sets wrong)" ]] || { echo "FAIL: --look changed something"; exit 1; }
+auxes() { MS_PROBE_NATIVE_PORT=52342 MixingSurface.app/Contents/MacOS/MixingSurface --sq-control-test 127.0.0.1 "$@" > "$CACHE/control.txt"; }
+for BAD in "aux1 comp" "aux1 compThreshold=32768" "lr gate" "ip45 geq" "lr lfShape=5" "fxr1 eq"; do
+  if auxes ${=BAD}; then echo "FAIL: the control test should refuse $BAD"; exit 1; fi
+done
+[[ -z "$(sets wrong)" ]] || { echo "FAIL: a refused control test sent something"; exit 1; }
 control 52342 comp hpfFreq lfGain compRatio gateHold compGain hpfSlope lmWidth=1 compAttack=21823 || { cat "$CACHE/control.txt"; echo "FAIL: control test"; exit 1; }
+auxes aux8 geq g31 lfShape hfWidth && auxes lr g16k=32768 || { cat "$CACHE/control.txt"; echo "FAIL: control test on auxes and LR"; exit 1; }
 if control 52342 compRatio=41; then echo "FAIL: a number out of range should be refused"; exit 1; fi
-[[ "$(sets wrong)" == "COMP 2C 0 COMP 2C 1 HPF-FREQ 2C 26006 HPF-FREQ 2C 21398 LF-GAIN 2C 31232 LF-GAIN 2C 32768 RATIO 2C 26 RATIO 2C 20 GATE-HOLD 2C 32633 GATE-HOLD 2C 30840 MAKE-UP 2C 33536 MAKE-UP 2C 32768 HPF-SLOPE 2C 2 HPF-SLOPE 2C 1 LM-WIDTH 2C 1 " ]] || { echo "FAIL: the control test should move each once and put it back, or leave it when told a number: $(sets wrong)"; exit 1; }
-python3 -I Tests/fake_sq_native.py 52343 --stuck --log "$CACHE/native-stuck.log" & STUCK=$!
+[[ "$(sets wrong)" == "COMP 2C 0 COMP 2C 1 HPF-FREQ 2C 26006 HPF-FREQ 2C 21398 LF-GAIN 2C 31232 LF-GAIN 2C 32768 RATIO 2C 26 RATIO 2C 20 GATE-HOLD 2C 32633 GATE-HOLD 2C 30840 MAKE-UP 2C 33536 MAKE-UP 2C 32768 HPF-SLOPE 2C 2 HPF-SLOPE 2C 1 LM-WIDTH 2C 1 GEQ 5F 0 GEQ 5F 1 GEQ-0 5F 31232 GEQ-0 5F 32768 LF-SHAPE 5F 6 LF-SHAPE 5F 0 HF-WIDTH 5F 22 HF-WIDTH 5F 16 " ]] || { echo "FAIL: the control test should move each once and put it back, or leave it when told a number: $(sets wrong)"; exit 1; }
+python3 -I Tests/fake_sq_native.py 52343 --stuck --log "$CACHE/native-stuck.log" & STUCK=$!; FAKES+=($STUCK)
 sleep 0.5
 if control 52343 eq gate; then echo "FAIL: the control test should stop when nothing changes"; exit 1; fi
 [[ "$(sets stuck)" == "EQ 2C 0 " ]] || { echo "FAIL: it should stop after the first: $(sets stuck)"; exit 1; }
@@ -73,5 +86,29 @@ echo "controls: ok"
 probe 52342 "64 of 65 match"; grep -q "Ip 3: .* muted" "$CACHE/probe.txt"; echo "probe finds a difference: ok"
 kill $NATIVE $MIDI $WRONG 2>/dev/null || true
 if grep -h WRITE "$CACHE"/native-*.log; then echo "FAIL: the app tried to change something on the SQ"; exit 1; fi
+# The CQ: the whole bridge, then the probe and the control test on the real app.
+python3 -I Tests/fake_cq_native.py 51326 --log "$CACHE/native-cq-bridge.log" & FAKES+=($!)
 talk bridge-cq 51325 --bridge PIPE --cq -- --cq
+[[ "$(sets cq-bridge)" == "HPF-FREQ 00 26006 EQ2-GAIN 00 32256 COMP 00 1 " ]] || { echo "FAIL: the app sent other settings to the CQ: $(sets cq-bridge)"; exit 1; }
+[[ "$(grep SOLO "$CACHE/native-cq-bridge.log" | tr '\n' ' ')" == "SOLO 00 1 SOLO 00 0 " ]] || { echo "FAIL: the app sent other solos to the CQ"; exit 1; }
+grep -q ALIVE "$CACHE/native-cq-bridge.log" && ! grep -q SILENT "$CACHE/native-cq-bridge.log" || { echo "FAIL: the app didn't keep telling the CQ it's there"; exit 1; }
+python3 -I Tests/fake_mixer.py 52351 audio --cq --log "$CACHE/fake-cq-probe.log" < /dev/null > /dev/null & FAKES+=($!)
+python3 -I Tests/fake_cq_native.py 52352 --log "$CACHE/native-cq-tools.log" & FAKES+=($!)
+sleep 0.5
+export MS_PROBE_STAY=1 MS_PROBE_FOLDER="$CACHE" MS_PROBE_NATIVE_PORT=52352 MS_PROBE_MIDI_PORT=52351
+APP=MixingSurface.app/Contents/MacOS/MixingSurface
+"$APP" --cq-probe 127.0.0.1 > "$CACHE/probe.txt" && grep -q "31 of 31 match" "$CACHE/probe.txt" || { cat "$CACHE/probe.txt"; echo "FAIL: the CQ probe"; exit 1; }
+"$APP" --cq-control-test 127.0.0.1 ip8 --look > "$CACHE/control.txt" || { cat "$CACHE/control.txt"; echo "FAIL: the CQ control test, looking"; exit 1; }
+for BAD in "aux1 comp" "usb gate" "lr gate" "ip8 hpfSlope" "lr geq" "ip8 compRatio=41" "ip17 comp"; do
+  if "$APP" --cq-control-test 127.0.0.1 ${=BAD} > "$CACHE/control.txt"; then echo "FAIL: the CQ control test should refuse $BAD"; exit 1; fi
+done
+[[ -z "$(sets cq-tools)" ]] || { echo "FAIL: looking, or a refused test, changed something on the CQ"; exit 1; }
+"$APP" --cq-control-test 127.0.0.1 ip8 hpf hfWidth compGain lmFreq=10699 eq lfShape > "$CACHE/control.txt" &&
+  "$APP" --cq-control-test 127.0.0.1 lr eq hfShape comp > "$CACHE/control.txt" && "$APP" --cq-control-test 127.0.0.1 aux6 lfWidth > "$CACHE/control.txt" || { cat "$CACHE/control.txt"; echo "FAIL: the CQ control test"; exit 1; }
+[[ "$(sets cq-tools)" == "HPF 07 1 HPF 07 0 EQ4-WIDTH 07 22 EQ4-WIDTH 07 16 MAKE-UP 07 33536 MAKE-UP 07 32768 EQ2-FREQ 07 10699 EQ 07 0 EQ 07 1 EQ1-SHAPE 07 6 EQ1-SHAPE 07 0 EQ 38 0 EQ 38 1 EQ4-SHAPE 38 7 EQ4-SHAPE 38 0 COMP 38 1 COMP 38 0 EQ1-WIDTH 35 22 EQ1-WIDTH 35 16 " ]] || { echo "FAIL: the CQ control test should move each once and put it back: $(sets cq-tools)"; exit 1; }
+if "$APP" --cq-solo-test 127.0.0.1 dca1 > "$CACHE/solo.txt"; then echo "FAIL: the CQ solo test should refuse a DCA"; exit 1; fi
+"$APP" --cq-solo-test 127.0.0.1 ip8 > "$CACHE/solo.txt" || { cat "$CACHE/solo.txt"; echo "FAIL: the CQ solo test"; exit 1; }
+[[ "$(grep SOLO "$CACHE/native-cq-tools.log" | tr '\n' ' ')" == "SOLO 07 1 SOLO 07 0 " ]] || { echo "FAIL: the CQ solo test should toggle once on and once off"; exit 1; }
+if grep -h "WRITE\|SILENT" "$CACHE"/native-cq-*.log; then echo "FAIL: the app sent the CQ something it shouldn't"; exit 1; fi
+echo "CQ tools: ok"
 echo "All tests passed."

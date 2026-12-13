@@ -1,0 +1,749 @@
+import AppKit
+
+/// An on-screen Behringer X-Touch Extender for using and testing MixingSurface
+/// without (or alongside) the physical hardware. Drives the exact same
+/// `Controller.handle(_:)` events and displays the exact same `StripView` state
+/// and meter steps as the MIDI surface.
+final class VirtualSurfaceWindow: NSWindowController, NSWindowDelegate {
+    private let bridge: Bridge
+    private let onOpenSettings: () -> Void
+    private var strips: [StripControlView] = []
+
+    private let statusDot = NSView()
+    private let mixerLabel = NSTextField(labelWithString: "")
+    private let modeBadge = NSTextField(labelWithString: "")
+    private let backButton = NSButton(title: "◀ Back", target: nil, action: nil)
+    private let settingsButton = NSButton(title: "Settings…", target: nil, action: nil)
+
+    private var meterSteps = Array(repeating: 0, count: MCU.strips)
+    private var clipLit = Array(repeating: false, count: MCU.strips)
+    private var decayTimer: Timer?
+
+    init(bridge: Bridge, onOpenSettings: @escaping () -> Void = {}) {
+        self.bridge = bridge
+        self.onOpenSettings = onOpenSettings
+        let size = NSSize(width: 860, height: 566)
+        let w = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                         styleMask: [.titled, .closable, .miniaturizable],
+                         backing: .buffered, defer: false)
+        w.title = "MixingSurface"
+        w.isReleasedWhenClosed = false
+        w.appearance = NSAppearance(named: .darkAqua)
+        w.backgroundColor = NSColor(srgbRed: 0.10, green: 0.11, blue: 0.13, alpha: 1)
+        super.init(window: w)
+        w.delegate = self
+        w.contentView = build(size: size)
+        refresh()
+    }
+    required init?(coder: NSCoder) { nil }
+    deinit { decayTimer?.invalidate() }
+
+    private func build(size: NSSize) -> NSView {
+        let root = FlippedView(frame: NSRect(origin: .zero, size: size))
+        root.wantsLayer = true
+        root.layer?.backgroundColor = NSColor(srgbRed: 0.11, green: 0.12, blue: 0.14, alpha: 1).cgColor
+
+        // Top status bar
+        let header = FlippedView(frame: NSRect(x: 0, y: 0, width: size.width, height: 42))
+        header.wantsLayer = true
+        header.layer?.backgroundColor = NSColor(srgbRed: 0.08, green: 0.085, blue: 0.10, alpha: 1).cgColor
+        root.addSubview(header)
+
+        let dividerTop = NSView(frame: NSRect(x: 0, y: 41, width: size.width, height: 1))
+        dividerTop.wantsLayer = true
+        dividerTop.layer?.backgroundColor = NSColor(white: 1, alpha: 0.08).cgColor
+        header.addSubview(dividerTop)
+
+        statusDot.frame = NSRect(x: 16, y: 16, width: 10, height: 10)
+        statusDot.wantsLayer = true
+        statusDot.layer?.cornerRadius = 5
+        header.addSubview(statusDot)
+
+        mixerLabel.frame = NSRect(x: 34, y: 12, width: 250, height: 18)
+        mixerLabel.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        mixerLabel.textColor = NSColor(white: 0.90, alpha: 1)
+        mixerLabel.lineBreakMode = .byTruncatingTail
+        header.addSubview(mixerLabel)
+
+        modeBadge.frame = NSRect(x: 288, y: 12, width: 390, height: 18)
+        modeBadge.font = .systemFont(ofSize: 12, weight: .medium)
+        modeBadge.alignment = .center
+        modeBadge.lineBreakMode = .byTruncatingTail
+        header.addSubview(modeBadge)
+
+        backButton.frame = NSRect(x: 686, y: 9, width: 72, height: 24)
+        backButton.bezelStyle = .rounded
+        backButton.controlSize = .small
+        backButton.target = self
+        backButton.action = #selector(closeOpenedChannel)
+        backButton.isHidden = true
+        header.addSubview(backButton)
+
+        settingsButton.frame = NSRect(x: 766, y: 9, width: 80, height: 24)
+        settingsButton.bezelStyle = .rounded
+        settingsButton.controlSize = .small
+        settingsButton.target = self
+        settingsButton.action = #selector(openSettingsClicked)
+        header.addSubview(settingsButton)
+
+        // 8 hardware strips
+        let stripWidth: CGFloat = 104
+        let startX: CGFloat = 14
+        for i in 0..<MCU.strips {
+            let strip = StripControlView(index: i, frame: NSRect(x: startX + CGFloat(i) * stripWidth, y: 42, width: stripWidth, height: 500))
+            strip.onEvent = { [weak self] event in self?.bridge.controller.handle(event) }
+            strips.append(strip)
+            root.addSubview(strip)
+        }
+
+        // Footer hint bar
+        let footer = FlippedView(frame: NSRect(x: 0, y: 542, width: size.width, height: 24))
+        footer.wantsLayer = true
+        footer.layer?.backgroundColor = NSColor(srgbRed: 0.08, green: 0.085, blue: 0.10, alpha: 1).cgColor
+        root.addSubview(footer)
+
+        let dividerBottom = NSView(frame: NSRect(x: 0, y: 0, width: size.width, height: 1))
+        dividerBottom.wantsLayer = true
+        dividerBottom.layer?.backgroundColor = NSColor(white: 1, alpha: 0.08).cgColor
+        footer.addSubview(dividerBottom)
+
+        let hint = NSTextField(labelWithString: "Drag faders · Drag or scroll knobs · Click knob = press · Hold knob 0.5 s = open channel EQ / dynamics · REC = layer · SELECT = sends")
+        hint.frame = NSRect(x: 14, y: 4, width: size.width - 28, height: 16)
+        hint.font = .systemFont(ofSize: 10.5, weight: .regular)
+        hint.textColor = NSColor(white: 0.52, alpha: 1)
+        hint.alignment = .center
+        footer.addSubview(hint)
+
+        return root
+    }
+
+    func open() {
+        bridge.virtualSurfaceOpen = true
+        refresh()
+        NSApp.activate(ignoringOtherApps: true)
+        showWindow(nil)
+        window?.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ note: Notification) {
+        releaseAll()
+        decayTimer?.invalidate(); decayTimer = nil
+        meterSteps = Array(repeating: 0, count: MCU.strips)
+        clipLit = Array(repeating: false, count: MCU.strips)
+        bridge.virtualSurfaceOpen = false
+    }
+
+    func releaseAll() {
+        for s in strips { s.releaseHeldControls() }
+    }
+
+    func refresh(_ views: [StripView]? = nil) {
+        let c = bridge.controller
+        let current = views ?? c.views()
+        window?.title = "MixingSurface — \(c.model.name)"
+
+        let online = c.mixerOnline
+        statusDot.layer?.backgroundColor = (online
+            ? NSColor(srgbRed: 0.22, green: 0.82, blue: 0.42, alpha: 1)
+            : NSColor(srgbRed: 0.50, green: 0.52, blue: 0.56, alpha: 1)).cgColor
+        if online {
+            let taper = c.law == .linear ? "Linear" : "Audio"
+            mixerLabel.stringValue = [c.model.name, bridge.mixerAddress, taper].filter { !$0.isEmpty }.joined(separator: " · ")
+        } else {
+            mixerLabel.stringValue = bridge.mixerAddress.isEmpty
+                ? "\(c.model.name) · No address set"
+                : "\(c.model.name) · Not connected (\(bridge.mixerAddress))"
+        }
+
+        if let opened = c.opened, let info = c.pageInfo {
+            modeBadge.stringValue = "OPEN: \(c.name(opened))  ·  Page \(info.page)/\(info.count) (\(info.title))"
+            modeBadge.textColor = NSColor(srgbRed: 0.35, green: 0.88, blue: 0.96, alpha: 1)
+            backButton.isHidden = false
+        } else if let bus = c.bus {
+            let layerName = c.layout.layers.indices.contains(c.layer) ? c.layout.layers[c.layer].name : ""
+            modeBadge.stringValue = "SENDS → \(c.name(bus.master))   ·   Layer \(c.layer + 1): \(layerName)"
+            modeBadge.textColor = NSColor(srgbRed: 0.98, green: 0.78, blue: 0.25, alpha: 1)
+            backButton.isHidden = true
+        } else {
+            let layerName = c.layout.layers.indices.contains(c.layer) ? c.layout.layers[c.layer].name : ""
+            modeBadge.stringValue = "Layer \(c.layer + 1): \(layerName)   ·   Main Mix (LR)"
+            modeBadge.textColor = NSColor(white: 0.78, alpha: 1)
+            backButton.isHidden = true
+        }
+
+        for i in 0..<MCU.strips {
+            guard i < current.count, i < strips.count else { continue }
+            let layerHint = c.layout.layers.indices.contains(i) ? "Layer \(i + 1): \(c.layout.layers[i].name)" : "Layer \(i + 1)"
+            let bus = c.layout.bus(i, on: c.model)
+            let busShort = bus.map(Self.shortBusLabel) ?? ""
+            let busHint = bus.map { "Sends to \(c.name($0.master))" } ?? "No bus assigned"
+            strips[i].apply(current[i], layerTag: "L\(i + 1)", layerTip: layerHint, busTag: busShort, busTip: busHint)
+        }
+    }
+
+    func meterStep(strip: Int, step: Int) {
+        guard (0..<MCU.strips).contains(strip) else { return }
+        if step == MCU.clip {
+            clipLit[strip] = true
+            meterSteps[strip] = 12
+        } else if step == MCU.clipOff {
+            clipLit[strip] = false
+        } else if step > 0 {
+            meterSteps[strip] = max(meterSteps[strip], min(step, 12))
+        }
+        strips[strip].setMeter(step: meterSteps[strip], clip: clipLit[strip])
+        ensureDecayTimer()
+    }
+
+    private func ensureDecayTimer() {
+        guard decayTimer == nil, meterSteps.contains(where: { $0 > 0 }) else { return }
+        let t = Timer(timeInterval: 0.06, repeats: true) { [weak self] _ in self?.decayMeters() }
+        RunLoop.main.add(t, forMode: .common)
+        decayTimer = t
+    }
+
+    private func decayMeters() {
+        var any = false
+        for i in 0..<MCU.strips where meterSteps[i] > 0 {
+            meterSteps[i] = max(0, meterSteps[i] - 1)
+            strips[i].setMeter(step: meterSteps[i], clip: clipLit[i])
+            if meterSteps[i] > 0 { any = true }
+        }
+        if !any { decayTimer?.invalidate(); decayTimer = nil }
+    }
+
+    private static func shortBusLabel(_ b: Bus) -> String {
+        switch b {
+        case .aux(let n): return "A\(n)"
+        case .fx(let n): return "F\(n)"
+        }
+    }
+
+    @objc private func closeOpenedChannel() {
+        bridge.controller.handle(.knobPress(0, true))
+        bridge.controller.handle(.knobPress(0, false))
+    }
+
+    @objc private func openSettingsClicked() { onOpenSettings() }
+}
+
+// MARK: - Strip View
+
+private final class FlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+private final class StripControlView: NSView {
+    let index: Int
+    var onEvent: (SurfaceEvent) -> Void = { _ in }
+
+    private let scribble = ScribbleView(frame: NSRect(x: 7, y: 10, width: 90, height: 48))
+    private let knob = KnobView(frame: NSRect(x: 20, y: 63, width: 64, height: 60))
+    private let recButton = HardwareButton(label: "REC", litColor: NSColor(srgbRed: 0.88, green: 0.22, blue: 0.22, alpha: 1), frame: NSRect(x: 12, y: 128, width: 80, height: 24))
+    private let soloButton = HardwareButton(label: "SOLO", litColor: NSColor(srgbRed: 0.95, green: 0.72, blue: 0.08, alpha: 1), frame: NSRect(x: 12, y: 158, width: 80, height: 24))
+    private let muteButton = HardwareButton(label: "MUTE", litColor: NSColor(srgbRed: 0.86, green: 0.19, blue: 0.18, alpha: 1), frame: NSRect(x: 12, y: 188, width: 80, height: 24))
+    private let selectButton = HardwareButton(label: "SELECT", litColor: NSColor(srgbRed: 0.14, green: 0.70, blue: 0.64, alpha: 1), frame: NSRect(x: 12, y: 218, width: 80, height: 24))
+    private let faderMeter = FaderMeterView(frame: NSRect(x: 6, y: 250, width: 92, height: 226))
+    private let numberLabel = NSTextField(labelWithString: "")
+
+    override var isFlipped: Bool { true }
+
+    init(index: Int, frame: NSRect) {
+        self.index = index
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor(srgbRed: 0.125, green: 0.133, blue: 0.155, alpha: 1).cgColor
+
+        if index > 0 {
+            let line = NSView(frame: NSRect(x: 0, y: 6, width: 1, height: frame.height - 12))
+            line.wantsLayer = true
+            line.layer?.backgroundColor = NSColor(white: 1, alpha: 0.06).cgColor
+            addSubview(line)
+        }
+
+        addSubview(scribble)
+        addSubview(knob)
+        addSubview(recButton)
+        addSubview(soloButton)
+        addSubview(muteButton)
+        addSubview(selectButton)
+        addSubview(faderMeter)
+
+        numberLabel.stringValue = "\(index + 1)"
+        numberLabel.frame = NSRect(x: 0, y: 478, width: frame.width, height: 16)
+        numberLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        numberLabel.textColor = NSColor(white: 0.42, alpha: 1)
+        numberLabel.alignment = .center
+        addSubview(numberLabel)
+
+        knob.onTurn = { [weak self] clicks in if let self { self.onEvent(.knob(self.index, clicks)) } }
+        knob.onPress = { [weak self] down in if let self { self.onEvent(.knobPress(self.index, down)) } }
+        recButton.onPress = { [weak self] down in if let self { self.onEvent(.rec(self.index, down)) } }
+        soloButton.onPress = { [weak self] down in if let self { self.onEvent(.solo(self.index, down)) } }
+        muteButton.onPress = { [weak self] down in if let self { self.onEvent(.mute(self.index, down)) } }
+        selectButton.onPress = { [weak self] down in if let self { self.onEvent(.select(self.index, down)) } }
+        faderMeter.onTouch = { [weak self] down in if let self { self.onEvent(.touch(self.index, down)) } }
+        faderMeter.onFader = { [weak self] pos in if let self { self.onEvent(.fader(self.index, pos)) } }
+    }
+    required init?(coder: NSCoder) { nil }
+
+    func apply(_ v: StripView, layerTag: String, layerTip: String, busTag: String, busTip: String) {
+        scribble.update(top: v.top, bottom: v.bottom, colour: v.colour)
+        knob.ring = v.ring
+        recButton.isLit = v.rec; recButton.subLabel = layerTag; recButton.toolTip = layerTip
+        soloButton.isLit = v.solo
+        muteButton.isLit = v.mute
+        selectButton.isLit = v.select; selectButton.subLabel = busTag; selectButton.toolTip = busTip
+        faderMeter.fader = v.fader
+    }
+
+    func setMeter(step: Int, clip: Bool) {
+        faderMeter.setMeter(step: step, clip: clip)
+    }
+
+    func releaseHeldControls() {
+        knob.releaseIfHeld()
+        recButton.releaseIfHeld()
+        soloButton.releaseIfHeld()
+        muteButton.releaseIfHeld()
+        selectButton.releaseIfHeld()
+        faderMeter.releaseIfHeld()
+    }
+}
+
+// MARK: - Scribble Strip LCD
+
+private final class ScribbleView: NSView {
+    private var top = ""
+    private var bottom = ""
+    private var colour = 0
+
+    override var isFlipped: Bool { true }
+
+    func update(top: String, bottom: String, colour: Int) {
+        let t = String(top.prefix(7)), b = String(bottom.prefix(7))
+        guard t != self.top || b != self.bottom || colour != self.colour else { return }
+        self.top = t; self.bottom = b; self.colour = colour
+        needsDisplay = true
+    }
+
+    private static let palette: [(bg: NSColor, fg: NSColor)] = [
+        (NSColor(srgbRed: 0.09, green: 0.10, blue: 0.12, alpha: 1), NSColor(white: 0.40, alpha: 1)), // 0 Off
+        (NSColor(srgbRed: 0.72, green: 0.19, blue: 0.20, alpha: 1), .white),                         // 1 Red
+        (NSColor(srgbRed: 0.16, green: 0.56, blue: 0.29, alpha: 1), .white),                         // 2 Green
+        (NSColor(srgbRed: 0.85, green: 0.67, blue: 0.17, alpha: 1), NSColor(white: 0.07, alpha: 1)), // 3 Yellow
+        (NSColor(srgbRed: 0.18, green: 0.40, blue: 0.78, alpha: 1), .white),                         // 4 Blue
+        (NSColor(srgbRed: 0.62, green: 0.23, blue: 0.63, alpha: 1), .white),                         // 5 Magenta
+        (NSColor(srgbRed: 0.16, green: 0.68, blue: 0.73, alpha: 1), NSColor(white: 0.06, alpha: 1)), // 6 Cyan
+        (NSColor(srgbRed: 0.85, green: 0.87, blue: 0.90, alpha: 1), NSColor(white: 0.08, alpha: 1)), // 7 White
+    ]
+
+    override func draw(_ dirtyRect: NSRect) {
+        let bezel = NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5)
+        NSColor(srgbRed: 0.05, green: 0.055, blue: 0.07, alpha: 1).setFill()
+        bezel.fill()
+
+        let inner = bounds.insetBy(dx: 2, dy: 2)
+        let pair = Self.palette.indices.contains(colour) ? Self.palette[colour] : Self.palette[0]
+        let lcd = NSBezierPath(roundedRect: inner, xRadius: 3.5, yRadius: 3.5)
+        pair.bg.setFill()
+        lcd.fill()
+
+        // Subtle LCD top sheen
+        NSColor(white: 1, alpha: colour == 0 ? 0.03 : 0.10).setFill()
+        NSBezierPath(roundedRect: NSRect(x: inner.minX, y: inner.minY, width: inner.width, height: inner.height * 0.46), xRadius: 3, yRadius: 3).fill()
+
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
+        style.lineBreakMode = .byClipping
+        let topAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .bold),
+            .foregroundColor: pair.fg,
+            .paragraphStyle: style,
+        ]
+        let botAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .semibold),
+            .foregroundColor: pair.fg.withAlphaComponent(0.92),
+            .paragraphStyle: style,
+        ]
+        (top as NSString).draw(in: NSRect(x: inner.minX + 2, y: inner.minY + 4, width: inner.width - 4, height: 17), withAttributes: topAttrs)
+        (bottom as NSString).draw(in: NSRect(x: inner.minX + 2, y: inner.minY + 23, width: inner.width - 4, height: 17), withAttributes: botAttrs)
+    }
+}
+
+// MARK: - Rotary Encoder Knob + 11-LED Ring
+
+private final class KnobView: NSView {
+    var onTurn: (Int) -> Void = { _ in }
+    var onPress: (Bool) -> Void = { _ in }
+    var ring: Int? { didSet { if ring != oldValue { needsDisplay = true } } }
+
+    private var pressed = false
+    private var startPoint = NSPoint.zero
+    private var lastPoint = NSPoint.zero
+    private var dragAccum: CGFloat = 0
+    private var scrollAccum: CGFloat = 0
+
+    override var isFlipped: Bool { true }
+
+    func releaseIfHeld() {
+        guard pressed else { return }
+        pressed = false
+        needsDisplay = true
+        onPress(false)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        pressed = true
+        startPoint = p
+        lastPoint = p
+        dragAccum = 0
+        needsDisplay = true
+        onPress(true)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard pressed else { return }
+        let p = convert(event.locationInWindow, from: nil)
+        let dy = lastPoint.y - p.y      // up is clockwise (+)
+        let dx = p.x - lastPoint.x      // right is clockwise (+)
+        lastPoint = p
+        if hypot(p.x - startPoint.x, p.y - startPoint.y) < 4 { return }
+        dragAccum += dy + dx * 0.5
+        let step: CGFloat = 6
+        let clicks = Int(dragAccum / step)
+        if clicks != 0 {
+            dragAccum -= CGFloat(clicks) * step
+            onTurn(clicks)
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        releaseIfHeld()
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        let delta = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 10
+        scrollAccum += delta
+        let step: CGFloat = 10
+        let clicks = Int(scrollAccum / step)
+        if clicks != 0 {
+            scrollAccum -= CGFloat(clicks) * step
+            onTurn(clicks)
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let cx = bounds.midX
+        let cy = bounds.midY + 2
+        let ledRadius: CGFloat = 24
+        let knobRadius: CGFloat = 16
+
+        // 11 LED dots from -135 deg to +135 deg (1 = 7:30, 6 = 12:00, 11 = 4:30)
+        for pos in 1...11 {
+            let deg = -135.0 + Double(pos - 1) * 27.0
+            let rad = (deg - 90.0) * .pi / 180.0
+            let lx = cx + cos(rad) * ledRadius
+            let ly = cy + sin(rad) * ledRadius
+            let lit = ring == pos
+            let dotR: CGFloat = (pos == 6 && lit) ? 2.8 : (lit ? 2.5 : 1.9)
+            if lit {
+                NSColor(srgbRed: 1.0, green: 0.78, blue: 0.25, alpha: 0.35).setFill()
+                NSBezierPath(ovalIn: NSRect(x: lx - 4.8, y: ly - 4.8, width: 9.6, height: 9.6)).fill()
+                NSColor(srgbRed: 1.0, green: 0.86, blue: 0.40, alpha: 1).setFill()
+            } else {
+                NSColor(white: 0.25, alpha: 1).setFill()
+            }
+            NSBezierPath(ovalIn: NSRect(x: lx - dotR, y: ly - dotR, width: dotR * 2, height: dotR * 2)).fill()
+        }
+
+        // Knob shadow & outer rim
+        let outerRect = NSRect(x: cx - knobRadius, y: cy - knobRadius, width: knobRadius * 2, height: knobRadius * 2)
+        NSColor(white: 0.04, alpha: 0.75).setFill()
+        NSBezierPath(ovalIn: outerRect.offsetBy(dx: 0, dy: 1.5)).fill()
+
+        let bodyRect = pressed ? outerRect.insetBy(dx: 0.8, dy: 0.8) : outerRect
+        let grad = NSGradient(starting: NSColor(srgbRed: 0.29, green: 0.31, blue: 0.35, alpha: 1),
+                              ending: NSColor(srgbRed: 0.14, green: 0.15, blue: 0.18, alpha: 1))
+        grad?.draw(in: NSBezierPath(ovalIn: bodyRect), angle: 90)
+
+        let cap = bodyRect.insetBy(dx: 3, dy: 3)
+        NSColor(srgbRed: 0.19, green: 0.205, blue: 0.24, alpha: 1).setFill()
+        NSBezierPath(ovalIn: cap).fill()
+
+        let rim = NSBezierPath(ovalIn: bodyRect.insetBy(dx: 0.5, dy: 0.5))
+        rim.lineWidth = pressed ? 1.5 : 1.0
+        (pressed ? NSColor(srgbRed: 0.35, green: 0.84, blue: 0.95, alpha: 0.9) : NSColor(white: 1, alpha: 0.16)).setStroke()
+        rim.stroke()
+
+        // Pointer notch matching the lit ring position if available
+        if let r = ring {
+            let deg = -135.0 + Double(r - 1) * 27.0
+            let rad = (deg - 90.0) * .pi / 180.0
+            let path = NSBezierPath()
+            path.move(to: NSPoint(x: cx + cos(rad) * 5, y: cy + sin(rad) * 5))
+            path.line(to: NSPoint(x: cx + cos(rad) * 12, y: cy + sin(rad) * 12))
+            path.lineWidth = 2
+            path.lineCapStyle = .round
+            NSColor(white: 0.88, alpha: 0.9).setStroke()
+            path.stroke()
+        }
+    }
+}
+
+// MARK: - Illuminated Hardware Button
+
+private final class HardwareButton: NSView {
+    let label: String
+    let litColor: NSColor
+    var onPress: (Bool) -> Void = { _ in }
+    var isLit = false { didSet { if isLit != oldValue { needsDisplay = true } } }
+    var subLabel = "" { didSet { if subLabel != oldValue { needsDisplay = true } } }
+    private var pressed = false
+
+    override var isFlipped: Bool { true }
+
+    init(label: String, litColor: NSColor, frame: NSRect) {
+        self.label = label
+        self.litColor = litColor
+        super.init(frame: frame)
+    }
+    required init?(coder: NSCoder) { nil }
+
+    func releaseIfHeld() {
+        guard pressed else { return }
+        pressed = false
+        needsDisplay = true
+        onPress(false)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        pressed = true
+        needsDisplay = true
+        onPress(true)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        releaseIfHeld()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let bezel = NSBezierPath(roundedRect: bounds, xRadius: 4.5, yRadius: 4.5)
+        NSColor(srgbRed: 0.06, green: 0.065, blue: 0.08, alpha: 1).setFill()
+        bezel.fill()
+
+        let face = bounds.insetBy(dx: 1.5, dy: 1.5)
+        let path = NSBezierPath(roundedRect: face, xRadius: 3.5, yRadius: 3.5)
+        if isLit {
+            litColor.withAlphaComponent(pressed ? 0.82 : 0.96).setFill()
+        } else {
+            NSColor(srgbRed: pressed ? 0.24 : 0.19, green: pressed ? 0.26 : 0.20, blue: pressed ? 0.30 : 0.24, alpha: 1).setFill()
+        }
+        path.fill()
+
+        NSColor(white: 1, alpha: isLit ? 0.25 : 0.08).setStroke()
+        path.lineWidth = 0.8
+        path.stroke()
+
+        let fg: NSColor = isLit
+            ? (label == "SOLO" ? NSColor(white: 0.07, alpha: 1) : .white)
+            : NSColor(white: 0.72, alpha: 1)
+        let style = NSMutableParagraphStyle()
+        style.alignment = subLabel.isEmpty ? .center : .left
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 10.5, weight: .bold),
+            .foregroundColor: fg,
+            .paragraphStyle: style,
+        ]
+        let textX: CGFloat = subLabel.isEmpty ? face.minX : face.minX + 8
+        let textW: CGFloat = subLabel.isEmpty ? face.width : face.width - 16
+        (label as NSString).draw(in: NSRect(x: textX, y: face.minY + 4, width: textW, height: 14), withAttributes: attrs)
+
+        if !subLabel.isEmpty {
+            let subStyle = NSMutableParagraphStyle()
+            subStyle.alignment = .right
+            let subAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold),
+                .foregroundColor: fg.withAlphaComponent(isLit ? 0.85 : 0.50),
+                .paragraphStyle: subStyle,
+            ]
+            (subLabel as NSString).draw(in: NSRect(x: face.minX + 6, y: face.minY + 4.5, width: face.width - 12, height: 13), withAttributes: subAttrs)
+        }
+    }
+}
+
+// MARK: - Motorized Fader + 12-Segment LED Meter
+
+private final class FaderMeterView: NSView {
+    var onTouch: (Bool) -> Void = { _ in }
+    var onFader: (Int) -> Void = { _ in }
+    var fader: Int? { didSet { if fader != oldValue && !dragging { needsDisplay = true } } }
+
+    private var meterStep = 0
+    private var clip = false
+    private var dragging = false
+    private var dragPosition = 0
+    private var grabOffset: CGFloat = 0
+
+    private let trackTop: CGFloat = 22
+    private let trackBottom: CGFloat = 204
+    private let trackX: CGFloat = 66
+
+    override var isFlipped: Bool { true }
+
+    /// dB ticks computed from `Levels` audio taper so 0 dB sits at the exact mixer position.
+    private static let ticks: [(label: String, fraction: CGFloat, major: Bool)] = [
+        ("+10", CGFloat(Levels.raw(db: 10, law: .audio)) / 16383, false),
+        ("+5",  CGFloat(Levels.raw(db: 5, law: .audio)) / 16383, false),
+        ("0",   CGFloat(Levels.raw(db: 0, law: .audio)) / 16383, true),
+        ("-5",  CGFloat(Levels.raw(db: -5, law: .audio)) / 16383, false),
+        ("-10", CGFloat(Levels.raw(db: -10, law: .audio)) / 16383, false),
+        ("-20", CGFloat(Levels.raw(db: -20, law: .audio)) / 16383, false),
+        ("-40", CGFloat(Levels.raw(db: -40, law: .audio)) / 16383, false),
+        ("∞",   0, false),
+    ]
+
+    func setMeter(step: Int, clip: Bool) {
+        guard step != meterStep || clip != self.clip else { return }
+        meterStep = step
+        self.clip = clip
+        needsDisplay = true
+    }
+
+    func releaseIfHeld() {
+        guard dragging else { return }
+        dragging = false
+        needsDisplay = true
+        onTouch(false)
+    }
+
+    private func y(for position: Int) -> CGFloat {
+        let clamped = CGFloat(min(max(position, 0), 0x3FFF)) / 16383
+        return trackBottom - clamped * (trackBottom - trackTop)
+    }
+
+    private func position(for y: CGFloat) -> Int {
+        let clamped = min(max(y, trackTop), trackBottom)
+        let frac = (trackBottom - clamped) / (trackBottom - trackTop)
+        return min(max(Int((frac * 16383).rounded()), 0), 0x3FFF)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let current = fader else { return }
+        let p = convert(event.locationInWindow, from: nil)
+        let capY = y(for: current)
+        // Safety: only grab the fader cap itself so a stray click on the track never jumps a level.
+        guard abs(p.x - trackX) <= 24, abs(p.y - capY) <= 20 else { return }
+        dragging = true
+        dragPosition = current
+        grabOffset = p.y - capY
+        needsDisplay = true
+        onTouch(true)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard dragging else { return }
+        let p = convert(event.locationInWindow, from: nil)
+        let newPos = position(for: p.y - grabOffset)
+        guard newPos != dragPosition else { return }
+        dragPosition = newPos
+        needsDisplay = true
+        onFader(newPos)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        releaseIfHeld()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        // 1. Clip LED + 12-segment meter on left side
+        let meterX: CGFloat = 4
+        let meterW: CGFloat = 10
+        let clipRect = NSRect(x: meterX, y: 6, width: meterW, height: 9)
+        (clip ? NSColor(srgbRed: 1.0, green: 0.18, blue: 0.18, alpha: 1) : NSColor(srgbRed: 0.22, green: 0.11, blue: 0.12, alpha: 1)).setFill()
+        NSBezierPath(roundedRect: clipRect, xRadius: 2, yRadius: 2).fill()
+
+        for seg in 1...12 {
+            // seg 1 at bottom, seg 12 at top
+            let sy = 204 - CGFloat(seg - 1) * 15.5
+            let rect = NSRect(x: meterX, y: sy - 10, width: meterW, height: 10)
+            let lit = meterStep >= seg
+            let color: NSColor
+            if !lit {
+                color = NSColor(srgbRed: 0.16, green: 0.175, blue: 0.20, alpha: 1)
+            } else if seg <= 7 {
+                color = NSColor(srgbRed: 0.18, green: 0.82, blue: 0.36, alpha: 1)
+            } else if seg <= 10 {
+                color = NSColor(srgbRed: 0.96, green: 0.78, blue: 0.15, alpha: 1)
+            } else {
+                color = NSColor(srgbRed: 1.0, green: 0.36, blue: 0.16, alpha: 1)
+            }
+            color.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: 1.5, yRadius: 1.5).fill()
+        }
+
+        // 2. Fader scale ticks & labels
+        let tickStyle = NSMutableParagraphStyle()
+        tickStyle.alignment = .right
+        for tick in Self.ticks {
+            let ty = trackBottom - tick.fraction * (trackBottom - trackTop)
+            let tickW: CGFloat = tick.major ? 8 : 5
+            let tickPath = NSBezierPath()
+            tickPath.move(to: NSPoint(x: 45 - tickW, y: ty))
+            tickPath.line(to: NSPoint(x: 45, y: ty))
+            tickPath.lineWidth = tick.major ? 1.5 : 1.0
+            (tick.major ? NSColor(srgbRed: 0.95, green: 0.80, blue: 0.25, alpha: 0.85) : NSColor(white: 0.45, alpha: 0.7)).setStroke()
+            tickPath.stroke()
+
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 8, weight: tick.major ? .bold : .regular),
+                .foregroundColor: tick.major ? NSColor(srgbRed: 0.95, green: 0.82, blue: 0.30, alpha: 0.9) : NSColor(white: 0.48, alpha: 1),
+                .paragraphStyle: tickStyle,
+            ]
+            (tick.label as NSString).draw(in: NSRect(x: 15, y: ty - 5.5, width: 21, height: 11), withAttributes: attrs)
+        }
+
+        // 3. Fader track slot
+        let slotRect = NSRect(x: trackX - 3, y: trackTop - 6, width: 6, height: (trackBottom - trackTop) + 12)
+        NSColor(srgbRed: 0.04, green: 0.045, blue: 0.06, alpha: 1).setFill()
+        NSBezierPath(roundedRect: slotRect, xRadius: 3, yRadius: 3).fill()
+        NSColor(white: 1, alpha: 0.07).setStroke()
+        NSBezierPath(roundedRect: slotRect, xRadius: 3, yRadius: 3).stroke()
+
+        // 4. Sculpted fader cap
+        let active = fader != nil
+        let pos = dragging ? dragPosition : (fader ?? 0)
+        let capY = y(for: pos)
+        let capRect = NSRect(x: trackX - 19, y: capY - 14, width: 38, height: 28)
+
+        // Drop shadow
+        NSColor(white: 0, alpha: 0.55).setFill()
+        NSBezierPath(roundedRect: capRect.offsetBy(dx: 0, dy: 2.5), xRadius: 4, yRadius: 4).fill()
+
+        // Cap body (concave two-half shading like a real studio fader cap)
+        let capPath = NSBezierPath(roundedRect: capRect, xRadius: 4, yRadius: 4)
+        let topHalf = NSRect(x: capRect.minX, y: capRect.minY, width: capRect.width, height: capRect.height / 2)
+        let botHalf = NSRect(x: capRect.minX, y: capRect.midY, width: capRect.width, height: capRect.height / 2)
+        NSGraphicsContext.saveGraphicsState()
+        capPath.addClip()
+        let baseLight: CGFloat = active ? (dragging ? 0.52 : 0.44) : 0.24
+        let baseDark: CGFloat = active ? (dragging ? 0.30 : 0.24) : 0.15
+        NSGradient(starting: NSColor(white: baseLight, alpha: 1), ending: NSColor(white: baseDark, alpha: 1))?.draw(in: topHalf, angle: 90)
+        NSGradient(starting: NSColor(white: baseDark, alpha: 1), ending: NSColor(white: baseLight - 0.06, alpha: 1))?.draw(in: botHalf, angle: 90)
+        NSGraphicsContext.restoreGraphicsState()
+
+        // Cap outline
+        capPath.lineWidth = dragging ? 1.4 : 0.9
+        (dragging ? NSColor(srgbRed: 0.35, green: 0.84, blue: 0.98, alpha: 0.95) : NSColor(white: 1, alpha: active ? 0.25 : 0.08)).setStroke()
+        capPath.stroke()
+
+        // Center pointer line
+        let line = NSBezierPath()
+        line.move(to: NSPoint(x: capRect.minX + 4, y: capRect.midY))
+        line.line(to: NSPoint(x: capRect.maxX - 4, y: capRect.midY))
+        line.lineWidth = 2.0
+        (active ? NSColor(white: 0.96, alpha: 0.95) : NSColor(white: 0.42, alpha: 0.7)).setStroke()
+        line.stroke()
+    }
+}

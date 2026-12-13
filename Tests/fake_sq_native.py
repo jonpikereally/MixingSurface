@@ -2,9 +2,9 @@
 """A pretend SQ for the mixer's own protocol (TCP 51326), reading side only.
 
 Written from the notes in hrueger/allen-heath-sq-tools, not from the app's code.
-It's strict: anything except the known read requests, solo and an
-input's settings within their range is logged as
-WRITE, and test.sh fails if that ever happens. Solos are logged as SOLO and
+It's strict: anything except the known read requests, solo and a
+channel's settings within their range is logged as
+WRITE (so is anything sent to an aux's compressor), and test.sh fails if that ever happens. Solos are logged as SOLO and
 passed on to the other apps but not back to the sender, as a real SQ-5 does.
 
   python3 -I fake_sq_native.py [port] [--size N] [--wrong] [--hang-up] [--log FILE]
@@ -21,7 +21,7 @@ log = open(opt("--log", os.devnull), "w", buffering=1)
 def msg(kind, body=b""): return struct.pack("<BBI", 0x7F, kind, len(body)) + body
 def level(db): return struct.pack("<H", 0 if db is None else int(0x8000 + db * 256))
 
-# code: name in the log, where it is, what it starts as, lowest and highest
+# code and index: name in the log, where it is, what it starts as, lowest and highest
 CONTROLS = {
     "080e0c": ("HPF", 87, 0, 0, 1), "080f0c": ("GATE", 121, 0, 0, 1), "08130c": ("COMP", 302, 0, 0, 1), "38111a": ("EQ", 173, 1, 0, 1),
     "080e0d": ("HPF-FREQ", 84, 0x5396, 10699, 41315), "080f0e": ("GATE-THR", 98, 0x6200, 0x3800, 0x9200), "38130e": ("COMP-THR", 248, 0x7A00, 0x5200, 0x9200),
@@ -34,7 +34,18 @@ CONTROLS = {
     "131310": ("MAKE-UP", 250, 32768, 32768, 37376), "111112": ("LM-WIDTH", 134, 16, 1, 25), "111115": ("HM-WIDTH", 140, 16, 1, 25),
     "381116": ("HF-GAIN", 142, 0x8000, 0x7100, 0x8F00), "381117": ("HF-FREQ", 144, 0xCB30, 10699, 56623),
 }
-changed = {(0x2C, "08130c"): 1}          # input 45's compressor starts on
+CONTROLS = {code + "00": c for code, c in CONTROLS.items()}
+CONTROLS |= {
+    "11110e00": ("LF-WIDTH", 128, 16, 1, 25), "11110f00": ("LF-SHAPE", 129, 0, 0, 11), "11111800": ("HF-WIDTH", 146, 16, 1, 25), "11111900": ("HF-SHAPE", 147, 0, 0, 10),
+    "12120c00": ("GEQ", 241, 1, 0, 1), **{f"12120e{i:02x}": (f"GEQ-{i}", 176 + 2 * i, 0x8000, 0x7400, 0x8C00) for i in range(28)},
+}
+SHAPES = {"LF-SHAPE": (0, 6, 11), "HF-SHAPE": (0, 7, 10)}
+def has(place, code):
+    """Inputs have no graphic EQ, mixes no high-pass or gate, and nobody touches an aux's compressor."""
+    part = code[2:4]
+    if place < 0x30: return part != "12"
+    return place == 0x68 and part in ("11", "12", "13") or 0x58 <= place < 0x60 and part in ("11", "12")
+changed = {(0x2C, "08130c00"): 1, (0x58, "08130c00"): 1, (0x58, "13130f00"): 40}     # input 45's compressor starts on, and aux 1 has a limiter
 apps, lock = {}, threading.Lock()         # connected and past the greeting; one writer at a time
 def tell(c, data):
     with lock: c.sendall(data)
@@ -54,6 +65,7 @@ def everything():
     for i in range(4): channel(0x40 + i, b"Verb" if i == 0 else b"", -20 if i % 2 else 0)
     for i in range(12): channel(0x58 + i, b"WedgeA" if i == 0 else b"", 0)
     channel(0x68, b"Main", 0)
+    b[61] = b[62] = 4; b[65] = 8                              # 8 auxes and 4 groups
     b[884 + 16:884 + 21] = b"\xff\x00\xff\x00\x01"          # input 1 is purple
     for place in range(0x78):
         for code, (_, at, value, _, top) in CONTROLS.items():
@@ -72,10 +84,11 @@ def serve(c):
                 if buf[0] == 0xF7 and len(buf) < 8: break
                 if buf[:4] == bytes.fromhex("f708150c") and buf[5] == 0 and buf[6] < 2 and buf[7] == 0:
                     log.write(f"SOLO {buf[4]:02X} {buf[6]}\n"); relay(c, buf[:8]); buf = buf[8:]; continue
-                if buf[0] == 0xF7 and buf[1:4].hex() in CONTROLS and buf[4] < 0x30 and buf[5] == 0:
-                    code, value = buf[1:4].hex(), buf[6] | buf[7] << 8
+                code = buf[1:4].hex() + f"{buf[5]:02x}"
+                if buf[0] == 0xF7 and code in CONTROLS and has(buf[4], code):
+                    value = buf[6] | buf[7] << 8
                     name, _, _, low, high = CONTROLS[code]
-                    if low <= value <= high:
+                    if low <= value <= high and value in SHAPES.get(name, (value,)):
                         changed[buf[4], code] = value; log.write(f"SET {name} {buf[4]:02X} {value}\n"); relay(c, buf[:8]); buf = buf[8:]; continue
                 if buf[0] != 0x7F: log.write("WRITE " + buf[:8].hex() + "\n"); buf = buf[8:] if buf[0] == 0xF7 else b""; continue
                 kind, n = buf[1], struct.unpack("<I", buf[2:6])[0]

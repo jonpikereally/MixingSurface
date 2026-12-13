@@ -4,12 +4,12 @@ import AppKit
 /// what the SELECT and SOLO buttons do. Changes apply and save as they're made.
 final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDelegate {
     private let bridge: Bridge
-    private let mixer = NSPopUpButton(), mixerNote = NSTextField(labelWithString: "")
+    private let mixer = NSPopUpButton(), mixerNote = NSTextField(labelWithString: ""), namesNote = NSTextField(labelWithString: "")
     private let address = NSTextField(), channel = NSPopUpButton(), law = NSPopUpButton()
     private let layerPicker = NSPopUpButton(), layerName = NSTextField()
     private var strips: [NSPopUpButton] = [], names: [NSTextField] = [], colours: [NSPopUpButton] = [], buses: [NSPopUpButton] = []
-    private let readNames = NSButton(checkboxWithTitle: "Read channel names and colours from the SQ", target: nil, action: nil)
-    private let meters = NSButton(checkboxWithTitle: "Show the SQ's levels on the Extender's meters", target: nil, action: nil)
+    private let readNames = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let meters = NSButton(checkboxWithTitle: "", target: nil, action: nil), metersNote = NSTextField(labelWithString: "")
     private let softKeys = NSButton(checkboxWithTitle: "", target: nil, action: nil)
 
     init(bridge: Bridge) {
@@ -86,13 +86,15 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
 
         readNames.target = self; readNames.action = #selector(readNamesChanged)
         stack.addArrangedSubview(readNames)
-        stack.addArrangedSubview(label("Uses the mixer's own protocol, which Allen & Heath doesn't document. What you set here wins.", small: true))
+        makeSmall(namesNote)
+        stack.addArrangedSubview(namesNote)
         meters.target = self; meters.action = #selector(metersChanged)
         stack.addArrangedSubview(meters)
-        stack.addArrangedSubview(label("For inputs, auxes, FX returns and LR, before the fader. The Extender uses one of the mixer's app connections while it's plugged in, for this, solo and opening a channel.", small: true))
+        makeSmall(metersNote)
+        stack.addArrangedSubview(metersNote)
         softKeys.target = self; softKeys.action = #selector(softKeysChanged)
         stack.addArrangedSubview(softKeys)
-        stack.addArrangedSubview(label("Left off, they solo (PAFL) the strip's channel on an SQ, and do nothing on a CQ. Check what your SoftKeys do before turning this on: one that recalls a scene would do it from a SOLO button.", small: true))
+        stack.addArrangedSubview(label("Left off, they solo (PAFL / Listen) the strip's channel. Check what your SoftKeys do before turning this on: one that recalls a scene would do it from a SOLO button.", small: true))
         let reset = NSButton(title: "Restore Standard Layers…", target: self, action: #selector(restore))
         stack.addArrangedSubview(reset)
         return stack
@@ -117,7 +119,13 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         mixerNote.stringValue = m == .sq
             ? "The channel and fader law are on the SQ under Utility → General → MIDI."
             : "The CQ always uses MIDI channel 1. Leave the fader law on Automatic, which means audio taper on a CQ."
-        readNames.isEnabled = m == .sq; meters.isEnabled = m == .sq
+        meters.title = "Show the \(m.name)'s levels on the Extender's meters"
+        metersNote.stringValue = m == .sq
+            ? "For inputs, auxes, FX returns and LR, before the fader. The Extender uses one of the mixer's app connections while it's plugged in, for this, solo and opening a channel."
+            : "For inputs (before the fader), outputs, FX returns and LR."
+        readNames.title = m == .sq ? "Read channel names and colours from the SQ" : "Use the CQ's names, meters, solo and channel settings"
+        namesNote.stringValue = "Uses the mixer's own protocol, which Allen & Heath doesn't document. Names you type here win." + (m == .sq ? ""
+            : " While the Extender is plugged in, CQ MixPad can't connect from a computer. On an iPad it still can.")
         channel.isEnabled = m.fixedMIDIChannel == nil
     }
 
@@ -128,6 +136,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
             shown = bridge.mixer
             fillMenus()
             layerPicker.removeAllItems()            // start on the new mixer's current layer
+            if let v = window?.contentView { v.layoutSubtreeIfNeeded(); window?.setContentSize(v.fittingSize) }     // the notes differ in length
         }
         mixer.selectItem(at: MixerModel.allCases.firstIndex(of: bridge.mixer) ?? 0)
         address.stringValue = bridge.mixerAddress
@@ -143,6 +152,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         refreshLayer()
         readNames.state = bridge.readsNames ? .on : .off
         meters.state = bridge.showsMeters ? .on : .off
+        meters.isEnabled = bridge.mixer == .sq || bridge.readsNames
         softKeys.state = bridge.layout.soloPressesSoftKeys ? .on : .off
     }
 
@@ -179,7 +189,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     }
     @objc private func colourChanged(_ p: NSPopUpButton) { relabel(p.tag) }
     @objc private func busChanged(_ p: NSPopUpButton) { bridge.layout.buses[p.tag] = p.selectedItem?.representedObject as? String ?? "" }
-    @objc private func readNamesChanged() { bridge.readsNames = readNames.state == .on }
+    @objc private func readNamesChanged() { bridge.readsNames = readNames.state == .on; refresh() }
     @objc private func metersChanged() { bridge.showsMeters = meters.state == .on }
     @objc private func softKeysChanged() { bridge.layout.soloPressesSoftKeys = softKeys.state == .on }
 

@@ -25,8 +25,9 @@ Every error the app, its installer or its updater shows has a code. Codes are ne
 | MS-204 | The mixer address isn't a valid IP address. | Enter it as four numbers with dots, such as 192.168.1.60, in Settings…. |
 | MS-205 | macOS is blocking MixingSurface from the local network. | Turn MixingSurface on in System Settings → Privacy & Security → Local Network, then choose Reconnect. |
 | MS-206 | The mixer keeps closing the connection. | Another app or device may be using the mixer's MIDI connection over the network; a CQ allows only one. Quit it, then choose Reconnect. Otherwise MixingSurface tries again every 15 seconds. |
-| MS-207 | Couldn't read the channel names or meters from the SQ. | The faders still work. Close SQ MixPad on any device that doesn't need it, then choose Reconnect, or type the names in Settings…. |
-| MS-208 | This SQ's firmware isn't one MixingSurface can read names and meters from. | The faders still work. Type the names in Settings…, and turn off names and meters there. |
+| MS-207 | Couldn't read the channel names or settings from the mixer. | The faders still work. Close MixPad on any device that doesn't need it, then choose Reconnect, or type the names in Settings…. |
+| MS-208 | This mixer's firmware isn't one MixingSurface can read names and settings from. | The faders still work. Type the names in Settings…, and turn off reading names there. |
+| MS-209 | Another app has the CQ, so its names and settings can't be read. | The faders still work. Quit CQ MixPad on any computer: a CQ takes only one app like it at a time. CQ MixPad on an iPad can stay open. MixingSurface tries again every 30 seconds, or turn off "Use the CQ's names…" in Settings…. |
 | MS-301 | Couldn't start CoreMIDI. | Quit and reopen MixingSurface. If it keeps happening, restart the Mac. |
 | MS-302 | The X-Touch Extender isn't connected to this Mac. | Switch the Extender on, connect it by USB, and check it's in MC mode with the USB interface (hold SELECT on channel 1 while switching it on). If it has an unusual name, pick it under Extender Port in the menu. |
 | MS-303 | Sending a message to the X-Touch Extender failed. | Unplug the Extender's USB cable, plug it back in, and choose Reconnect. |

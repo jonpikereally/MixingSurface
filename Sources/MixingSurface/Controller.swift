@@ -11,25 +11,28 @@ final class Controller {
     var toSurface: (_ bytes: [UInt8], _ key: String) -> Void = { _, _ in }
     var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     var onChange: () -> Void = {}
+    var onPaint: ([StripView]) -> Void = { _ in }
     var onScene: () -> Void = {}
     /// By channel id, read from the mixer. What's set in Settings wins.
     var mixerLabels: [String: Layout.Label] = [:] { didSet { if mixerLabels != oldValue { paint() } } }
 
-    /// Switches a channel's solo (PAFL) on the mixer; false if it can't.
+    /// Switches a channel's solo (PAFL / Listen) on the mixer; false if it can't.
     var toSolo: (Channel, Bool) -> Bool = { _, _ in false }
-    /// Channel ids soloed since the app connected. The mixer doesn't say which
-    /// were already on, so the first press on one of those only lights the button.
+    /// Channel ids currently soloed. On an SQ the mixer doesn't say which were
+    /// already on; on a CQ packet 0A sends the full live set 25 times a second.
     private(set) var solos: Set<String> = []
+    /// CQ: channels we just toggled, so an older 0A packet in flight doesn't flicker the LED.
+    private var soloHeld: [String: TimeInterval] = [:]
 
-    /// Changes one of an input's settings on the mixer; false if it can't.
-    var toSet: (SQControl, Channel, Int) -> Bool = { _, _, _ in false }
+    /// Changes one of a channel's settings on the mixer; false if it can't.
+    var toSet: (MixerControl, Channel, Int) -> Bool = { _, _, _ in false }
     /// By channel id, from the mixer. Empty when it isn't telling us.
-    private(set) var settings: [String: [SQControl: Int]] = [:]
+    private(set) var settings: [String: [MixerControl: Int]] = [:]
     /// What we just changed: snapshots may still be older than that.
     private var settingHeld: [String: TimeInterval] = [:]
     /// The channel whose settings are on the knobs. Faders and buttons don't change.
     private(set) var opened: Channel?
-    /// Which of `pages` is on the knobs.
+    /// Which of its `pages` is on the knobs.
     private(set) var page = 0
     private var pageTurned = -TimeInterval.infinity
     /// What each EQ band's knob turns: 0 is gain, then frequency, then width.
@@ -43,34 +46,70 @@ final class Controller {
     enum KnobJob {
         case back
         /// A press switches `on`.
-        case dynamics([String], on: SQControl, value: SQControl)
+        case dynamics([String], on: MixerControl, value: MixerControl)
         /// Part of something that has its switch on another knob.
-        case detail([String], on: SQControl, value: SQControl)
+        case detail([String], on: MixerControl, value: MixerControl)
         /// A press moves on to the next of these.
-        case band(String, [SQControl])
+        case band(String, [MixerControl])
+        /// Only a switch.
+        case onOff([String], MixerControl)
+        case empty
     }
     private static let hpf = KnobJob.dynamics(["HPF", "HP"], on: .hpf, value: .hpfFreq)
     private static let gate = KnobJob.dynamics(["Gate", "Gt"], on: .gate, value: .gateThreshold)
     private static let comp = KnobJob.dynamics(["Comp", "Cmp", "Cp"], on: .comp, value: .compThreshold)
+    private static let eq: [KnobJob] = [
+        .band("LF", [.lfGain, .lfFreq, .lfWidth, .lfShape]), .band("LM", [.lmGain, .lmFreq, .lmWidth]),
+        .band("HM", [.hmGain, .hmFreq, .hmWidth]), .band("HF", [.hfGain, .hfFreq, .hfWidth, .hfShape]),
+    ]
+    typealias Page = (title: String, knobs: [KnobJob])
+    private static let compressor: Page = ("compressor", [
+        .back, comp, .detail(["Ratio", "Rat", "Ra"], on: .comp, value: .compRatio),
+        .detail(["Att", "A"], on: .comp, value: .compAttack), .detail(["Rel", "R"], on: .comp, value: .compRelease),
+        .detail(["Gain", "Gn"], on: .comp, value: .compGain),
+    ])
     /// Turning knob 1 changes page. The labels get shorter to make room for the value.
-    static let pages: [(title: String, knobs: [KnobJob])] = [
-        ("main settings", [
-            .back, hpf, gate, comp,
-            .band("LF", [.lfGain, .lfFreq]), .band("LM", [.lmGain, .lmFreq, .lmWidth]),
-            .band("HM", [.hmGain, .hmFreq, .hmWidth]), .band("HF", [.hfGain, .hfFreq]),
-        ]),
+    private static let inputPages: [Page] = [
+        ("main settings", [.back, hpf, gate, comp] + eq),
         ("high-pass and gate", [
             .back, hpf, .detail(["Slp"], on: .hpf, value: .hpfSlope),
             gate, .detail(["Dep"], on: .gate, value: .gateDepth), .detail(["Att", "A"], on: .gate, value: .gateAttack),
             .detail(["Hold", "H"], on: .gate, value: .gateHold), .detail(["Rel", "R"], on: .gate, value: .gateRelease),
         ]),
-        ("compressor", [
-            .back, comp, .detail(["Ratio", "Rat", "Ra"], on: .comp, value: .compRatio),
-            .detail(["Att", "A"], on: .comp, value: .compAttack), .detail(["Rel", "R"], on: .comp, value: .compRelease),
-            .detail(["Gain", "Gn"], on: .comp, value: .compGain),
-        ]),
+        compressor,
     ]
-    private func job(_ i: Int) -> KnobJob? { Self.pages[page].knobs.indices.contains(i) ? Self.pages[page].knobs[i] : nil }
+    /// For an aux or LR: the same knobs where it has the same things, then the graphic EQ, seven bands at a time.
+    private static let mixPages: [Page] = [("main settings", [.back, .onOff(["GEQ"], .geq), .empty, comp] + eq), compressor]
+        + stride(from: 0, to: MixerControl.graphic.count, by: 7).map { from in
+            let bands = MixerControl.graphic[from..<min(from + 7, MixerControl.graphic.count)]
+            return ("graphic EQ, \(bands.first?.label ?? "") to \(bands.last?.label ?? "")", [.back] + bands.map { .detail([$0.label], on: .geq, value: $0) })
+        }
+    /// The open channel's pages, leaving out what this mixer doesn't have.
+    var pageInfo: (page: Int, count: Int, title: String)? {
+        guard opened != nil else { return nil }
+        let p = pages
+        guard p.indices.contains(page) else { return nil }
+        return (page + 1, p.count, p[page].title)
+    }
+    private var pages: [Page] {
+        guard let c = opened else { return [] }
+        let has = Set(MixerControl.list(for: c, on: model))
+        func real(_ j: KnobJob) -> KnobJob {
+            switch j {
+            case .back, .empty, .band: return j
+            case .dynamics(_, _, let s), .detail(_, _, let s), .onOff(_, let s): return has.contains(s) ? j : .empty
+            }
+        }
+        var all = Self.mixPages
+        if case .input = c { all = Self.inputPages }
+        return all.map { ($0.title, $0.knobs.map(real)) }.filter { p in
+            p.knobs.contains { if case .back = $0 { return false }; if case .empty = $0 { return false }; return true }
+        }
+    }
+    private func job(_ i: Int) -> KnobJob {
+        let p = pages
+        return p.indices.contains(page) && p[page].knobs.indices.contains(i) ? p[page].knobs[i] : .empty
+    }
 
     /// How many auxes the mixer is set up to have, once it has said.
     var mixerAuxes: Int?
@@ -151,7 +190,7 @@ final class Controller {
         mixerDisconnected()
         model = m
         bus = nil; layer = 0; flash = nil
-        mixerLabels = [:]; mixerAuxes = nil; solos = []; settings = [:]; settingHeld = [:]
+        mixerLabels = [:]; mixerAuxes = nil; solos = []; soloHeld = [:]; settings = [:]; settingHeld = [:]
         law = .audio
         if l != layout { layout = l } else { jobsChanged() }
         updateLaw()
@@ -255,8 +294,8 @@ final class Controller {
 
     // MARK: - Meters
 
-    func metersHeard(_ m: SQMeters) {
-        guard surfaceOnline, model == .sq else { return }
+    func metersHeard(_ m: MixerMeters) {
+        guard surfaceOnline else { return }
         for i in 0..<MCU.strips {
             if let c = target(i)?.channel, let db = m.db(c, auxes: mixerAuxes) { peak[i] = max(peak[i], MCU.meterStep(db: db)) }
         }
@@ -318,9 +357,9 @@ final class Controller {
             guard mixerOnline else { return }
             if opened != nil {
                 openedPress(i, down)
-            } else if model == .sq, down {
+            } else if down {
                 knobDown[i] = now()                     // a short press centres the pan, a long one opens the channel
-            } else if model != .sq ? down : knobDown.removeValue(forKey: i) != nil {
+            } else if knobDown.removeValue(forKey: i) != nil {
                 guard let p = target(i)?.pan, values[p] != nil else { return }
                 turnPan(i, p, model.panCentre)
             }
@@ -348,7 +387,7 @@ final class Controller {
 
     private func open(_ i: Int) {
         guard let c = target(i)?.channel else { return }
-        guard case .input = c else { return say("Only inputs can be opened, not \(name(c))") }
+        guard !MixerControl.list(for: c, on: model).isEmpty else { return say("\(model == .sq ? "Inputs, auxes" : "Inputs 1-16, outputs") and LR can be opened, not \(name(c))") }
         guard settings[c.id] != nil else { return say("The \(model.name) isn't answering for \(name(c))") }
         opened = c; page = 0; notes = [:]; bandPart = [:]; justTurned = [:]
         say("\(name(c)): knob 1 turns for more, presses to go back")
@@ -356,10 +395,10 @@ final class Controller {
 
     private func openedPress(_ i: Int, _ down: Bool) {
         switch job(i) {
-        case nil, .detail: break
+        case .empty, .detail: break
         case .back:
             if down { opened = nil; flash = nil; paint() }
-        case .dynamics(_, let on, _):
+        case .dynamics(_, let on, _), .onOff(_, let on):
             if down { flip(on) }
         case .band(_, let parts):                   // short: the next of its settings; long (in tick): the whole EQ
             if down { knobDown[i] = now() }
@@ -373,7 +412,8 @@ final class Controller {
     private func openedTurn(_ i: Int, _ clicks: Int) {
         if case .back = job(i) { return turnPage(clicks) }
         guard let s = turns(i), let c = opened else { return }
-        guard let old = settings[c.id]?[s] else { return }
+        guard let set = settings[c.id], let old = set[s] else { return }
+        guard s.works(with: set) else { say("Only a bell has a width: press for shape"); return paint() }
         let new = s.turned(old, by: clicks)
         justTurned[i] = now() + 1.5
         flash = nil
@@ -382,37 +422,38 @@ final class Controller {
 
     /// One page per flick, however many clicks it was.
     private func turnPage(_ clicks: Int) {
-        let t = now(), new = min(max(page + clicks.signum(), 0), Self.pages.count - 1)
+        let pages = pages, t = now(), new = min(max(page + clicks.signum(), 0), pages.count - 1)
         guard new != page, t - pageTurned > 0.3 else { return }
         page = new; pageTurned = t; justTurned = [:]; knobDown = [:]
-        say("Page \(new + 1) of \(Self.pages.count): \(Self.pages[new].title)")
+        say("Page \(new + 1) of \(pages.count): \(pages[new].title)")
         paint()
     }
 
     /// What this knob turns right now.
-    private func turns(_ i: Int) -> SQControl? {
+    private func turns(_ i: Int) -> MixerControl? {
         switch job(i) {
-        case nil, .back: return nil
+        case .empty, .back, .onOff: return nil
         case .dynamics(_, _, let value), .detail(_, _, let value): return value
         case .band(_, let parts): return parts[bandPart[i, default: 0] % parts.count]
         }
     }
 
-    private func flip(_ s: SQControl) {
+    private func flip(_ s: MixerControl) {
         guard let c = opened else { return }
         flash = nil
         // Only from a state the mixer has told us.
         if let on = settings[c.id]?[s] { change(s, to: 1 - on) } else { couldNot(s, c) }
     }
 
-    private func change(_ s: SQControl, to v: Int) {
+    private func change(_ s: MixerControl, to v: Int) {
         guard let c = opened else { return }
+        guard !s.locked(on: c) else { say("Aux compressors are locked: often in-ear limiters"); return paint() }
         if toSet(s, c, v) { settingHeard(s, c, v) } else { couldNot(s, c) }
     }
-    private func couldNot(_ s: SQControl, _ c: Channel) { say("Couldn't set \(s.name) for \(name(c))"); paint() }
+    private func couldNot(_ s: MixerControl, _ c: Channel) { say("Couldn't set \(s.name) for \(name(c))"); paint() }
 
     /// We or another app changed something.
-    func settingHeard(_ s: SQControl, _ c: Channel, _ v: Int) {
+    func settingHeard(_ s: MixerControl, _ c: Channel, _ v: Int) {
         guard settings[c.id] != nil else { return }
         settings[c.id]?[s] = v
         settingHeld["\(c.id) \(s.rawValue)"] = now() + 1.5
@@ -420,7 +461,7 @@ final class Controller {
     }
 
     /// The mixer's own account, about once a second; empty when it's gone.
-    func settingsRead(_ new: [String: [SQControl: Int]]) {
+    func settingsRead(_ new: [String: [MixerControl: Int]]) {
         let t = now()
         settingHeld = settingHeld.filter { $0.value > t }
         var merged = new
@@ -437,29 +478,52 @@ final class Controller {
             let l = labels.first { $0.count + value.count <= 6 } ?? labels.first { $0.count + value.count <= 7 } ?? ""
             return l + String(repeating: " ", count: max(0, 7 - l.count - value.count)) + value
         }
-        let labels: [String], on: SQControl, always: Bool
+        let labels: [String], on: MixerControl, always: Bool
         switch job(i) {
-        case nil: return (nil, "")
-        case .back: return (1 + page * 10 / (Self.pages.count - 1), "<" + name(c))     // the ring shows the page
+        case .empty: return (nil, "")
+        case .onOff(let l, let s):
+            guard let v = set[s] else { return (nil, line(l, "?")) }
+            return (v == 1 ? 11 : nil, line(l, s.text(v)))
+        case .back: return (1 + page * 10 / max(pages.count - 1, 1), "<" + name(c))     // the ring shows the page
         case .dynamics(let l, let s, _): labels = l; on = s; always = false
         case .detail(let l, let s, _): labels = l; on = s; always = true
         case .band(let l, _): labels = [l]; on = .eq; always = false
         }
         guard let s = turns(i), let v = set[s], let lit = set[on].map({ $0 == 1 }) else { return (nil, line(labels, "?")) }
+        guard s.works(with: set) else { return (nil, line(labels, "--")) }
         var text = s.text(v)
         if on == .eq, s.kind == .frequency, !text.hasSuffix("k") { text += "Hz" }
         return (lit ? 1 + Int((s.fraction(v) * 10).rounded()) : nil, line(labels, lit || always || justTurned[i] != nil ? text : "--"))
     }
 
     private func solo(_ i: Int) {
-        guard model == .sq, mixerOnline, let c = target(i)?.channel else { return }
+        guard mixerOnline, let c = target(i)?.channel else { return }
         let on = !solos.contains(c.id)
-        if toSolo(c, on) { soloHeard(c, on) } else { say("No solo for \(name(c))"); paint() }
+        if toSolo(c, on) {
+            if model == .cq { soloHeld[c.id] = now() + 0.25 }
+            soloHeard(c, on)
+        } else { say("No solo for \(name(c))"); paint() }
     }
 
     func soloHeard(_ c: Channel, _ on: Bool) {
         if on { solos.insert(c.id) } else { solos.remove(c.id) }
         paint()
+    }
+
+    /// CQ: the live set of soloed channels, from UDP packet 0A.
+    func solosHeard(_ live: Set<String>) {
+        let t = now()
+        soloHeld = soloHeld.filter { $0.value > t }
+        var next = live
+        for id in soloHeld.keys {
+            if solos.contains(id) { next.insert(id) } else { next.remove(id) }
+        }
+        if next != solos { solos = next; paint() }
+    }
+
+    func clearSolos() {
+        soloHeld = [:]
+        if !solos.isEmpty { solos = []; paint() }
     }
 
     private func moved(_ i: Int, _ position: Int) {
@@ -575,7 +639,9 @@ final class Controller {
 
     func paint() {
         guard surfaceOnline else { return }
-        for (key, bytes) in painter.paint(views(), touched: touched) { toSurface(bytes, key) }
+        let v = views()
+        for (key, bytes) in painter.paint(v, touched: touched) { toSurface(bytes, key) }
+        onPaint(v)
     }
 
     /// Menu "Resend Everything to the Extender".

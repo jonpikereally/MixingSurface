@@ -10,7 +10,7 @@ Needs an Apple silicon Mac with macOS 13 or later, and a mixer on SQ firmware 1.
 
 ## Set up
 
-1. **Extender:** hold SELECT on channel 1 while switching it on. Set it to **MC** mode and the **USB** interface, then connect it to the Mac by USB.
+1. **Extender (optional):** hold SELECT on channel 1 while switching it on. Set it to **MC** mode and the **USB** interface, then connect it to the Mac by USB. Without an Extender plugged in, choose **Mixing Surface** (`⌘M`) from the menu bar item to open an on-screen 8-strip virtual Extender that runs through the same controls, meters and safety rules.
 2. **Network:** put the Mac on the same network as the mixer. Use a cable if you can.
 3. **App:** open Settings… from the app's menu bar item (it says SQ or CQ). Pick the mixer and enter its IP address.
 4. **SQ only:** set the MIDI channel to match the mixer's, under Utility → General → MIDI. A CQ always uses channel 1.
@@ -25,17 +25,17 @@ If macOS asks about the local network, allow it.
 |---|---|
 | Fader | The strip's level, or its send when a bus is picked. The motors follow the mixer. |
 | MUTE | Mutes the channel |
-| Knob | Pan or balance; press for centre. On an SQ, hold it for half a second to open that channel (below). |
+| Knob | Pan or balance; press for centre. Hold it for half a second to open that input, aux (output on a CQ) or LR (below). |
 | REC 1–8 | Picks the layer (the lit button is the current one) |
 | SELECT 1–8 | Puts that bus's sends on the faders, and its master on the LR strip. Press again for the main mix. |
-| SOLO 1–8 | Solos (PAFL) the strip's channel on an SQ; press again to stop. Or presses the mixer's SoftKeys if you turn that on in Settings (1–8 on an SQ, 1–3 on a CQ). |
+| SOLO 1–8 | Solos (PAFL / Listen) the strip's channel; press again to stop. Or presses the mixer's SoftKeys if you turn that on in Settings (1–8 on an SQ, 1–3 on a CQ). |
 | Display | Name on top, level in dB below |
 
 Each of the 8 layers has 8 strips: any input, group, FX return, LR, aux, FX send, matrix or DCA on an SQ; any input, ST, USB, BT, FX, output or DCA on a CQ. The standard layers put LR on fader 8.
 
-## Opening one channel (SQ inputs)
+## Opening one channel (inputs, auxes or outputs, and LR)
 
-Hold an input's knob for half a second. All eight knobs then belong to that channel:
+Hold a strip's knob for half a second. All eight knobs then belong to that channel. For an input:
 
 | Knob | Turn | Press |
 |---|---|---|
@@ -43,7 +43,7 @@ Hold an input's knob for half a second. All eight knobs then belong to that chan
 | 2 | High-pass frequency | High-pass on or off |
 | 3 | Gate threshold | Gate on or off |
 | 4 | Compressor threshold | Compressor on or off |
-| 5-8 | EQ band (LF, LM, HM, HF): gain | Frequency, then width (LM and HM only), then gain again. Hold for the whole EQ on or off. |
+| 5-8 | EQ band (LF, LM, HM, HF): gain | Frequency, then width, then shape (LF and HF only), then gain again. Hold for the whole EQ on or off. |
 
 Page 2 is the high-pass and gate, page 3 the compressor. Knob 1's ring shows which page you're on.
 
@@ -57,7 +57,19 @@ Page 2 is the high-pass and gate, page 3 the compressor. Knob 1's ring shows whi
 | 7 | Gate hold | |
 | 8 | Gate release | |
 
-A lit ring means on and shows where it's set; `--` means off. Faders, MUTE and SOLO keep working on the strips they were on, and a touched fader shows its level. Pan is off until you go back. Changing layer or bus goes back too. EQ width is in octaves, so a smaller number is narrower. A ratio or width with `~` in front is an estimate.
+An aux or LR has no high-pass or gate, and has a graphic EQ instead. With sends on the faders, the LR strip is the aux's own master, so its knob opens that aux.
+
+| Page | Knobs 2-8 |
+|---|---|
+| 1 | Knob 2 switches the graphic EQ on or off. Knob 4 is the compressor and 5-8 the EQ bands, as on an input. |
+| 2 | The compressor, as on an input's page 3 |
+| 3-6 | The graphic EQ, seven bands a page from 31 Hz to 16 kHz, 1 dB a click |
+
+**An aux's compressor is shown but locked**, because it's often the limiter protecting someone's ears. Change it on the mixer or in MixPad. Pressing a graphic EQ knob does nothing, so you can't undo a feedback cut by accident.
+
+A lit ring means on and shows where it's set; `--` means off. Faders, MUTE and SOLO keep working on the strips they were on, and a touched fader shows its level. Pan is off until you go back. Changing layer or bus goes back too. EQ width is in octaves, so a smaller number is narrower; on LF and HF only a bell has one, so it shows `--` for the other shapes. A ratio or width with `~` in front is an estimate.
+
+**On a CQ** inputs 1-16, the outputs and LR can be opened. The knobs are the same, except that there's no high-pass slope and no graphic EQ, so an output or LR has two pages. An output's compressor is locked, like an aux's on an SQ. The Extender has to be plugged in, and "Use the CQ's names, meters, solo and channel settings" on in Settings. A CQ has room for one computer this way: meanwhile CQ MixPad can't connect from a computer, but on an iPad it can.
 
 ## Safety
 
@@ -69,16 +81,17 @@ A lit ring means on and shows where it's set; `--` means off. Faders, MUTE and S
 
 Most of these are things the mixers' MIDI protocols don't include:
 
-- no channel names on a CQ (type them in Settings)
-- no meters on a CQ, and on an SQ none for groups, matrices or DCAs
-- no solo (PAFL) on a CQ, or for DCAs on an SQ
-- a solo that was already on when the app connected doesn't light its SOLO button; the first press lights it and the next switches it off
+- no meters for an SQ's groups and matrices, or DCAs
+- no solo for DCAs
+- on an SQ, a solo that was already on when the app connected doesn't light its SOLO button; the first press lights it and the next switches it off (a CQ reports active solos continuously)
 
 A CQ accepts only one network MIDI connection at a time, so close Allen & Heath's MIDI Control app or anything else using it. On a CQ, pan to a pair of outputs works when they're linked and Follow Main LR Pan is off.
 
-## What uses the SQ's own protocol
+## What uses the mixer's own protocol
 
-The displays show the mixer's own names and colours, and the Extender's meters show the level of inputs, auxes, FX returns and LR, before the fader. The clip light comes on at the same level as the SQ's own Pk light. What you set in Settings wins, and you can turn each of these off there. It uses the SQ's undocumented control protocol, the one SQ MixPad uses. Solo and the settings above are all the app changes over it; the rest is reading. While the Extender is plugged in it keeps one of the mixer's app connections open; otherwise it connects for a moment and leaves. Reading, and those messages on an input, are checked on an SQ-5; not yet on an SQ-Rack, which should be the same.
+The displays show the mixer's own names and colours, and the Extender's meters show the level of inputs, auxes, FX returns and LR, before the fader. The clip light comes on at the same level as the SQ's own Pk light. What you set in Settings wins, and you can turn each of these off there. It uses the SQ's undocumented control protocol, the one SQ MixPad uses. Solo and the settings above are all the app changes over it; the rest is reading. While the Extender is plugged in it keeps one of the mixer's app connections open; otherwise it connects for a moment and leaves. Reading, and those messages on an input, aux or LR, are checked on an SQ-5; not yet on an SQ-Rack, which should be the same.
+
+On a CQ the same goes for its names, colours (orange maps to yellow), meters, solo (Listen) and channel settings. Reading all of them and changing solo and channel settings on an input, output or LR are checked on a CQ-18T.
 
 Quitting the app or unplugging the Extender leaves solos as they are.
 
@@ -88,7 +101,7 @@ To check your own mixer, with MixingSurface quit:
 MixingSurface.app/Contents/MacOS/MixingSurface --sq-probe 192.168.1.60
 ```
 
-Use your SQ's address. It changes nothing on the mixer. It finds the MIDI channel, lists the names, colours and loudest levels, compares levels and mutes with the documented MIDI protocol, and saves what the mixer sent to `~/Library/Logs`. That file includes your channel names and the mixer's user profiles, so don't share it.
+Use your mixer's address, and `--cq-probe` for a CQ. It changes nothing on the mixer. It finds the MIDI channel, lists the names, colours and loudest levels, compares levels and mutes with the documented MIDI protocol, and saves what the mixer sent to `~/Library/Logs`. That file includes your channel names and the mixer's user profiles, so don't share it.
 
 The message format comes from the notes in [allen-heath-sq-tools](https://github.com/hrueger/allen-heath-sq-tools) (MIT).
 

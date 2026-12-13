@@ -5,9 +5,9 @@ import AppKit
 //
 //   MixingSurface --print-error-list   every error code, as ERRORS.md rows
 //   MixingSurface --ports              MIDI ports, and which one looks like the Extender
-//   MixingSurface --sq-probe <address>  check the SQ's own protocol; reads only
-//   MixingSurface --sq-solo-test <address> <channel id>  switches one solo on and off again
-//   MixingSurface --sq-control-test <address> <channel id> <control>...  moves each setting and puts it back
+//   MixingSurface --sq-probe <address>  check the mixer's own protocol; reads only (--cq-probe for a CQ)
+//   MixingSurface --sq-solo-test <address> <channel id>  switches one solo on and off again (--cq-solo-test for a CQ)
+//   MixingSurface --sq-control-test <address> <channel id> <control>...  moves each setting and puts it back (--cq-control-test for a CQ)
 //   MixingSurface --sq-watch <address> [minutes]  prints what others change on the SQ; only listens
 //   MixingSurface --monitor            print what the Extender sends (Ctrl-C to stop)
 
@@ -22,10 +22,13 @@ if arguments.contains("--ports") {
     exit(0)
 }
 if arguments.contains("--monitor") { Monitor.run() }
-if let i = arguments.firstIndex(of: "--sq-solo-test") { SoloTest.run(Array(arguments.dropFirst(i + 1))) }
+if let i = arguments.firstIndex(of: "--sq-solo-test") { SoloTest.run(.sq, Array(arguments.dropFirst(i + 1))) }
+if let i = arguments.firstIndex(of: "--cq-solo-test") { SoloTest.run(.cq, Array(arguments.dropFirst(i + 1))) }
 if let i = arguments.firstIndex(of: "--sq-watch") { Watch.run(Array(arguments.dropFirst(i + 1))) }
-if let i = arguments.firstIndex(of: "--sq-control-test") { ControlTest.run(Array(arguments.dropFirst(i + 1))) }
-if let i = arguments.firstIndex(of: "--sq-probe") { Probe.run(Array(arguments.dropFirst(i + 1))) }
+if let i = arguments.firstIndex(of: "--sq-control-test") { ControlTest.run(.sq, Array(arguments.dropFirst(i + 1))) }
+if let i = arguments.firstIndex(of: "--cq-control-test") { ControlTest.run(.cq, Array(arguments.dropFirst(i + 1))) }
+if let i = arguments.firstIndex(of: "--sq-probe") { Probe.run(.sq, Array(arguments.dropFirst(i + 1))) }
+if let i = arguments.firstIndex(of: "--cq-probe") { Probe.run(.cq, Array(arguments.dropFirst(i + 1))) }
 
 enum Monitor {
     static func run() -> Never {
@@ -50,6 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let bridge = Bridge()
     private var item: NSStatusItem?
     private var settings: SettingsWindow?
+    private var virtualSurface: VirtualSurfaceWindow?
     private var checking = false
     private var noNap: NSObjectProtocol?
 
@@ -68,7 +72,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         i.menu = menu
         item = i
-        bridge.onChange = { [weak self] in self?.refreshTitle() }
+        bridge.onChange = { [weak self] in
+            self?.refreshTitle()
+            self?.virtualSurface?.refresh()
+        }
+        bridge.onSurfacePaint = { [weak self] views in self?.virtualSurface?.refresh(views) }
+        bridge.onMeterStep = { [weak self] strip, step in self?.virtualSurface?.meterStep(strip: strip, step: step) }
         bridge.start()
         Updater.shared.onChange = { [weak self] in self?.refreshTitle() }
         Updater.shared.startAutomaticChecks()
@@ -77,7 +86,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if bridge.mixerAddress.isEmpty { outsideMainQueue { self.openSettings() } }
     }
 
-    func applicationWillTerminate(_ note: Notification) { bridge.stop() }
+    func applicationWillTerminate(_ note: Notification) {
+        virtualSurface?.releaseAll()
+        bridge.stop()
+    }
 
     private func refreshTitle() {
         let ok = bridge.controller.mixerOnline && bridge.controller.surfaceOnline && bridge.problems.isEmpty
@@ -101,7 +113,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         info(c.mixerOnline ? "\(bridge.mixer.name): connected at \(bridge.mixerAddress)"
              : bridge.mixerAddress.isEmpty ? "\(bridge.mixer.name): no address set" : "\(bridge.mixer.name): not connected (\(bridge.mixerAddress))")
         if c.mixerOnline { info("    \(c.law == .linear ? "Linear" : "Audio") taper\(bridge.faderLaw == nil ? " (automatic)" : "") · MIDI channel \(bridge.midiChannel)") }
-        info("Extender: \(bridge.surface.portName ?? "not connected")")
+        let ext: String
+        switch (bridge.surface.portName, bridge.virtualSurfaceOpen) {
+        case (let p?, true): ext = "\(p) + Virtual Surface"
+        case (let p?, false): ext = p
+        case (nil, true): ext = "Virtual Surface"
+        case (nil, false): ext = "not connected"
+        }
+        info("Extender: \(ext)")
         if !bridge.problems.isEmpty {
             menu.addItem(.separator())
             for e in bridge.problems.values.sorted(by: { $0.code.rawValue < $1.code.rawValue }) {
@@ -121,6 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("Mixer", nil).submenu = mixers
         add("Layer (REC Buttons)", nil).submenu = layers
         add("Faders Control (SELECT Buttons)", nil).submenu = sends
+        add("Mixing Surface", #selector(openVirtualSurface), on: bridge.virtualSurfaceOpen, key: "m")
         add("Settings…", #selector(openSettings), key: ",")
         add("Extender Port", nil).submenu = ports
         add("Reconnect", #selector(reconnect), tip: "Reopen the connections to the mixer and the Extender. No levels are sent to the mixer.")
@@ -145,6 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         settings?.window?.makeFirstResponder(nil)       // save what's being typed to the mixer it was typed for
         bridge.mixer = m
         settings?.refresh()
+        virtualSurface?.refresh()
         refreshTitle()
         if bridge.mixerAddress.isEmpty { openSettings() }
     }
@@ -153,6 +174,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func pickPort(_ s: NSMenuItem) { bridge.extenderPort = s.representedObject as? String }
     @objc private func reconnect() { bridge.reconnect() }
     @objc private func resend() { bridge.controller.repaintAll() }
+    @objc func openVirtualSurface() {
+        if virtualSurface == nil {
+            virtualSurface = VirtualSurfaceWindow(bridge: bridge) { [weak self] in self?.openSettings() }
+            virtualSurface?.window?.center()
+        }
+        virtualSurface?.open()
+        refreshTitle()
+    }
     @objc func openSettings() {
         if settings == nil { settings = SettingsWindow(bridge: bridge); settings?.window?.center() }
         settings?.refresh()

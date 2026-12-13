@@ -26,16 +26,16 @@ enum Watch {
         // Messages for the same control, until it has been still for a moment.
         struct Burst { var first: [UInt8]; var values: [Int]; var count = 0; var last = Date() }
         var bursts: [[UInt8]: Burst] = [:], order: [[UInt8]] = []
-        var baseline: SQSnapshot?, previous: SQSnapshot?, ended: String?
+        var baseline: MixerSnapshot?, previous: MixerSnapshot?, ended: String?
         var known: Set<UInt8> = [], connected = Date.distantFuture
 
         func title(_ b: [UInt8]) -> String {
-            if let (c, _) = SQSnapshot.solo(NativeFrame(kind: 0xF7, body: b)) { return "\(c.defaultName) solo" }
-            if let (s, c, _) = SQSnapshot.changed(NativeFrame(kind: 0xF7, body: b)) { return "\(c.defaultName) \(s.name)" }
-            return "NEW, \(SQSnapshot.channel(at: Int(b[3]))?.defaultName ?? String(format: "place %02X", b[3]))?"
+            if let (c, _) = MixerSnapshot.solo(NativeFrame(kind: 0xF7, body: b)) { return "\(c.defaultName) solo" }
+            if let (s, c, _) = MixerSnapshot.changed(NativeFrame(kind: 0xF7, body: b), on: .sq) { return "\(c.defaultName) \(s.name)" }
+            return "NEW, \(MixerModel.sq.channel(at: Int(b[3]))?.defaultName ?? String(format: "place %02X", b[3]))?"
         }
         func meaning(_ b: [UInt8], _ v: Int) -> String {
-            guard let (s, _, _) = SQSnapshot.changed(NativeFrame(kind: 0xF7, body: b)) else { return "\(v)" }
+            guard let (s, _, _) = MixerSnapshot.changed(NativeFrame(kind: 0xF7, body: b), on: .sq) else { return "\(v)" }
             return "\(v)=\(s.words(v))"
         }
         func flush(_ now: Date) {
@@ -46,14 +46,14 @@ enum Watch {
                 say("[\(hex(key))]  \(title(b.first)): \(shown)\(b.count > 1 ? "  (\(b.count) messages)" : "")")
             }
         }
-        /// Where a byte of the snapshot is, in the terms of AGENTS.md section 9.
+        /// Where a byte of the snapshot is, in the terms of PROTOCOL.md.
         func spot(_ i: Int) -> String {
             if (884..<(884 + 126 * 336)).contains(i) { let n = i - 884; return String(format: "place %02X +%d", n / 336, n % 336) }
             if (43520..<(43520 + 120 * 300)).contains(i) { let n = i - 43520; return String(format: "sends %02X +%d", n / 300, n % 300) }
             return "byte \(i)"
         }
 
-        let reader = NativeReader(host: host, port: port) { if case .failure(let e) = $0 { ended = "\(e.localizedDescription) \(e.details)" } }
+        let reader = NativeReader(.sq, host: host, port: port) { if case .failure(let e) = $0 { ended = "\(e.localizedDescription) \(e.details)" } }
         reader.keeps = true
         reader.onFrame = { f in
             guard f.kind == 0xF7, f.body.count == 7 else {
