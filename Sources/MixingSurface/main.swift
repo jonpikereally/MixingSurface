@@ -6,6 +6,7 @@ import AppKit
 //   MixingSurface --print-error-list   every error code, as ERRORS.md rows
 //   MixingSurface --ports              MIDI ports, and which one looks like the Extender
 //   MixingSurface --sq-probe <address>  check the SQ's own protocol; reads only
+//   MixingSurface --sq-solo-test <address> <channel id>  switches one solo on and off again
 //   MixingSurface --monitor            print what the Extender sends (Ctrl-C to stop)
 
 let arguments = CommandLine.arguments
@@ -19,6 +20,7 @@ if arguments.contains("--ports") {
     exit(0)
 }
 if arguments.contains("--monitor") { Monitor.run() }
+if let i = arguments.firstIndex(of: "--sq-solo-test") { SoloTest.run(Array(arguments.dropFirst(i + 1))) }
 if let i = arguments.firstIndex(of: "--sq-probe") { Probe.run(Array(arguments.dropFirst(i + 1))) }
 
 enum Monitor {

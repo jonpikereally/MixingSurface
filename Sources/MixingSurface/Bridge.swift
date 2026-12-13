@@ -63,7 +63,7 @@ final class Bridge {
         get { defaults.string(forKey: "extenderPort") }
         set { defaults.set(newValue, forKey: "extenderPort"); surface.exactName = newValue }
     }
-    /// Names and colours, over the SQ's own undocumented protocol. It only reads.
+    /// Names and colours, over the SQ's own undocumented protocol.
     var readsNames: Bool {
         get { mixer == .sq && (defaults.object(forKey: "readsNames") as? Bool ?? true) }
         set {
@@ -81,7 +81,8 @@ final class Bridge {
         get { mixer == .sq && (defaults.object(forKey: "showsMeters") as? Bool ?? true) }
         set { defaults.set(newValue, forKey: "showsMeters"); onChange() }        // the next tick acts on it
     }
-    private var listens: Bool { showsMeters && controller.surfaceOnline }
+    /// Meters and solo both need the connection to stay open.
+    private var listens: Bool { mixer == .sq && controller.surfaceOnline && (showsMeters || !layout.soloPressesSoftKeys) }
 
     private func stopNames() {
         namesAgain?.cancel(); namesAgain = nil
@@ -113,7 +114,8 @@ final class Bridge {
             }
             r.keeps = self.keeping
             r.onSnapshot = { [weak self] in self?.namesRead($0) }
-            r.onMeter = { [weak self] in if let m = SQMeters($0) { self?.controller.metersHeard(m) } }
+            r.onMeter = { [weak self] in if let self, self.showsMeters, let m = SQMeters($0) { self.controller.metersHeard(m) } }
+            r.onFrame = { [weak self] in if let (c, on) = SQSnapshot.solo($0) { self?.controller.soloHeard(c, on) } }
             self.names = r
             r.start()
         }
@@ -145,6 +147,11 @@ final class Bridge {
 
         controller.toMixer = { [weak self] in self?.link.send($0, key: $1) }
         controller.toSurface = { [weak self] in self?.surface.send($0, key: $1) }
+        controller.toSolo = { [weak self] c, on in
+            guard let self, let r = self.names, r.keeps else { return false }
+            if case .aux(let n) = c, n > self.controller.mixerAuxes ?? 0 { return false }
+            return r.solo(c, on)
+        }
         controller.onChange = { [weak self] in self?.onChange() }
         controller.onScene = { [weak self] in if let self, !self.keeping { self.readNames(after: 1.5) } }      // a scene can rename channels
 

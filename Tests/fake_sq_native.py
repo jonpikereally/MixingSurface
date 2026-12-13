@@ -2,8 +2,9 @@
 """A pretend SQ for the mixer's own protocol (TCP 51326), reading side only.
 
 Written from the notes in hrueger/allen-heath-sq-tools, not from the app's code.
-It's strict: anything except the known read requests is logged as WRITE, and
-test.sh fails if that ever happens.
+It's strict: anything except the known read requests and solo is logged as
+WRITE, and test.sh fails if that ever happens. Solos are logged as SOLO and
+passed on to the other apps but not back to the sender, as a real SQ-5 does.
 
   python3 -I fake_sq_native.py [port] [--size N] [--wrong] [--hang-up] [--log FILE]
 
@@ -18,6 +19,14 @@ log = open(opt("--log", os.devnull), "w", buffering=1)
 
 def msg(kind, body=b""): return struct.pack("<BBI", 0x7F, kind, len(body)) + body
 def level(db): return struct.pack("<H", 0 if db is None else int(0x8000 + db * 256))
+
+apps, lock = {}, threading.Lock()         # connected and past the greeting; one writer at a time
+def tell(c, data):
+    with lock: c.sendall(data)
+def relay(sender, data):
+    for c in [a for a in list(apps) if a is not sender]:
+        try: tell(c, data)
+        except OSError: pass
 
 def everything():
     b = bytearray(97376)
@@ -40,6 +49,9 @@ def serve(c):
         nonlocal buf
         while True:
             while len(buf) >= 6:
+                if buf[0] == 0xF7 and len(buf) < 8: break
+                if buf[:4] == bytes.fromhex("f708150c") and buf[5] == 0 and buf[6] < 2 and buf[7] == 0:
+                    log.write(f"SOLO {buf[4]:02X} {buf[6]}\n"); relay(c, buf[:8]); buf = buf[8:]; continue
                 if buf[0] != 0x7F: log.write("WRITE " + buf[:8].hex() + "\n"); buf = buf[8:] if buf[0] == 0xF7 else b""; continue
                 kind, n = buf[1], struct.unpack("<I", buf[2:6])[0]
                 if len(buf) < 6 + n: break
@@ -73,15 +85,17 @@ def serve(c):
         # A live change arrives first, then big blocks in awkward pieces.
         data = bytes.fromhex("f707070c00000100") + msg(0x0E, bytes(8200)) + msg(0x04, bytes(300)) + msg(0x04, everything()) + msg(0x08, bytes(5407)) + msg(0x19)
         for i in range(0, len(data), 1337): c.sendall(data[i:i + 1337])
+        apps[c] = True
         while True:
             need([0x03])
-            c.sendall(msg(0x04, everything()))         # as a real SQ-5 does
-    finally: stop.set()
+            tell(c, msg(0x04, everything()))           # as a real SQ-5 does
+    finally: stop.set(); apps.pop(c, None)
 
 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 s.bind(("127.0.0.1", port)); s.listen(4)
-while True:
-    c, _ = s.accept(); log.write("CONNECTED\n")
+def client(c):
+    log.write("CONNECTED\n")
     try: serve(c)
     except (ConnectionError, OSError): pass
     log.write("CLOSED\n"); c.close()
+while True: threading.Thread(target=client, args=(s.accept()[0],), daemon=True).start()

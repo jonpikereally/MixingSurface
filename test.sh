@@ -35,7 +35,7 @@ native() {   # native <port> <expected> [pretend SQ options]: reading names; not
   local OK=0; "$CACHE/ms-tests" --native $PORT $WANT || OK=1
   kill $FAKE 2>/dev/null || true
   [[ $OK == 0 ]] || exit 1
-  if grep WRITE "$LOG"; then echo "FAIL: the app tried to change something on the SQ"; exit 1; fi
+  if grep -E "WRITE|SOLO" "$LOG"; then echo "FAIL: the app tried to change something on the SQ"; exit 1; fi
 }
 native 52331 ok
 native 52332 MS-208 --size 97400
@@ -52,6 +52,10 @@ python3 -I Tests/fake_mixer.py 52341 linear --log "$CACHE/fake-probe.log" < /dev
 python3 -I Tests/fake_sq_native.py 52342 --wrong --log "$CACHE/native-wrong.log" & WRONG=$!
 sleep 0.5
 probe 51326 "65 of 65 match"; echo "probe: ok"
+MS_PROBE_NATIVE_PORT=52342 MixingSurface.app/Contents/MacOS/MixingSurface --sq-solo-test 127.0.0.1 ip45 > "$CACHE/solo.txt" || { cat "$CACHE/solo.txt"; echo "FAIL: solo test"; exit 1; }
+[[ "$(grep SOLO "$CACHE/native-wrong.log" | tr '\n' ' ')" == "SOLO 2C 1 SOLO 2C 0 " ]] || { echo "FAIL: the solo test should send one on and one off"; exit 1; }
+[[ "$(grep SOLO "$CACHE/native-bridge.log" | tr '\n' ' ')" == "SOLO 00 1 SOLO 00 0 SOLO 01 1 SOLO 01 0 " ]] || { echo "FAIL: the app sent other solos"; exit 1; }
+echo "solo: ok"
 probe 52342 "64 of 65 match"; grep -q "Ip 3: .* muted" "$CACHE/probe.txt"; echo "probe finds a difference: ok"
 kill $NATIVE $MIDI $WRONG 2>/dev/null || true
 if grep -h WRITE "$CACHE"/native-*.log; then echo "FAIL: the app tried to change something on the SQ"; exit 1; fi

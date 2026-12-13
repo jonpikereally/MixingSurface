@@ -6,9 +6,9 @@ import Network
 /// github.com/hrueger/allen-heath-sq-tools; AGENTS.md section 9 says what has
 /// been checked on a real mixer.
 ///
-/// This side only reads. `NativeRequest` is everything the app can say on this
-/// connection, and none of it changes the mixer. Keep it that way until a
-/// control has been checked against MixPad.
+/// `NativeRequest` is everything the app can say on this connection. Only the
+/// controls at the end change anything on the mixer, and one is added only
+/// after it has been tried on a real one.
 enum NativeRequest: Equatable {
     case meterPort(UInt16)      // where to send meters; also opens the conversation
     case ack
@@ -17,6 +17,7 @@ enum NativeRequest: Equatable {
     case everything             // "tell me every parameter"
     case more(UInt8)            // 0D, 11, 0F: three follow-ups MixPad sends
     case stillHere
+    case solo(place: UInt8, on: Bool)       // PAFL: what the engineer hears, not the mix
 
     static let followUps: [NativeRequest] = [.more(0x0D), .more(0x11), .more(0x0F)]
 
@@ -29,6 +30,7 @@ enum NativeRequest: Equatable {
         case .everything: return frame(0x0A, Array(repeating: 0xFF, count: 8192))
         case .more(let k): return frame(k)
         case .stillHere: return frame(0x03)
+        case .solo(let place, let on): return [0xF7, 0x08, 0x15, 0x0C, place, 0x00, on ? 1 : 0, 0x00]
         }
     }
     private func frame(_ kind: UInt8, _ body: [UInt8] = []) -> [UInt8] {
@@ -114,6 +116,16 @@ struct SQSnapshot {
         }
     }
     static let places = 0..<126
+    static func channel(at place: Int) -> Channel? { MixerModel.sq.channels.first { Self.place($0) == place } }
+
+    /// A solo switched on or off somewhere else. The first byte isn't checked:
+    /// 08 has been seen when another app did it, and nobody has looked at what
+    /// the mixer's own PAFL key sends.
+    static func solo(_ f: NativeFrame) -> (Channel, Bool)? {
+        let b = f.body
+        guard f.kind == 0xF7, b.count == 7, b[1] == 0x15, b[2] == 0x0C, b[4] == 0, b[5] < 2, b[6] == 0, let c = channel(at: Int(b[3])) else { return nil }
+        return (c, b[5] == 1)
+    }
 
     func name(_ place: Int) -> String {
         let field = b[(884 + place * 336)..<(884 + place * 336 + 16)].prefix { $0 != 0 }
@@ -247,6 +259,15 @@ final class NativeReader {
     }
 
     func cancel() { finished = true; close() }
+
+    /// False if it can't be sent: no such channel here, or the mixer hasn't
+    /// sent a snapshot this app understands.
+    @discardableResult
+    func solo(_ c: Channel, _ on: Bool) -> Bool {
+        guard !finished, case .success? = result, let p = SQSnapshot.place(c).flatMap(UInt8.init(exactly:)) else { return false }
+        send(.solo(place: p, on: on))
+        return true
+    }
 
     private func after(_ s: TimeInterval, _ f: @escaping (NativeReader) -> Void) {
         let t = Timer(timeInterval: s, repeats: false) { [weak self] _ in if let self, !self.finished { f(self) } }

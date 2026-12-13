@@ -1,1 +1,1 @@
-{"version": "0.6", "url": "MixingSurface-0.6.zip", "notes": "New: meters for auxes and FX returns on an SQ. The meters now use the SQ's own scale, so the clip light comes on when the mixer's Pk light does."}
+{"version": "0.7", "url": "MixingSurface-0.7.zip", "notes": "New: the SOLO buttons now solo (PAFL) the strip's channel on an SQ. Press again to switch it off. Solos made in other apps light the buttons too. If you use SOLO for SoftKeys, nothing changes."}

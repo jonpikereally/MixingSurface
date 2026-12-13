@@ -307,9 +307,31 @@ do {    // a scene, and a change nobody announced
     same(r.c.law, .audio, "notices the mixer's taper changing")
 }
 
+do {    // solo
+    let r = Rig(); r.up()
+    let c = r.c.views().indices.compactMap { r.c.target($0)?.channel }
+    var sent: [(Channel, Bool)] = [], works = true
+    r.c.toSolo = { sent.append(($0, $1)); return works }
+    r.c.handle(.solo(1, true)); r.c.handle(.solo(1, false))
+    check(sent.count == 1 && sent[0].0 == c[1] && sent[0].1, "SOLO switches solo on, once per press")
+    check(r.c.views()[1].solo && !r.c.views()[0].solo, "and lights its own button")
+    r.c.handle(.solo(1, true)); r.c.handle(.solo(1, false))
+    check(sent.count == 2 && !sent[1].1 && !r.c.views()[1].solo, "a second press switches it off")
+    r.c.soloHeard(c[2], true); check(r.c.views()[2].solo, "a solo from another app lights the button")
+    r.c.handle(.solo(2, true)); check(sent.count == 3 && !sent[2].1, "and the next press switches that off")
+    works = false; r.c.handle(.solo(3, true)); check(!r.c.views()[3].solo, "a solo that couldn't be sent doesn't light")
+    works = true; sent = []; r.c.mixerDisconnected(); r.c.handle(.solo(0, true)); same(sent.count, 0, "no solo without a mixer")
+
+    let solo = NativeRequest.solo(place: 0x2C, on: true).bytes
+    same(solo, hex("F7 08 15 0C 2C 00 01 00"), "solo: the message that worked on a real SQ-5")
+    var f = NativeFramer(), heard: [(Channel, Bool)] = []
+    f.feed(solo + hex("F7 08 15 0C 2C 00 00 00 F7 08 15 0C 2C 00 02 00 F7 07 07 0C 2C 00 01 00 F7 08 15 0C 7F 00 01 00")) { if let s = SQSnapshot.solo($0) { heard.append(s) } }
+    check(heard.count == 2 && heard.allSatisfy { $0.0 == .input(45) } && heard.map(\.1) == [true, false], "solo: only real solos of known channels are heard")
+}
+
 do {    // SoftKeys
     let r = Rig(); r.up()
-    r.c.handle(.solo(0, true)); r.c.handle(.solo(0, false)); same(r.notes.count, 0, "SOLO does nothing by default")
+    r.c.handle(.solo(0, true)); r.c.handle(.solo(0, false)); same(r.notes.count, 0, "SOLO presses no SoftKey by default")
     r.c.layout.soloPressesSoftKeys = true
     r.c.handle(.solo(1, true)); r.c.handle(.solo(1, false))
     same(r.notes, [hex("90 31 7F"), hex("80 31 00")], "SOLO 2 presses SoftKey 2")
@@ -476,6 +498,27 @@ if let i = CommandLine.arguments.firstIndex(of: "--bridge"), CommandLine.argumen
         check(meters.contains([0xD0, 0x06]) && b.problems.keys.allSatisfy { $0 != .namesNotRead }, "bridge: the meters keep coming")
         b.showsMeters = false; wait(0.3) { false }; meters = []; wait(0.5) { false }
         check(!meters.contains([0xD0, 0x06]), "bridge: meters stop when turned off")
+        // Solo, with the meters off. A second app listens, and solos something itself.
+        var heard: [(Channel, Bool)] = [], ready = false
+        let other = NativeReader(host: "127.0.0.1") { _ in }
+        other.keeps = true
+        other.onSnapshot = { _ in ready = true }
+        other.onFrame = { if let s = SQSnapshot.solo($0) { heard.append(s) } }
+        other.start(); wait(4) { ready }; wait(1) { false }
+        func press() { b.controller.handle(.solo(0, true)); b.controller.handle(.solo(0, false)) }
+        press(); wait(2) { heard.count == 1 }
+        check(heard.count == 1 && heard[0].0 == .input(1) && heard[0].1 && b.controller.views()[0].solo, "bridge: SOLO 1 solos input 1 on the mixer")
+        press(); wait(2) { heard.count == 2 }
+        check(heard.count == 2 && !heard[1].1 && !b.controller.views()[0].solo, "bridge: and switches it off again")
+        other.solo(.input(2), true); wait(2) { b.controller.views()[1].solo }
+        check(b.controller.views()[1].solo, "bridge: another app's solo lights the button")
+        other.solo(.input(2), false); wait(2) { !b.controller.views()[1].solo }
+        check(!b.controller.views()[1].solo, "bridge: and puts it out")
+        b.layout.soloPressesSoftKeys = true; wait(0.5) { false }; heard = []
+        press(); wait(0.5) { false }
+        same(heard.count, 0, "bridge: no solo when SOLO presses SoftKeys")
+        b.layout.soloPressesSoftKeys = false
+        other.cancel()
         UserDefaults.standard.removeObject(forKey: "showsMeters")
     }
     if cq {

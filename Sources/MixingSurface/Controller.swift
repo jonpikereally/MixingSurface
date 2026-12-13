@@ -15,6 +15,12 @@ final class Controller {
     /// By channel id, read from the mixer. What's set in Settings wins.
     var mixerLabels: [String: Layout.Label] = [:] { didSet { if mixerLabels != oldValue { paint() } } }
 
+    /// Switches a channel's solo (PAFL) on the mixer; false if it can't.
+    var toSolo: (Channel, Bool) -> Bool = { _, _ in false }
+    /// Channel ids soloed since the app connected. The mixer doesn't say which
+    /// were already on, so the first press on one of those only lights the button.
+    private(set) var solos: Set<String> = []
+
     /// How many auxes the mixer is set up to have, once it has said.
     var mixerAuxes: Int?
 
@@ -94,7 +100,7 @@ final class Controller {
         mixerDisconnected()
         model = m
         bus = nil; layer = 0; flash = nil
-        mixerLabels = [:]; mixerAuxes = nil
+        mixerLabels = [:]; mixerAuxes = nil; solos = []
         law = .audio
         if l != layout { layout = l } else { jobsChanged() }
         updateLaw()
@@ -258,8 +264,10 @@ final class Controller {
             guard down, let b = layout.bus(i, on: model) else { return }
             show(bus: bus == b ? nil : b)
         case .solo(let i, let down):
-            if down {
-                guard layout.soloPressesSoftKeys, mixerOnline, i < model.softKeys else { return }
+            if down, !layout.soloPressesSoftKeys {
+                solo(i)
+            } else if down {
+                guard mixerOnline, i < model.softKeys else { return }
                 softKeyDown[i] = true
                 toMixer(NRPN.softKey(i + 1, down: true, channel: midiChannel), nil)
             } else if softKeyDown[i] {
@@ -268,6 +276,17 @@ final class Controller {
             }
             paint()
         }
+    }
+
+    private func solo(_ i: Int) {
+        guard model == .sq, mixerOnline, let c = target(i)?.channel else { return }
+        let on = !solos.contains(c.id)
+        if toSolo(c, on) { soloHeard(c, on) } else { say("No solo for \(name(c))"); paint() }
+    }
+
+    func soloHeard(_ c: Channel, _ on: Bool) {
+        if on { solos.insert(c.id) } else { solos.remove(c.id) }
+        paint()
     }
 
     private func moved(_ i: Int, _ position: Int) {
@@ -351,7 +370,7 @@ final class Controller {
             var v = StripView()
             v.rec = i == layer
             v.select = bus != nil && layout.bus(i, on: model) == bus
-            v.solo = softKeyDown[i]
+            v.solo = softKeyDown[i] || target(i).map { solos.contains($0.channel.id) } ?? false
             if let t = target(i) {
                 v.top = name(t.channel)
                 v.colour = colour(t.channel)

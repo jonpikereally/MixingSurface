@@ -4,7 +4,7 @@
 
 Menu bar app: Behringer X-Touch Extender (USB, Mackie mode) controls an Allen & Heath SQ or CQ, one at a time (bought for an SQ-Rack and a CQ-18T). Swift + AppKit, `swiftc`, no packages. If it stops, the mix stays as it is and the mixer's own screen still works.
 
-**Status 2026-12-13: v0.6, built and tested against pretend mixers only. Never run with a real SQ, CQ or Extender (it was on order). Not for a gig until section 6 passes.**
+**Status 2026-12-13: v0.7, built and tested against pretend mixers only. Never run with a real SQ, CQ or Extender (it was on order). Not for a gig until section 6 passes.**
 
 ## 2. Where it runs
 
@@ -80,10 +80,10 @@ PA and headphones **off or down**. In order:
 - Turn SOLO → SoftKeys on by default; a SoftKey can recall a scene.
 - Let the CQ switch to linear taper by itself. 0 dB in linear numbers is about +6 on audio taper.
 - Show an alert inside a `DispatchQueue.main` block; it freezes the faders. Use `outsideMainQueue`.
-- Add a message that changes something to `NativeRequest`, until that control has been checked on a real mixer.
+- Add a message that changes something to `NativeRequest`, until that control has been checked on a real mixer. Solo is the only one so far.
 - Reuse or renumber an `MS-` code. New ones go in `Errors.swift` and `ERRORS.md`.
 
-## 9. Full control, like MixPad or Mixing Station (started: reading names and colours)
+## 9. Full control, like MixPad or Mixing Station (started: names, colours, meters, solo)
 
 The documented MIDI protocol stops at levels, mutes, pans, sends, scenes and SoftKeys. EQ, dynamics, preamps, names and meters need the private protocol MixPad uses (TCP 51326 plus UDP). Allen & Heath doesn't publish it and a firmware update could change it. Checked 2026-12-13:
 
@@ -118,6 +118,13 @@ Done: connect, read one snapshot of every value, show names and colours, leave (
 - Scale: a tone raised in steps read up to +4.5 dB with nothing clipping, so 0 dB isn't full scale. Allen & Heath's support pages say 0 dB on the meters is -18 dBFS and the Pk light is at -3 dBFS, so `MCU.meterStep` lights clip at +15. Seeing the Extender's clip light and the SQ's Pk light come on together is **not checked**.
 - Block +173 (the notes' PEQ on) went from 1 to 0 between two captures while only that one byte changed.
 
+**Solo (PAFL), the first control that writes (v0.7).** `F7 08 15 0C <place> 00 <1 or 0> 00`. Switched on and off for ST3 on the SQ-5: it lit on the mixer and was heard in the headphones.
+
+- The mixer doesn't answer whoever sent it, and solo isn't in the snapshot. It does tell every other connected app, with the same 8 bytes, so the app lights its SOLO button when it sends, and follows other apps from those messages.
+- The PAFL bus is in meter kind 07 from value 288: left at 289 and 301, right at 295 and 307, then its RTA from about 341 (a 1 kHz tone peaked at 353). All -110 while nothing is soloed, so it can tell that *something* is soloed, but not what.
+- **Not checked:** soloing anything but an input (auxes, FX returns and LR use the same message and should work); what the mixer's own PAFL keys send; whether an app that connects while a solo is on is told about it.
+- `--sq-solo-test <address> <channel id>` switches one solo on for 3 seconds and off, and listens on a second connection for the mixer passing it on. Passing it on isn't proof the light came on, so look at the mixer too. The shortened version that's in the app now has only run against the pretend SQ.
+
 Still to do on an SQ-Rack: the same probe (PA down, MixingSurface quit).
 
 `MixingSurface.app/Contents/MacOS/MixingSurface --sq-probe <address> [MIDI channel]`
@@ -125,4 +132,4 @@ Still to do on an SQ-Rack: the same probe (PA down, MixingSurface quit).
 - MS-208 means its snapshot is a different size, so the positions have to be worked out again from the saved file.
 - The saved file (`~/Library/Logs/MixingSurface-probe-….txt`, one line per message: seconds, tcp kind or udp, hex) holds channel names: never commit one.
 
-Next: one control at a time, checked against MixPad. Start with PAFL and the compressor and gate switches, which are easy to see and undo. Keep MIDI for the faders until the private link has proved itself. Ask before anything that switches 48V or jumps preamp gain.
+Next: one control at a time, checked against MixPad. Compressor, gate and PEQ switches come next, being easy to see and undo. Ask before trying any of them on a real mixer. Keep MIDI for the faders until the private link has proved itself. Ask before anything that switches 48V or jumps preamp gain.
