@@ -10,7 +10,7 @@ Needs an Apple silicon Mac with macOS 13 or later, and a mixer on SQ firmware 1.
 
 ## Set up
 
-1. **Extender (optional):** hold SELECT on channel 1 while switching it on. Set it to **MC** mode and the **USB** interface, then connect it to the Mac by USB. Without an Extender plugged in, choose **Mixing Surface** (`⌘M`) from the menu bar item to open an on-screen 8-strip virtual Extender that runs through the same controls, meters and safety rules.
+1. **Extender (optional):** hold SELECT on channel 1 while switching it on. Set it to **MC** mode and the **USB** interface, then connect it to the Mac by USB. Without an Extender plugged in, choose **Mixing Surface** (`⌘1`) from the menu bar (or Dock / Window menu) to open an on-screen 8-strip virtual Extender that runs through the same controls, meters and safety rules. You can choose whether the app lives in the **Menu Bar Only**, **Dock Only**, or **Dock and Menu Bar** in Settings (or under **Show App In**).
 2. **Network:** put the Mac on the same network as the mixer. Use a cable if you can.
 3. **App:** open Settings… from the app's menu bar item (it says SQ or CQ). Pick the mixer and enter its IP address.
 4. **SQ only:** set the MIDI channel to match the mixer's, under Utility → General → MIDI. A CQ always uses channel 1.

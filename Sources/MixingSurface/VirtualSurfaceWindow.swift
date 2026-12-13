@@ -271,8 +271,8 @@ private final class StripControlView: NSView {
 
         numberLabel.stringValue = "\(index + 1)"
         numberLabel.frame = NSRect(x: 0, y: 478, width: frame.width, height: 16)
-        numberLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
-        numberLabel.textColor = NSColor(white: 0.42, alpha: 1)
+        numberLabel.font = .systemFont(ofSize: 10.5, weight: .semibold)
+        numberLabel.textColor = NSColor(srgbRed: 0.42, green: 0.44, blue: 0.48, alpha: 1)
         numberLabel.alignment = .center
         addSubview(numberLabel)
 
@@ -318,25 +318,74 @@ private final class ScribbleView: NSView {
     private var bottom = ""
     private var colour = 0
 
+    private static let topFont = NSFont(name: "Menlo-Bold", size: 12) ?? NSFont.systemFont(ofSize: 12, weight: .bold)
+    private static let botFont = NSFont(name: "Menlo-Regular", size: 11.5) ?? NSFont.systemFont(ofSize: 11.5, weight: .regular)
+
+    private let topLabel = NSTextField(labelWithString: "")
+    private let bottomLabel = NSTextField(labelWithString: "")
+
     override var isFlipped: Bool { true }
+
+    private static let palette: [(bg: NSColor, topFg: NSColor, botFg: NSColor)] = [
+        (NSColor(srgbRed: 0.09, green: 0.10, blue: 0.12, alpha: 1),
+         NSColor(srgbRed: 0.42, green: 0.44, blue: 0.48, alpha: 1),
+         NSColor(srgbRed: 0.36, green: 0.38, blue: 0.42, alpha: 1)), // 0 Off
+        (NSColor(srgbRed: 0.72, green: 0.19, blue: 0.20, alpha: 1),
+         NSColor(srgbRed: 1.00, green: 1.00, blue: 1.00, alpha: 1),
+         NSColor(srgbRed: 0.96, green: 0.92, blue: 0.92, alpha: 1)), // 1 Red
+        (NSColor(srgbRed: 0.16, green: 0.56, blue: 0.29, alpha: 1),
+         NSColor(srgbRed: 1.00, green: 1.00, blue: 1.00, alpha: 1),
+         NSColor(srgbRed: 0.92, green: 0.98, blue: 0.94, alpha: 1)), // 2 Green
+        (NSColor(srgbRed: 0.85, green: 0.67, blue: 0.17, alpha: 1),
+         NSColor(srgbRed: 0.07, green: 0.07, blue: 0.07, alpha: 1),
+         NSColor(srgbRed: 0.12, green: 0.11, blue: 0.08, alpha: 1)), // 3 Yellow
+        (NSColor(srgbRed: 0.18, green: 0.40, blue: 0.78, alpha: 1),
+         NSColor(srgbRed: 1.00, green: 1.00, blue: 1.00, alpha: 1),
+         NSColor(srgbRed: 0.92, green: 0.95, blue: 1.00, alpha: 1)), // 4 Blue
+        (NSColor(srgbRed: 0.62, green: 0.23, blue: 0.63, alpha: 1),
+         NSColor(srgbRed: 1.00, green: 1.00, blue: 1.00, alpha: 1),
+         NSColor(srgbRed: 0.98, green: 0.92, blue: 0.98, alpha: 1)), // 5 Magenta
+        (NSColor(srgbRed: 0.16, green: 0.68, blue: 0.73, alpha: 1),
+         NSColor(srgbRed: 0.06, green: 0.06, blue: 0.06, alpha: 1),
+         NSColor(srgbRed: 0.09, green: 0.12, blue: 0.13, alpha: 1)), // 6 Cyan
+        (NSColor(srgbRed: 0.85, green: 0.87, blue: 0.90, alpha: 1),
+         NSColor(srgbRed: 0.08, green: 0.08, blue: 0.09, alpha: 1),
+         NSColor(srgbRed: 0.14, green: 0.15, blue: 0.17, alpha: 1)), // 7 White
+    ]
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        for (field, font, y) in [(topLabel, Self.topFont, CGFloat(6)), (bottomLabel, Self.botFont, CGFloat(25))] {
+            field.frame = NSRect(x: 4, y: y, width: frame.width - 8, height: 17)
+            field.font = font
+            field.alignment = .center
+            field.lineBreakMode = .byClipping
+            field.maximumNumberOfLines = 1
+            field.drawsBackground = false
+            field.isBordered = false
+            field.isEditable = false
+            field.isSelectable = false
+            addSubview(field)
+        }
+        topLabel.textColor = Self.palette[0].topFg
+        bottomLabel.textColor = Self.palette[0].botFg
+    }
+    required init?(coder: NSCoder) { nil }
 
     func update(top: String, bottom: String, colour: Int) {
         let t = String(top.prefix(7)), b = String(bottom.prefix(7))
-        guard t != self.top || b != self.bottom || colour != self.colour else { return }
+        let colourChanged = colour != self.colour
+        guard t != self.top || b != self.bottom || colourChanged else { return }
         self.top = t; self.bottom = b; self.colour = colour
-        needsDisplay = true
+        topLabel.stringValue = t
+        bottomLabel.stringValue = b
+        if colourChanged {
+            let entry = Self.palette.indices.contains(colour) ? Self.palette[colour] : Self.palette[0]
+            topLabel.textColor = entry.topFg
+            bottomLabel.textColor = entry.botFg
+            needsDisplay = true
+        }
     }
-
-    private static let palette: [(bg: NSColor, fg: NSColor)] = [
-        (NSColor(srgbRed: 0.09, green: 0.10, blue: 0.12, alpha: 1), NSColor(white: 0.40, alpha: 1)), // 0 Off
-        (NSColor(srgbRed: 0.72, green: 0.19, blue: 0.20, alpha: 1), .white),                         // 1 Red
-        (NSColor(srgbRed: 0.16, green: 0.56, blue: 0.29, alpha: 1), .white),                         // 2 Green
-        (NSColor(srgbRed: 0.85, green: 0.67, blue: 0.17, alpha: 1), NSColor(white: 0.07, alpha: 1)), // 3 Yellow
-        (NSColor(srgbRed: 0.18, green: 0.40, blue: 0.78, alpha: 1), .white),                         // 4 Blue
-        (NSColor(srgbRed: 0.62, green: 0.23, blue: 0.63, alpha: 1), .white),                         // 5 Magenta
-        (NSColor(srgbRed: 0.16, green: 0.68, blue: 0.73, alpha: 1), NSColor(white: 0.06, alpha: 1)), // 6 Cyan
-        (NSColor(srgbRed: 0.85, green: 0.87, blue: 0.90, alpha: 1), NSColor(white: 0.08, alpha: 1)), // 7 White
-    ]
 
     override func draw(_ dirtyRect: NSRect) {
         let bezel = NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5)
@@ -344,30 +393,14 @@ private final class ScribbleView: NSView {
         bezel.fill()
 
         let inner = bounds.insetBy(dx: 2, dy: 2)
-        let pair = Self.palette.indices.contains(colour) ? Self.palette[colour] : Self.palette[0]
+        let entry = Self.palette.indices.contains(colour) ? Self.palette[colour] : Self.palette[0]
         let lcd = NSBezierPath(roundedRect: inner, xRadius: 3.5, yRadius: 3.5)
-        pair.bg.setFill()
+        entry.bg.setFill()
         lcd.fill()
 
         // Subtle LCD top sheen
         NSColor(white: 1, alpha: colour == 0 ? 0.03 : 0.10).setFill()
         NSBezierPath(roundedRect: NSRect(x: inner.minX, y: inner.minY, width: inner.width, height: inner.height * 0.46), xRadius: 3, yRadius: 3).fill()
-
-        let style = NSMutableParagraphStyle()
-        style.alignment = .center
-        style.lineBreakMode = .byClipping
-        let topAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .bold),
-            .foregroundColor: pair.fg,
-            .paragraphStyle: style,
-        ]
-        let botAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .semibold),
-            .foregroundColor: pair.fg.withAlphaComponent(0.92),
-            .paragraphStyle: style,
-        ]
-        (top as NSString).draw(in: NSRect(x: inner.minX + 2, y: inner.minY + 4, width: inner.width - 4, height: 17), withAttributes: topAttrs)
-        (bottom as NSString).draw(in: NSRect(x: inner.minX + 2, y: inner.minY + 23, width: inner.width - 4, height: 17), withAttributes: botAttrs)
     }
 }
 
@@ -498,9 +531,14 @@ private final class HardwareButton: NSView {
     let label: String
     let litColor: NSColor
     var onPress: (Bool) -> Void = { _ in }
-    var isLit = false { didSet { if isLit != oldValue { needsDisplay = true } } }
-    var subLabel = "" { didSet { if subLabel != oldValue { needsDisplay = true } } }
+    var isLit = false { didSet { if isLit != oldValue { syncLabels(); needsDisplay = true } } }
+    var subLabel = "" { didSet { if subLabel != oldValue { syncLabels() } } }
     private var pressed = false
+
+    private static let titleFont = NSFont.systemFont(ofSize: 10.5, weight: .bold)
+    private static let subFont = NSFont.systemFont(ofSize: 9.5, weight: .semibold)
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let subField = NSTextField(labelWithString: "")
 
     override var isFlipped: Bool { true }
 
@@ -508,8 +546,53 @@ private final class HardwareButton: NSView {
         self.label = label
         self.litColor = litColor
         super.init(frame: frame)
+        for (field, font) in [(titleLabel, Self.titleFont), (subField, Self.subFont)] {
+            field.font = font
+            field.lineBreakMode = .byClipping
+            field.maximumNumberOfLines = 1
+            field.drawsBackground = false
+            field.isBordered = false
+            field.isEditable = false
+            field.isSelectable = false
+            addSubview(field)
+        }
+        titleLabel.stringValue = label
+        subField.alignment = .right
+        syncLabels()
     }
     required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) != nil ? self : nil
+    }
+
+    private func syncLabels() {
+        let face = bounds.insetBy(dx: 1.5, dy: 1.5)
+        let hasSub = !subLabel.isEmpty
+        titleLabel.alignment = hasSub ? .left : .center
+        titleLabel.frame = NSRect(
+            x: hasSub ? face.minX + 8 : face.minX,
+            y: face.minY + 4,
+            width: hasSub ? face.width - 16 : face.width,
+            height: 14
+        )
+        subField.stringValue = subLabel
+        subField.isHidden = !hasSub
+        subField.frame = NSRect(x: face.minX + 6, y: face.minY + 4.5, width: face.width - 12, height: 13)
+
+        if isLit {
+            if label == "SOLO" {
+                titleLabel.textColor = NSColor(srgbRed: 0.07, green: 0.07, blue: 0.07, alpha: 1)
+                subField.textColor = NSColor(srgbRed: 0.16, green: 0.14, blue: 0.06, alpha: 1)
+            } else {
+                titleLabel.textColor = NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1)
+                subField.textColor = NSColor(srgbRed: 0.92, green: 0.92, blue: 0.92, alpha: 1)
+            }
+        } else {
+            titleLabel.textColor = NSColor(srgbRed: 0.72, green: 0.73, blue: 0.76, alpha: 1)
+            subField.textColor = NSColor(srgbRed: 0.44, green: 0.45, blue: 0.49, alpha: 1)
+        }
+    }
 
     func releaseIfHeld() {
         guard pressed else { return }
@@ -536,40 +619,20 @@ private final class HardwareButton: NSView {
         let face = bounds.insetBy(dx: 1.5, dy: 1.5)
         let path = NSBezierPath(roundedRect: face, xRadius: 3.5, yRadius: 3.5)
         if isLit {
-            litColor.withAlphaComponent(pressed ? 0.82 : 0.96).setFill()
+            litColor.setFill()
+            path.fill()
+            if pressed {
+                NSColor(white: 0, alpha: 0.16).setFill()
+                path.fill()
+            }
         } else {
             NSColor(srgbRed: pressed ? 0.24 : 0.19, green: pressed ? 0.26 : 0.20, blue: pressed ? 0.30 : 0.24, alpha: 1).setFill()
+            path.fill()
         }
-        path.fill()
 
         NSColor(white: 1, alpha: isLit ? 0.25 : 0.08).setStroke()
         path.lineWidth = 0.8
         path.stroke()
-
-        let fg: NSColor = isLit
-            ? (label == "SOLO" ? NSColor(white: 0.07, alpha: 1) : .white)
-            : NSColor(white: 0.72, alpha: 1)
-        let style = NSMutableParagraphStyle()
-        style.alignment = subLabel.isEmpty ? .center : .left
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 10.5, weight: .bold),
-            .foregroundColor: fg,
-            .paragraphStyle: style,
-        ]
-        let textX: CGFloat = subLabel.isEmpty ? face.minX : face.minX + 8
-        let textW: CGFloat = subLabel.isEmpty ? face.width : face.width - 16
-        (label as NSString).draw(in: NSRect(x: textX, y: face.minY + 4, width: textW, height: 14), withAttributes: attrs)
-
-        if !subLabel.isEmpty {
-            let subStyle = NSMutableParagraphStyle()
-            subStyle.alignment = .right
-            let subAttrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold),
-                .foregroundColor: fg.withAlphaComponent(isLit ? 0.85 : 0.50),
-                .paragraphStyle: subStyle,
-            ]
-            (subLabel as NSString).draw(in: NSRect(x: face.minX + 6, y: face.minY + 4.5, width: face.width - 12, height: 13), withAttributes: subAttrs)
-        }
     }
 }
 
@@ -590,6 +653,9 @@ private final class FaderMeterView: NSView {
     private let trackBottom: CGFloat = 204
     private let trackX: CGFloat = 66
 
+    private static let tickFont = NSFont.systemFont(ofSize: 8, weight: .regular)
+    private static let majorTickFont = NSFont.systemFont(ofSize: 8, weight: .bold)
+
     override var isFlipped: Bool { true }
 
     /// dB ticks computed from `Levels` audio taper so 0 dB sits at the exact mixer position.
@@ -603,6 +669,32 @@ private final class FaderMeterView: NSView {
         ("-40", CGFloat(Levels.raw(db: -40, law: .audio)) / 16383, false),
         ("∞",   0, false),
     ]
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        for tick in Self.ticks {
+            let ty = trackBottom - tick.fraction * (trackBottom - trackTop)
+            let field = NSTextField(labelWithString: tick.label)
+            field.frame = NSRect(x: 15, y: ty - 5.5, width: 21, height: 11)
+            field.font = tick.major ? Self.majorTickFont : Self.tickFont
+            field.textColor = tick.major
+                ? NSColor(srgbRed: 0.95, green: 0.82, blue: 0.30, alpha: 1)
+                : NSColor(srgbRed: 0.48, green: 0.50, blue: 0.54, alpha: 1)
+            field.alignment = .right
+            field.lineBreakMode = .byClipping
+            field.maximumNumberOfLines = 1
+            field.drawsBackground = false
+            field.isBordered = false
+            field.isEditable = false
+            field.isSelectable = false
+            addSubview(field)
+        }
+    }
+    required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) != nil ? self : nil
+    }
 
     func setMeter(step: Int, clip: Bool) {
         guard step != meterStep || clip != self.clip else { return }
@@ -683,9 +775,7 @@ private final class FaderMeterView: NSView {
             NSBezierPath(roundedRect: rect, xRadius: 1.5, yRadius: 1.5).fill()
         }
 
-        // 2. Fader scale ticks & labels
-        let tickStyle = NSMutableParagraphStyle()
-        tickStyle.alignment = .right
+        // 2. Fader scale ticks (labels are NSTextField subviews)
         for tick in Self.ticks {
             let ty = trackBottom - tick.fraction * (trackBottom - trackTop)
             let tickW: CGFloat = tick.major ? 8 : 5
@@ -695,13 +785,6 @@ private final class FaderMeterView: NSView {
             tickPath.lineWidth = tick.major ? 1.5 : 1.0
             (tick.major ? NSColor(srgbRed: 0.95, green: 0.80, blue: 0.25, alpha: 0.85) : NSColor(white: 0.45, alpha: 0.7)).setStroke()
             tickPath.stroke()
-
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 8, weight: tick.major ? .bold : .regular),
-                .foregroundColor: tick.major ? NSColor(srgbRed: 0.95, green: 0.82, blue: 0.30, alpha: 0.9) : NSColor(white: 0.48, alpha: 1),
-                .paragraphStyle: tickStyle,
-            ]
-            (tick.label as NSString).draw(in: NSRect(x: 15, y: ty - 5.5, width: 21, height: 11), withAttributes: attrs)
         }
 
         // 3. Fader track slot

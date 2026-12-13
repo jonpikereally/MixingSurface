@@ -52,6 +52,10 @@ enum Monitor {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let bridge = Bridge()
     private var item: NSStatusItem?
+    private let statusMenu = NSMenu()
+    private let appMenu = NSMenu(title: "MixingSurface")
+    private let mixerMenu = NSMenu(title: "Mixer")
+    private var appliedPresence: AppPresence?
     private var settings: SettingsWindow?
     private var virtualSurface: VirtualSurfaceWindow?
     private var checking = false
@@ -67,12 +71,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // A napped app's timers can fire seconds late, which would freeze the faders.
         noNap = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
                                                       reason: "Connecting the X-Touch Extender to the mixer")
-        let i = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        let menu = NSMenu()
-        menu.delegate = self
-        i.menu = menu
-        item = i
+        statusMenu.delegate = self
+        applyPresence(launching: true)
         bridge.onChange = { [weak self] in
+            self?.applyPresence()
             self?.refreshTitle()
             self?.virtualSurface?.refresh()
         }
@@ -84,11 +86,95 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         reportFailedUpdateIfAny()
         refreshTitle()
         if bridge.mixerAddress.isEmpty { outsideMainQueue { self.openSettings() } }
+        else if bridge.appPresence == .dock { outsideMainQueue { self.openVirtualSurface() } }
     }
 
     func applicationWillTerminate(_ note: Notification) {
         virtualSurface?.releaseAll()
         bridge.stop()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            if bridge.mixerAddress.isEmpty { openSettings() } else { openVirtualSurface() }
+        }
+        return true
+    }
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        let c = bridge.controller
+        let status = NSMenuItem(title: c.mixerOnline ? "\(bridge.mixer.name): connected at \(bridge.mixerAddress)"
+                                : bridge.mixerAddress.isEmpty ? "\(bridge.mixer.name): no address set" : "\(bridge.mixer.name): not connected",
+                                action: nil, keyEquivalent: "")
+        status.isEnabled = false
+        menu.addItem(status)
+        menu.addItem(.separator())
+        let surface = NSMenuItem(title: "Mixing Surface", action: #selector(openVirtualSurface), keyEquivalent: "")
+        surface.target = self; surface.state = bridge.virtualSurfaceOpen ? .on : .off
+        menu.addItem(surface)
+        let prefs = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: "")
+        prefs.target = self
+        menu.addItem(prefs)
+        let reconn = NSMenuItem(title: "Reconnect", action: #selector(reconnect), keyEquivalent: "")
+        reconn.target = self
+        menu.addItem(reconn)
+        return menu
+    }
+
+    private func applyPresence(launching: Bool = false) {
+        let p = bridge.appPresence
+        guard launching || p != appliedPresence else { return }
+        appliedPresence = p
+        if p.showsInMenuBar {
+            if item == nil {
+                let i = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+                i.menu = statusMenu
+                item = i
+            }
+            refreshTitle()
+        } else if let i = item {
+            NSStatusBar.system.removeStatusItem(i)
+            item = nil
+        }
+        let policy: NSApplication.ActivationPolicy = p.showsInDock ? .regular : .accessory
+        let hadWindow = (settings?.window?.isVisible == true) || (virtualSurface?.window?.isVisible == true)
+        if launching || NSApp.activationPolicy() != policy { NSApp.setActivationPolicy(policy) }
+        guard !launching else { return }
+        if p == .dock, !hadWindow {
+            if bridge.mixerAddress.isEmpty { openSettings() } else { openVirtualSurface() }
+        } else if hadWindow {
+            DispatchQueue.main.async { NSApp.activate(ignoringOtherApps: true) }
+        }
+    }
+
+    func buildMainMenu() -> NSMenu {
+        let main = NSMenu()
+        appMenu.delegate = self
+        let appHolder = NSMenuItem(); appHolder.submenu = appMenu; main.addItem(appHolder)
+
+        mixerMenu.delegate = self
+        let mixerHolder = NSMenuItem(); mixerHolder.submenu = mixerMenu; main.addItem(mixerHolder)
+
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let editHolder = NSMenuItem(); editHolder.submenu = edit; main.addItem(editHolder)
+
+        let win = NSMenu(title: "Window")
+        let surfItem = NSMenuItem(title: "Mixing Surface", action: #selector(openVirtualSurface), keyEquivalent: "1")
+        surfItem.target = self; win.addItem(surfItem)
+        let setItem = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: "")
+        setItem.target = self; win.addItem(setItem)
+        win.addItem(.separator())
+        win.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        win.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let winHolder = NSMenuItem(); winHolder.submenu = win; main.addItem(winHolder)
+        NSApp.windowsMenu = win
+        menuNeedsUpdate(appMenu)
+        return main
     }
 
     private func refreshTitle() {
@@ -101,7 +187,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        let c = bridge.controller
         func info(_ t: String) { let i = NSMenuItem(title: t, action: nil, keyEquivalent: ""); i.isEnabled = false; menu.addItem(i) }
         @discardableResult
         func add(_ t: String, _ a: Selector?, to m: NSMenu? = nil, tag: Int = 0, on: Bool = false, tip: String? = nil, key: String = "") -> NSMenuItem {
@@ -110,50 +195,81 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             (m ?? menu).addItem(i)
             return i
         }
-        info(c.mixerOnline ? "\(bridge.mixer.name): connected at \(bridge.mixerAddress)"
-             : bridge.mixerAddress.isEmpty ? "\(bridge.mixer.name): no address set" : "\(bridge.mixer.name): not connected (\(bridge.mixerAddress))")
-        if c.mixerOnline { info("    \(c.law == .linear ? "Linear" : "Audio") taper\(bridge.faderLaw == nil ? " (automatic)" : "") · MIDI channel \(bridge.midiChannel)") }
-        let ext: String
-        switch (bridge.surface.portName, bridge.virtualSurfaceOpen) {
-        case (let p?, true): ext = "\(p) + Virtual Surface"
-        case (let p?, false): ext = p
-        case (nil, true): ext = "Virtual Surface"
-        case (nil, false): ext = "not connected"
+        func presenceSubmenu() -> NSMenu {
+            let sub = NSMenu()
+            for p in AppPresence.allCases { add(p.title, #selector(pickPresence(_:)), to: sub, on: p == bridge.appPresence).representedObject = p.rawValue }
+            return sub
         }
-        info("Extender: \(ext)")
-        if !bridge.problems.isEmpty {
-            menu.addItem(.separator())
-            for e in bridge.problems.values.sorted(by: { $0.code.rawValue < $1.code.rawValue }) {
-                let i = add("⚠️ Problem \(e.code.rawValue) — click for details", #selector(showProblem(_:)), tip: "\(e.code.summary)\n\(ErrorReporter.hover)")
-                i.representedObject = e.code.rawValue
+        func addMixerSection() {
+            let c = bridge.controller
+            info(c.mixerOnline ? "\(bridge.mixer.name): connected at \(bridge.mixerAddress)"
+                 : bridge.mixerAddress.isEmpty ? "\(bridge.mixer.name): no address set" : "\(bridge.mixer.name): not connected (\(bridge.mixerAddress))")
+            if c.mixerOnline { info("    \(c.law == .linear ? "Linear" : "Audio") taper\(bridge.faderLaw == nil ? " (automatic)" : "") · MIDI channel \(bridge.midiChannel)") }
+            let ext: String
+            switch (bridge.surface.portName, bridge.virtualSurfaceOpen) {
+            case (let p?, true): ext = "\(p) + Virtual Surface"
+            case (let p?, false): ext = p
+            case (nil, true): ext = "Virtual Surface"
+            case (nil, false): ext = "not connected"
             }
+            info("Extender: \(ext)")
+            if !bridge.problems.isEmpty {
+                menu.addItem(.separator())
+                for e in bridge.problems.values.sorted(by: { $0.code.rawValue < $1.code.rawValue }) {
+                    let i = add("⚠️ Problem \(e.code.rawValue) — click for details", #selector(showProblem(_:)), tip: "\(e.code.summary)\n\(ErrorReporter.hover)")
+                    i.representedObject = e.code.rawValue
+                }
+            }
+            menu.addItem(.separator())
+            let mixers = NSMenu(), layers = NSMenu(), sends = NSMenu(), ports = NSMenu()
+            for m in MixerModel.allCases { add(m.models, #selector(pickMixer(_:)), to: mixers, on: m == bridge.mixer).representedObject = m.rawValue }
+            for (n, l) in c.layout.layers.enumerated() { add("\(n + 1): \(l.name)", #selector(pickLayer(_:)), to: layers, tag: n, on: n == c.layer) }
+            add("Main Mix (LR)", #selector(pickBus(_:)), to: sends, tag: -1, on: c.bus == nil)
+            for n in 0..<MCU.strips { if let b = c.layout.bus(n, on: c.model) { add("Sends to \(c.name(b.master))", #selector(pickBus(_:)), to: sends, tag: n, on: c.bus == b) } }
+            add("Find Automatically", #selector(pickPort(_:)), to: ports, on: bridge.extenderPort == nil)
+            ports.addItem(.separator())
+            for p in SurfaceMIDI.portNames() { add(p, #selector(pickPort(_:)), to: ports, on: bridge.extenderPort == p).representedObject = p }
+            add("Mixer", nil).submenu = mixers
+            add("Layer (REC Buttons)", nil).submenu = layers
+            add("Faders Control (SELECT Buttons)", nil).submenu = sends
+            add("Mixing Surface", #selector(openVirtualSurface), on: bridge.virtualSurfaceOpen)
+            if menu === statusMenu {
+                add("Settings…", #selector(openSettings), key: ",")
+                add("Show App In", nil).submenu = presenceSubmenu()
+            }
+            add("Extender Port", nil).submenu = ports
+            add("Reconnect", #selector(reconnect), tip: "Reopen the connections to the mixer and the Extender. No levels are sent to the mixer.")
+            add("Resend Everything to the Extender", #selector(resend), tip: "Redraw the displays and lights, and put the motors back on the mixer's levels.")
         }
-        menu.addItem(.separator())
-        let mixers = NSMenu(), layers = NSMenu(), sends = NSMenu(), ports = NSMenu()
-        for m in MixerModel.allCases { add(m.models, #selector(pickMixer(_:)), to: mixers, on: m == bridge.mixer).representedObject = m.rawValue }
-        for (n, l) in c.layout.layers.enumerated() { add("\(n + 1): \(l.name)", #selector(pickLayer(_:)), to: layers, tag: n, on: n == c.layer) }
-        add("Main Mix (LR)", #selector(pickBus(_:)), to: sends, tag: -1, on: c.bus == nil)
-        for n in 0..<MCU.strips { if let b = c.layout.bus(n, on: c.model) { add("Sends to \(c.name(b.master))", #selector(pickBus(_:)), to: sends, tag: n, on: c.bus == b) } }
-        add("Find Automatically", #selector(pickPort(_:)), to: ports, on: bridge.extenderPort == nil)
-        ports.addItem(.separator())
-        for p in SurfaceMIDI.portNames() { add(p, #selector(pickPort(_:)), to: ports, on: bridge.extenderPort == p).representedObject = p }
-        add("Mixer", nil).submenu = mixers
-        add("Layer (REC Buttons)", nil).submenu = layers
-        add("Faders Control (SELECT Buttons)", nil).submenu = sends
-        add("Mixing Surface", #selector(openVirtualSurface), on: bridge.virtualSurfaceOpen, key: "m")
-        add("Settings…", #selector(openSettings), key: ",")
-        add("Extender Port", nil).submenu = ports
-        add("Reconnect", #selector(reconnect), tip: "Reopen the connections to the mixer and the Extender. No levels are sent to the mixer.")
-        add("Resend Everything to the Extender", #selector(resend), tip: "Redraw the displays and lights, and put the motors back on the mixer's levels.")
-        menu.addItem(.separator())
-        add(checking ? "Checking for Updates…" : Updater.shared.available.map { "⬆︎ Install Update to v\($0.version)…" } ?? "Check for Updates…",
-            checking ? nil : #selector(checkForUpdates))
-        add("Update Source…", #selector(editUpdateSource))
-        add("Show Log", #selector(showLog))
-        add("MixingSurface on GitHub", #selector(openGitHub))
-        info("MixingSurface \(AppVersion.version) (built \(AppVersion.built))")
-        let quit = NSMenuItem(title: "Quit MixingSurface", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        menu.addItem(quit)
+
+        if menu === appMenu {
+            info("MixingSurface \(AppVersion.version) (built \(AppVersion.built))")
+            add(checking ? "Checking for Updates…" : Updater.shared.available.map { "⬆︎ Install Update to v\($0.version)…" } ?? "Check for Updates…",
+                checking ? nil : #selector(checkForUpdates))
+            add("Update Source…", #selector(editUpdateSource))
+            menu.addItem(.separator())
+            add("Settings…", #selector(openSettings), key: ",")
+            add("Show App In", nil).submenu = presenceSubmenu()
+            menu.addItem(.separator())
+            add("Show Log", #selector(showLog))
+            add("MixingSurface on GitHub", #selector(openGitHub))
+            menu.addItem(.separator())
+            menu.addItem(withTitle: "Hide MixingSurface", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+            menu.addItem(withTitle: "Quit MixingSurface", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+            return
+        }
+
+        addMixerSection()
+        if menu === statusMenu {
+            menu.addItem(.separator())
+            add(checking ? "Checking for Updates…" : Updater.shared.available.map { "⬆︎ Install Update to v\($0.version)…" } ?? "Check for Updates…",
+                checking ? nil : #selector(checkForUpdates))
+            add("Update Source…", #selector(editUpdateSource))
+            add("Show Log", #selector(showLog))
+            add("MixingSurface on GitHub", #selector(openGitHub))
+            info("MixingSurface \(AppVersion.version) (built \(AppVersion.built))")
+            menu.addItem(withTitle: "Quit MixingSurface", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        }
     }
 
     @objc private func showProblem(_ s: NSMenuItem) {
@@ -172,6 +288,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func pickLayer(_ s: NSMenuItem) { bridge.controller.show(layer: s.tag) }
     @objc private func pickBus(_ s: NSMenuItem) { bridge.controller.show(bus: bridge.controller.layout.bus(s.tag, on: bridge.controller.model)) }
     @objc private func pickPort(_ s: NSMenuItem) { bridge.extenderPort = s.representedObject as? String }
+    @objc private func pickPresence(_ s: NSMenuItem) {
+        guard let raw = s.representedObject as? String, let p = AppPresence(rawValue: raw) else { return }
+        bridge.appPresence = p
+        settings?.refresh()
+    }
     @objc private func reconnect() { bridge.reconnect() }
     @objc private func resend() { bridge.controller.repaintAll() }
     @objc func openVirtualSurface() {
@@ -305,23 +426,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 }
 
-/// The menu bar app has no menu bar of its own, but ⌘C/⌘V/⌘A in Settings
-/// only work when an Edit menu exists.
-func editMenu() -> NSMenu {
-    let main = NSMenu(), holder = NSMenuItem(), edit = NSMenu(title: "Edit")
-    edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-    edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-    edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-    edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
-    edit.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-    holder.submenu = edit
-    main.addItem(holder)
-    return main
-}
-
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
-app.mainMenu = editMenu()
-app.setActivationPolicy(.accessory)
+app.mainMenu = delegate.buildMainMenu()
+app.setActivationPolicy(delegate.bridge.appPresence.showsInDock ? .regular : .accessory)
 app.run()

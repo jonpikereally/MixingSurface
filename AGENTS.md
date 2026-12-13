@@ -4,7 +4,7 @@
 
 Menu bar app: Behringer X-Touch Extender (USB, Mackie mode) controls an Allen & Heath SQ or CQ, one at a time (bought for an SQ-Rack and a CQ-18T). Swift + AppKit, `swiftc`, no packages. If it stops, the mix stays as it is and the mixer's own screen still works.
 
-**Status 2026-12-13: v0.10, built and tested against pretend mixers. Its own-protocol messages have been tried one at a time on a real SQ-5 and CQ-18T (section 9), but the app itself has never run with a real mixer or an Extender (on order). Not for a gig until section 6 passes.**
+**Status 2026-12-13: v0.11, built and tested against pretend mixers. Its own-protocol messages have been tried one at a time on a real SQ-5 and CQ-18T (section 9), but the app itself has never run with a real mixer or an Extender (on order). Not for a gig until section 6 passes.**
 
 ## 2. Where it runs
 
@@ -13,7 +13,7 @@ Menu bar app: Behringer X-Touch Extender (USB, Mackie mode) controls an Allen & 
 | Production | Mac app, Apple silicon, macOS 13+, bundle `com.jonpike.mixingsurface` |
 | Repo | github.com/jonpikereally/MixingSurface (public) |
 | Source of truth | This folder |
-| Settings | UserDefaults `readsNames` and `showsMeters` (both on by default), `mixer` (sq or cq), `mixerAddress`, `midiChannel`, `faderLaw`, `extenderPort`; the CQ's end in `-cq`. Layers in `~/Library/Application Support/MixingSurface/`: `layout.json` and `layout-cq.json` |
+| Settings | UserDefaults `readsNames` and `showsMeters` (both on by default), `mixer` (sq or cq), `mixerAddress`, `midiChannel`, `faderLaw`, `extenderPort`, `appPresence` (`menuBar`, `dock` or `both`); the CQ's end in `-cq`. Layers in `~/Library/Application Support/MixingSurface/`: `layout.json` and `layout-cq.json` |
 | Log | `~/Library/Logs/MixingSurface.log` |
 
 ## 3. Requirements
@@ -86,6 +86,7 @@ PA and headphones **off or down**. In order:
 - Turn SOLO → SoftKeys on by default; a SoftKey can recall a scene.
 - Let the CQ switch to linear taper by itself. 0 dB in linear numbers is about +6 on audio taper.
 - Show an alert inside a `DispatchQueue.main` block; it freezes the faders. Use `outsideMainQueue`.
+- Draw text with `(str as NSString).draw(in:withAttributes:)` inside `NSView.draw(_:)` (especially with `NSFont.monospacedSystemFont`); on macOS 26 it can throw `NSInvalidArgumentException` inside CoreText `TAttributes::ApplyFont`. Use `NSTextField(labelWithString:)` subviews instead.
 - Add a message that changes something to `NativeRequest`, until that control has been checked on a real mixer. So far that's solo and everything in `MixerControl` on an input, an aux or LR of an SQ-5, and solo plus every implemented CQ setting on an input, LR and Out 1 of a CQ-18T (section 9). Don't publish a new one before its check.
 - Reuse or renumber an `MS-` code. New ones go in `Errors.swift` and `ERRORS.md`.
 

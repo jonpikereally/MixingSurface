@@ -11,6 +11,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     private let readNames = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let meters = NSButton(checkboxWithTitle: "", target: nil, action: nil), metersNote = NSTextField(labelWithString: "")
     private let softKeys = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let presence = NSPopUpButton()
 
     init(bridge: Bridge) {
         self.bridge = bridge
@@ -95,6 +96,9 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         softKeys.target = self; softKeys.action = #selector(softKeysChanged)
         stack.addArrangedSubview(softKeys)
         stack.addArrangedSubview(label("Left off, they solo (PAFL / Listen) the strip's channel. Check what your SoftKeys do before turning this on: one that recalls a scene would do it from a SOLO button.", small: true))
+        presence.addItems(withTitles: AppPresence.allCases.map(\.title))
+        presence.target = self; presence.action = #selector(presenceChanged)
+        stack.addArrangedSubview(NSStackView(views: [label("Show app in"), presence]))
         let reset = NSButton(title: "Restore Standard Layers…", target: self, action: #selector(restore))
         stack.addArrangedSubview(reset)
         return stack
@@ -154,6 +158,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         meters.state = bridge.showsMeters ? .on : .off
         meters.isEnabled = bridge.mixer == .sq || bridge.readsNames
         softKeys.state = bridge.layout.soloPressesSoftKeys ? .on : .off
+        presence.selectItem(at: AppPresence.allCases.firstIndex(of: bridge.appPresence) ?? 0)
     }
 
     private func refreshLayer() {
@@ -192,6 +197,11 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     @objc private func readNamesChanged() { bridge.readsNames = readNames.state == .on; refresh() }
     @objc private func metersChanged() { bridge.showsMeters = meters.state == .on }
     @objc private func softKeysChanged() { bridge.layout.soloPressesSoftKeys = softKeys.state == .on }
+    @objc private func presenceChanged() {
+        let i = max(presence.indexOfSelectedItem, 0)
+        guard AppPresence.allCases.indices.contains(i) else { return }
+        bridge.appPresence = AppPresence.allCases[i]
+    }
 
     private func relabel(_ i: Int) {
         guard let c = bridge.layout.channel(layer: layer, strip: i, on: bridge.mixer) else { return }

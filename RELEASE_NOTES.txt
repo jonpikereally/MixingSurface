@@ -1,3 +1,2 @@
-• Virtual Surface: open Mixing Surface (⌘M) from the menu bar for an on-screen 8-strip X-Touch Extender with live meters, scribble strips, faders, knobs, and buttons.
-• SQ: auxes and LR now open on the knobs, with the 28-band graphic EQ and LF/HF width and shape (aux compressors stay locked).
-• CQ: channel names, all 6 colours, meters (including FX returns), live solo (Listen), and opening inputs, outputs, and LR on the knobs.
+• Fixed a crash when opening the Mixing Surface window on macOS 26.
+• Added Menu Bar Only, Dock Only, and Dock and Menu Bar options (Settings → Show app in, or Show App In in the menu), with a full macOS menu bar, Dock menu, and ⌘1 shortcut for Mixing Surface.

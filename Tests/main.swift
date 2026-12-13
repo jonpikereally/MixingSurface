@@ -648,6 +648,17 @@ do {    // layout file
     try? FileManager.default.removeItem(at: dir)
     let short = Layout(layers: [.init(name: "x", strips: ["ip1", "nope"])], buses: ["aux1", "zzz"]).repaired(for: .sq)
     check(short.layers.count == 8 && short.layers.allSatisfy { $0.strips.count == 8 } && short.layers[0].strips[1] == "" && short.buses.count == 8 && short.buses[1] == "", "a short layout is filled in")
+    same(AppPresence.allCases.map(\.showsInDock), [false, true, true], "presence: dock modes")
+    same(AppPresence.allCases.map(\.showsInMenuBar), [true, false, true], "presence: menu bar modes")
+    let prevPresence = UserDefaults.standard.object(forKey: "appPresence")
+    UserDefaults.standard.removeObject(forKey: "appPresence")
+    let pb = Bridge()
+    var presenceNotified = 0
+    pb.onChange = { presenceNotified += 1 }
+    same(pb.appPresence, .menuBar, "presence: defaults to menu bar only")
+    pb.appPresence = .both; same(pb.appPresence, .both, "presence: persists both"); same(presenceNotified, 1, "presence: notifies change")
+    pb.appPresence = .dock; same(pb.appPresence, .dock, "presence: persists dock"); same(presenceNotified, 2, "presence: notifies dock")
+    if let prevPresence { UserDefaults.standard.set(prevPresence, forKey: "appPresence") } else { UserDefaults.standard.removeObject(forKey: "appPresence") }
 }
 do {    // the SQ's own protocol: framing, connecting, reading
     let stream = hex("F7 07 07 0C 00 00 01 00 7F 02 03 00 00 00 04 01 06 7F 19 00 00 00 00")

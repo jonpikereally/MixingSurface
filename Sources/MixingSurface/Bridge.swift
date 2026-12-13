@@ -1,5 +1,20 @@
 import Foundation
 
+/// Where the app appears on macOS.
+enum AppPresence: String, CaseIterable {
+    case menuBar, dock, both
+
+    var title: String {
+        switch self {
+        case .menuBar: return "Menu Bar Only"
+        case .dock: return "Dock Only"
+        case .both: return "Dock and Menu Bar"
+        }
+    }
+    var showsInDock: Bool { self == .dock || self == .both }
+    var showsInMenuBar: Bool { self == .menuBar || self == .both }
+}
+
 /// Joins the parts: settings, the network link, the Extender's MIDI port and
 /// the controller. Everything here runs on the main thread.
 final class Bridge {
@@ -66,6 +81,14 @@ final class Bridge {
     var extenderPort: String? {
         get { defaults.string(forKey: "extenderPort") }
         set { defaults.set(newValue, forKey: "extenderPort"); surface.exactName = newValue }
+    }
+    var appPresence: AppPresence {
+        get { defaults.string(forKey: "appPresence").flatMap(AppPresence.init(rawValue:)) ?? .menuBar }
+        set {
+            guard newValue != appPresence else { return }
+            defaults.set(newValue.rawValue, forKey: "appPresence")
+            onChange()
+        }
     }
     /// Names (and colours on an SQ), over the mixer's own undocumented protocol.
     /// On a CQ it decides about meters and opening channels too, because staying connected
