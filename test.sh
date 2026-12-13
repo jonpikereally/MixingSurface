@@ -26,6 +26,32 @@ talk() {     # talk <name> <port> <what the test gets> -- <what the pretend mixe
 talk linear 52326 --port 52326 linear PIPE -- linear
 talk audio  52327 --port 52327 audio PIPE -- audio --echo
 talk cq     52328 --port 52328 audio PIPE --cq -- --cq
+native() {   # native <port> <expected> [pretend SQ options]: reading names; nothing may be written
+  local PORT=$1 WANT=$2 LOG="$CACHE/native-$2.log"; shift 2
+  python3 -I Tests/fake_sq_native.py $PORT "$@" --log "$LOG" & local FAKE=$!
+  sleep 0.5
+  local OK=0; "$CACHE/ms-tests" --native $PORT $WANT || OK=1
+  kill $FAKE 2>/dev/null || true
+  [[ $OK == 0 ]] || exit 1
+  if grep WRITE "$LOG"; then echo "FAIL: the app tried to change something on the SQ"; exit 1; fi
+}
+native 52331 ok
+native 52332 MS-208 --size 97400
+native 52333 MS-207 --hang-up
+python3 -I Tests/fake_sq_native.py 51326 --log "$CACHE/native-bridge.log" & NATIVE=$!
 talk bridge-sq 51325 --bridge PIPE -- linear
+# The probe, on the real app: everything matches, then one thing doesn't.
+probe() {
+  MS_PROBE_STAY=1 MS_PROBE_FOLDER="$CACHE" MS_PROBE_NATIVE_PORT=$1 MS_PROBE_MIDI_PORT=52341 \
+    MixingSurface.app/Contents/MacOS/MixingSurface --sq-probe 127.0.0.1 > "$CACHE/probe.txt" || true
+  grep -q "$2" "$CACHE/probe.txt" || { cat "$CACHE/probe.txt"; echo "FAIL: probe should say '$2'"; exit 1; }
+}
+python3 -I Tests/fake_mixer.py 52341 linear --log "$CACHE/fake-probe.log" < /dev/null > /dev/null & MIDI=$!
+python3 -I Tests/fake_sq_native.py 52342 --wrong --log "$CACHE/native-wrong.log" & WRONG=$!
+sleep 0.5
+probe 51326 "65 of 65 match"; echo "probe: ok"
+probe 52342 "64 of 65 match"; grep -q "Ip 3: .* muted" "$CACHE/probe.txt"; echo "probe finds a difference: ok"
+kill $NATIVE $MIDI $WRONG 2>/dev/null || true
+if grep -h WRITE "$CACHE"/native-*.log; then echo "FAIL: the app tried to change something on the SQ"; exit 1; fi
 talk bridge-cq 51325 --bridge PIPE --cq -- --cq
 echo "All tests passed."

@@ -1,0 +1,272 @@
+import Foundation
+import Network
+
+/// The SQ's own control protocol (TCP 51326), which SQ MixPad uses. Allen &
+/// Heath doesn't document it. The message layout here follows the notes in
+/// github.com/hrueger/allen-heath-sq-tools; AGENTS.md section 9 says what has
+/// been checked on a real mixer.
+///
+/// This side only reads. `NativeRequest` is everything the app can say on this
+/// connection, and none of it changes the mixer. Keep it that way until a
+/// control has been checked against MixPad.
+enum NativeRequest: Equatable {
+    case meterPort(UInt16)      // where to send meters; also opens the conversation
+    case ack
+    case stateAck
+    case type
+    case everything             // "tell me every parameter"
+    case more(UInt8)            // 0D, 11, 0F: three follow-ups MixPad sends
+    case stillHere
+
+    static let followUps: [NativeRequest] = [.more(0x0D), .more(0x11), .more(0x0F)]
+
+    var bytes: [UInt8] {
+        switch self {
+        case .meterPort(let p): return frame(0x00, [UInt8(p & 0xFF), UInt8(p >> 8)])
+        case .ack: return frame(0x01)
+        case .stateAck: return frame(0x14)
+        case .type: return frame(0x0B, [0x02, 0x00])
+        case .everything: return frame(0x0A, Array(repeating: 0xFF, count: 8192))
+        case .more(let k): return frame(k)
+        case .stillHere: return frame(0x03)
+        }
+    }
+    private func frame(_ kind: UInt8, _ body: [UInt8] = []) -> [UInt8] {
+        let n = body.count
+        return [0x7F, kind, UInt8(n & 0xFF), UInt8((n >> 8) & 0xFF), UInt8((n >> 16) & 0xFF), 0] + body
+    }
+}
+
+/// `kind` is F7 for the 8-byte "one value changed" messages (body: 7 bytes).
+struct NativeFrame: Equatable {
+    let kind: UInt8
+    let body: [UInt8]
+}
+
+/// Cuts the byte stream into frames: 7F, kind, 32-bit length, body; or F7 and
+/// seven bytes. Stops for good at anything else, rather than guessing.
+struct NativeFramer {
+    private var waiting: [UInt8] = []
+    private(set) var broken = false
+    static let largest = 1 << 20
+
+    mutating func feed(_ bytes: [UInt8], _ emit: (NativeFrame) -> Void) {
+        guard !broken else { return }
+        waiting += bytes
+        var at = 0
+        while at < waiting.count {
+            let left = waiting.count - at
+            if waiting[at] == 0xF7 {
+                guard left >= 8 else { break }
+                emit(NativeFrame(kind: 0xF7, body: Array(waiting[(at + 1)..<(at + 8)])))
+                at += 8
+            } else if waiting[at] == 0x7F {
+                guard left >= 6 else { break }
+                let n = (0..<4).reduce(0) { $0 | Int(waiting[at + 2 + $1]) << (8 * $1) }
+                guard n <= Self.largest else { broken = true; break }
+                guard left >= 6 + n else { break }
+                emit(NativeFrame(kind: waiting[at + 1], body: Array(waiting[(at + 6)..<(at + 6 + n)])))
+                at += 6 + n
+            } else { broken = true; break }
+        }
+        waiting.removeFirst(at)
+    }
+}
+
+/// What to say next while connecting.
+struct NativeHandshake {
+    private enum Step { case port, version, state, type, done }
+    private var step = Step.port
+    private(set) var version: [UInt8] = []
+    var isDone: Bool { step == .done }
+
+    mutating func heard(_ f: NativeFrame) -> NativeRequest? {
+        switch (step, f.kind) {
+        case (.port, 0x00): step = .version; return .ack
+        case (.version, 0x02): step = .state; version = f.body; return .stateAck
+        case (.state, 0x15): step = .type; return .type
+        case (.type, 0x0C): step = .done; return .everything
+        default: return nil
+        }
+    }
+}
+
+/// The block of every current value that the SQ sends after `.everything`.
+/// The positions are known for one size only, so any other size is refused:
+/// a different firmware may have moved everything.
+struct SQSnapshot {
+    static let size = 97376
+    private let b: [UInt8]
+
+    init?(_ body: [UInt8]) {
+        guard body.count == Self.size else { return nil }
+        b = body
+    }
+
+    /// Where a channel lives, for the ones the notes call confirmed.
+    static func place(_ c: Channel) -> Int? {
+        switch c {
+        case .input(let n): return n - 1
+        case .fxReturn(let n) where n <= 4: return 0x40 + n - 1
+        case .aux(let n): return 0x58 + n - 1
+        case .lr: return 0x68
+        default: return nil
+        }
+    }
+    static let places = 0..<126
+
+    func name(_ place: Int) -> String {
+        let field = b[(884 + place * 336)..<(884 + place * 336 + 16)].prefix { $0 != 0 }
+        guard field.allSatisfy({ (0x20..<0x7F).contains($0) }) else { return "" }
+        return String(decoding: field, as: UTF8.self).trimmingCharacters(in: .whitespaces)
+    }
+    func muted(_ place: Int) -> Bool { b[884 + place * 336 + 332] & 2 != 0 }
+    func db(_ place: Int) -> Double {
+        let at = 43520 + place * 300 + 96
+        let db = (Double(Int(b[at]) | Int(b[at + 1]) << 8) - 0x8000) / 256
+        return db < -100 ? Levels.minusInfinity : db            // a fader's lowest step is -89; below that is off
+    }
+
+    /// By channel id, leaving out channels nobody has named.
+    var names: [String: String] {
+        var out: [String: String] = [:]
+        for c in MixerModel.sq.channels { if let p = Self.place(c), let n = name(p).nonEmpty { out[c.id] = n } }
+        return out
+    }
+}
+
+/// Connects, reads one snapshot and leaves, so it doesn't hold one of the
+/// mixer's app connections during a show. Callbacks arrive on the main thread.
+final class NativeReader {
+    static let port: UInt16 = 51326
+    static let patience: TimeInterval = 10
+
+    /// For the probe: every frame and meter packet, and how long to stay.
+    var onFrame: (NativeFrame) -> Void = { _ in }
+    var onMeter: ([UInt8]) -> Void = { _ in }
+    var stay: TimeInterval = 0
+
+    private(set) var handshake = NativeHandshake()
+    private let done: (Result<SQSnapshot, AppError>) -> Void
+    private let host: String, portNumber: UInt16
+    private var connection: NWConnection?
+    private let queue = DispatchQueue(label: "native-reader")
+    private var framer = NativeFramer()
+    private var udp: Int32 = -1
+    private var udpSource: DispatchSourceRead?
+    private var result: Result<SQSnapshot, AppError>?
+    private var timers: [Timer] = []
+    private var finished = false
+
+    init(host: String, port: UInt16 = NativeReader.port, done: @escaping (Result<SQSnapshot, AppError>) -> Void) {
+        self.host = host; portNumber = port; self.done = done
+    }
+
+    func start() {
+        guard IPv4Address(host) != nil, let p = NWEndpoint.Port(rawValue: portNumber) else { return finish(.failure(AppError(.badAddress, host))) }
+        let meters = openUDP()
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        tcp.connectionTimeout = 4
+        let c = NWConnection(host: NWEndpoint.Host(host), port: p, using: NWParameters(tls: nil, tcp: tcp))
+        connection = c
+        c.stateUpdateHandler = { [weak self] s in
+            DispatchQueue.main.async {
+                guard let self, !self.finished else { return }
+                switch s {
+                case .ready: self.send(.meterPort(meters)); self.receive(c)
+                case .waiting(let e), .failed(let e): self.fail(e.localizedDescription)
+                default: break
+                }
+            }
+        }
+        c.start(queue: queue)
+        after(Self.patience) { $0.fail("no full answer within \(Int(Self.patience)) seconds (reached step \($0.handshake))") }
+    }
+
+    func cancel() { finished = true; close() }
+
+    private func after(_ s: TimeInterval, _ f: @escaping (NativeReader) -> Void) {
+        let t = Timer(timeInterval: s, repeats: false) { [weak self] _ in if let self, !self.finished { f(self) } }
+        RunLoop.main.add(t, forMode: .common)
+        timers.append(t)
+    }
+
+    private func send(_ r: NativeRequest) {
+        connection?.send(content: Data(r.bytes), completion: .contentProcessed { _ in })
+    }
+
+    private func receive(_ c: NWConnection) {
+        c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, ended, error in
+            DispatchQueue.main.async {
+                guard let self, !self.finished else { return }
+                if let data { self.framer.feed([UInt8](data)) { self.heard($0) } }
+                guard !self.finished else { return }
+                if self.framer.broken { self.fail("the mixer sent something this app doesn't know") }
+                else if ended || error != nil { self.fail(error?.localizedDescription ?? "the mixer closed the connection") }
+                else { self.receive(c) }
+            }
+        }
+    }
+
+    private func heard(_ f: NativeFrame) {
+        onFrame(f)
+        if let r = handshake.heard(f) {
+            send(r)
+            if r == .everything {
+                for (i, m) in NativeRequest.followUps.enumerated() { after(0.04 * Double(i + 1)) { $0.send(m) } }
+                keepAlive()
+            }
+        }
+        guard handshake.isDone, f.kind == 0x04, f.body.count > 50_000, result == nil else { return }
+        let r: Result<SQSnapshot, AppError> = SQSnapshot(f.body).map { .success($0) }
+            ?? .failure(AppError(.namesUnknownFormat, "\(f.body.count) bytes, version \(handshake.version)"))
+        result = r
+        if stay > 0 { after(stay) { $0.finish(r) } } else { finish(r) }
+    }
+
+    private func keepAlive() { after(1) { $0.send(.stillHere); $0.keepAlive() } }
+
+    private func fail(_ why: String) { finish(result ?? .failure(AppError(.namesNotRead, "\(host):\(portNumber): \(why)"))) }
+
+    private func finish(_ r: Result<SQSnapshot, AppError>) {
+        guard !finished else { return }
+        finished = true
+        close()
+        done(r)
+    }
+
+    private func close() {
+        timers.forEach { $0.invalidate() }; timers = []
+        connection?.stateUpdateHandler = nil
+        connection?.cancel(); connection = nil
+        udpSource?.cancel(); udpSource = nil        // its cancel handler closes the socket
+        if udp >= 0 { Darwin.close(udp); udp = -1 }
+    }
+    deinit { close() }
+
+    /// The conversation starts with a port for meters, so there has to be one.
+    /// Outside the probe nothing reads it, and it's closed after a moment.
+    private func openUDP() -> UInt16 {
+        let s = socket(AF_INET, SOCK_DGRAM, 0)
+        guard s >= 0 else { return 0 }
+        var a = sockaddr_in()
+        a.sin_family = sa_family_t(AF_INET)
+        var size = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let ok = withUnsafeMutablePointer(to: &a) { p in
+            p.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(s, $0, size) == 0 && getsockname(s, $0, &size) == 0 }
+        }
+        guard ok else { Darwin.close(s); return 0 }
+        guard stay > 0 else { udp = s; return UInt16(bigEndian: a.sin_port) }
+        let source = DispatchSource.makeReadSource(fileDescriptor: s, queue: .main)
+        source.setEventHandler { [weak self] in
+            var buf = [UInt8](repeating: 0, count: 2048)
+            let n = recv(s, &buf, buf.count, MSG_DONTWAIT)
+            if n > 0 { self?.onMeter(Array(buf.prefix(n))) }
+        }
+        source.setCancelHandler { Darwin.close(s) }
+        source.resume()
+        udpSource = source
+        return UInt16(bigEndian: a.sin_port)
+    }
+}

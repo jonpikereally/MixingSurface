@@ -4,7 +4,7 @@
 
 Menu bar app: Behringer X-Touch Extender (USB, Mackie mode) controls an Allen & Heath SQ or CQ, one at a time (bought for an SQ-Rack and a CQ-18T). Swift + AppKit, `swiftc`, no packages. If it stops, the mix stays as it is and the mixer's own screen still works.
 
-**Status 2026-12-13: v0.2, built and tested against pretend mixers only. Never run with a real SQ, CQ or Extender (it was on order). Not for a gig until section 6 passes.**
+**Status 2026-12-13: v0.3, built and tested against pretend mixers only. Never run with a real SQ, CQ or Extender (it was on order). Not for a gig until section 6 passes.**
 
 ## 2. Where it runs
 
@@ -13,7 +13,7 @@ Menu bar app: Behringer X-Touch Extender (USB, Mackie mode) controls an Allen & 
 | Production | Mac app, Apple silicon, macOS 13+, bundle `com.jonpike.mixingsurface` |
 | Repo | github.com/jonpikereally/MixingSurface (public) |
 | Source of truth | This folder |
-| Settings | UserDefaults `mixer` (sq or cq), `mixerAddress`, `midiChannel`, `faderLaw`, `extenderPort`; the CQ's end in `-cq`. Layers in `~/Library/Application Support/MixingSurface/`: `layout.json` and `layout-cq.json` |
+| Settings | UserDefaults `readsNames` (off by default), `mixer` (sq or cq), `mixerAddress`, `midiChannel`, `faderLaw`, `extenderPort`; the CQ's end in `-cq`. Layers in `~/Library/Application Support/MixingSurface/`: `layout.json` and `layout-cq.json` |
 | Log | `~/Library/Logs/MixingSurface.log` |
 
 ## 3. Requirements
@@ -22,7 +22,7 @@ Xcode Command Line Tools and python3. Builds and tests run in Claude Code's sand
 
 ## 4. Build, test, release
 
-`./test.sh` (offline checks, then TCP against `Tests/fake_mixer.py` as an SQ in both tapers and as a CQ, then the whole bridge with each; needs port 51325 free).
+`./test.sh` (offline checks, then TCP against `Tests/fake_mixer.py` as an SQ in both tapers and as a CQ, then the SQ's own protocol against `Tests/fake_sq_native.py` (which fails the run if the app sends anything but a read request), then the whole bridge with each; needs ports 51325 and 51326 free).
 
 `./build.sh` makes `MixingSurface.app` here.
 
@@ -41,6 +41,8 @@ Don't install builds on the owner's laptop. Push them; the app updates itself.
 | `Surface.swift` | Mackie messages; `SurfacePainter` sends only changes |
 | `Controller.swift` | All the logic, with no I/O, so tests can drive it |
 | `Link.swift` | TCP to the mixer, port 51325, reconnecting |
+| `Native.swift` | Reads the SQ's own protocol, TCP 51326 (section 9). Can't send a change: `NativeRequest` is the full list of what it can say. |
+| `Probe.swift` | `--sq-probe`: checks that protocol on a real SQ and saves what the mixer sent |
 | `SurfaceMIDI.swift` | CoreMIDI port for the Extender |
 | `Bridge.swift` | Joins them; error reporting |
 
@@ -78,9 +80,10 @@ PA and headphones **off or down**. In order:
 - Turn SOLO → SoftKeys on by default; a SoftKey can recall a scene.
 - Let the CQ switch to linear taper by itself. 0 dB in linear numbers is about +6 on audio taper.
 - Show an alert inside a `DispatchQueue.main` block; it freezes the faders. Use `outsideMainQueue`.
+- Add a message that changes something to `NativeRequest`, until that control has been checked on a real mixer.
 - Reuse or renumber an `MS-` code. New ones go in `Errors.swift` and `ERRORS.md`.
 
-## 9. Full control, like MixPad or Mixing Station (wanted, not started)
+## 9. Full control, like MixPad or Mixing Station (started: reading names)
 
 The documented MIDI protocol stops at levels, mutes, pans, sends, scenes and SoftKeys. EQ, dynamics, preamps, names and meters need the private protocol MixPad uses (TCP 51326 plus UDP). Allen & Heath doesn't publish it and a firmware update could change it. Checked 2026-12-13:
 
@@ -89,7 +92,18 @@ The documented MIDI protocol stops at levels, mutes, pans, sends, scenes and Sof
 | SQ | Preamp gain, trim, pad, 48V, polarity, delay, HPF, gate, compressor, 4-band PEQ, inserts, PAFL, mute groups, scenes, talkback, names, colours | Meters (format unknown), FX settings. No mention of GEQ. Reading values on connect is only partly worked out. |
 | CQ | Names, faders, mutes, input and output meters (tested by its author on a CQ-20B) | Everything else. Needs captures of CQ MixPad talking to a real CQ. |
 
-- SQ source: https://github.com/hrueger/allen-heath-sq-tools (MIT), `packages/sq-api/FEATURES.md`. Worked out on an SQ-5; not confirmed on an SQ-Rack.
+- SQ source: https://github.com/hrueger/allen-heath-sq-tools (MIT), `packages/sq-api/FEATURES.md`. Worked out on an SQ-5 with firmware 1.6; not confirmed on an SQ-Rack. It disagrees with itself in places (compressor ratio codes run both ways), so check each control.
+- Where it came from: its README says network captures only, but comments in `buffer.ts` and `discovery.ts` cite decompiled Java. Our code was written from the message format, copies none of theirs, and leaves out mixer discovery, which came from there.
 - CQ source: https://github.com/jskeet/DemoCode, `DigiMixer/DigiMixer.CqSeries` (Apache 2.0).
 
-Order to build it: connect and only read first, on a real mixer; then names and meters; then one control at a time, checked against MixPad. Keep MIDI for the faders until the private link has proved itself. Ask before anything that switches 48V or jumps preamp gain.
+Done in v0.3: connect, read one snapshot of every value, show the names, leave. Tested against a pretend SQ only.
+
+**Next step: run the probe on the real SQ-Rack** (PA down, MixingSurface quit):
+
+`MixingSurface.app/Contents/MacOS/MixingSurface --sq-probe <address> [MIDI channel]`
+
+- "65 of 65 match" means the snapshot's positions are right on this mixer and firmware. Then turn on Settings → Read channel names.
+- MS-208 means its snapshot is a different size, so the positions have to be worked out again from the saved file.
+- The saved file (`~/Library/Logs/MixingSurface-probe-….txt`, one line per message: seconds, tcp kind or udp, hex) is what to use for meters and colours. It holds channel names: never commit one.
+
+Then: meters and colours, then one control at a time, checked against MixPad. Start with PAFL and the compressor and gate switches, which are easy to see and undo. Keep MIDI for the faders until the private link has proved itself. Ask before anything that switches 48V or jumps preamp gain.

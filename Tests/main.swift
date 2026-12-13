@@ -332,7 +332,7 @@ do {    // layout file
     do {
         same(try LayoutStore.load(.sq, from: f), .standard(.sq), "no file gives the standard layout")
         try LayoutStore.save(l, .sq, to: f); same(try LayoutStore.load(.sq, from: f), l, "layout saved and loaded")
-        same(l.name(.input(1), on: .sq), "Vox", "name"); same(l.colour(.input(1)), 1, "colour"); same(l.name(.input(2), on: .sq), "Ip 2", "default name")
+        same(l.typedName(.input(1)), "Vox", "name"); same(l.colour(.input(1)), 1, "colour"); same(l.typedName(.input(2)), nil, "no name typed")
         try Data("{oops".utf8).write(to: f)
         do { _ = try LayoutStore.load(.sq, from: f); check(false, "a damaged layout is reported") }
         catch { same((error as? AppError)?.code, .layoutUnreadable, "a damaged layout is reported") }
@@ -343,7 +343,58 @@ do {    // layout file
     let short = Layout(layers: [.init(name: "x", strips: ["ip1", "nope"])], buses: ["aux1", "zzz"]).repaired(for: .sq)
     check(short.layers.count == 8 && short.layers.allSatisfy { $0.strips.count == 8 } && short.layers[0].strips[1] == "" && short.buses.count == 8 && short.buses[1] == "", "a short layout is filled in")
 }
+do {    // the SQ's own protocol: framing, connecting, reading
+    let stream = hex("F7 07 07 0C 00 00 01 00 7F 02 03 00 00 00 04 01 06 7F 19 00 00 00 00")
+    for step in [1, 3, 23] {
+        var f = NativeFramer(), got: [NativeFrame] = []
+        for i in stride(from: 0, to: stream.count, by: step) { f.feed(Array(stream[i..<min(i + step, stream.count)])) { got.append($0) } }
+        same(got, [.init(kind: 0xF7, body: hex("07 07 0C 00 00 01 00")), .init(kind: 2, body: [4, 1, 6]), .init(kind: 0x19, body: [])], "native frames in pieces of \(step)")
+    }
+    var bad = NativeFramer(); bad.feed(hex("7F 04 FF FF FF FF")) { _ in check(false, "absurd length") }; check(bad.broken, "an absurd length stops the reader")
+    bad = NativeFramer(); bad.feed(hex("48 54 54 50")) { _ in check(false, "not SQ") }; check(bad.broken, "something that isn't an SQ stops the reader")
+    var h = NativeHandshake()
+    same([0x02, 0x00, 0x02, 0x15, 0x0C, 0x0C].map { h.heard(.init(kind: $0, body: [4])) }, [nil, .ack, .stateAck, .type, .everything, nil], "handshake order")
+    // Everything the app can send there, and only that. Nothing may start with F7 (a value change).
+    let all: [NativeRequest] = [.meterPort(0x1234), .ack, .stateAck, .type, .everything, .stillHere] + NativeRequest.followUps
+    same(all.map { $0.bytes[1] }, [0, 1, 0x14, 0x0B, 0x0A, 3, 0x0D, 0x11, 0x0F], "only read requests")
+    check(all.allSatisfy { $0.bytes[0] == 0x7F && $0.bytes.count == 6 + Int($0.bytes[2]) + Int($0.bytes[3]) << 8 }, "request lengths")
+    same(NativeRequest.meterPort(0x1234).bytes, hex("7F 00 02 00 00 00 34 12"), "meter port bytes")
+    check(SQSnapshot(Array(repeating: 0, count: 97375)) == nil, "another firmware's block is refused")
+    var b = [UInt8](repeating: 0, count: SQSnapshot.size)
+    b.replaceSubrange((884 + 0x68 * 336)..<(884 + 0x68 * 336 + 4), with: Array("Main".utf8)); b[884 + 0x68 * 336 + 332] = 3
+    b[43520 + 0x68 * 300 + 97] = 0x76
+    b.replaceSubrange(884..<(884 + 16), with: Array("SixteenCharName!".utf8)); b[884 + 336] = 0xFF
+    let s = SQSnapshot(b)
+    same(s?.names, ["lr": "Main", "ip1": "SixteenCharName!"], "names, with unreadable ones left out")
+    same(s?.db(0x68), -10, "level"); same(s?.db(0), Levels.minusInfinity, "off"); same(s?.muted(0x68), true, "mute")
+    _ = SQSnapshot.places.map { s?.name($0) }
+
+    let r = Rig(); r.up()
+    r.c.mixerNames = ["ip1": "Vox", "ip2": "Gtr"]; r.c.layout.labels["ip2"] = .init(name: "Mine", colour: 7)
+    same(r.c.views().prefix(3).map(\.top), ["Vox", "Mine", "Ip 3"], "a typed name beats the mixer's, which beats the default")
+    var scenes = 0; r.c.onScene = { scenes += 1 }; r.c.mixerSent([0xC0, 0x05]); same(scenes, 1, "a scene asks for names again")
+    r.c.use(.cq, layout: .standard(.cq)); check(r.c.mixerNames.isEmpty, "names don't follow to another mixer")
+}
 print("offline: \(passed) passed, \(failures) failed")
+
+// MARK: The SQ's own protocol, over TCP
+if let i = CommandLine.arguments.firstIndex(of: "--native"), CommandLine.arguments.count > i + 2, let port = UInt16(CommandLine.arguments[i + 1]) {
+    let want = CommandLine.arguments[i + 2], began = Date()
+    var result: Result<SQSnapshot, AppError>?
+    let reader = NativeReader(host: "127.0.0.1", port: port) { result = $0 }
+    reader.start()
+    while result == nil, Date().timeIntervalSince(began) < 13 { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
+    switch result {
+    case .success(let s)?:
+        same("ok", want, "native: read")
+        same(s.names, ["ip1": "Vox", "ip2": "Gtr L", "ip7": "Sax", "fxr1": "Verb", "aux1": "WedgeA", "lr": "Main"], "native: names")
+        print(String(format: "  names read in %.0f ms", Date().timeIntervalSince(began) * 1000))
+    case .failure(let e)?: same(e.code.rawValue, want, "native: \(e.details)")
+    case nil: check(false, "native: no result")
+    }
+    print("native \(want): \(failures == 0 ? "ok" : "FAILED")")
+    exit(failures == 0 ? 0 : 1)
+}
 
 // MARK: The whole bridge on the SQ's real port, with the pretend mixer
 if let i = CommandLine.arguments.firstIndex(of: "--bridge"), CommandLine.arguments.count > i + 1 {
@@ -367,6 +418,14 @@ if let i = CommandLine.arguments.firstIndex(of: "--bridge"), CommandLine.argumen
     check(b.problems[.mixerSilent] == nil && !b.controller.values.isEmpty, "bridge: recovers by itself")
     wait(1) { false }
     check(b.problems[.extenderNotFound] != nil || b.problems[.midiFailed] != nil || b.surface.isConnected, "bridge: a missing Extender is reported")
+    if !cq {
+        check(!b.readsNames && b.controller.mixerNames.isEmpty, "bridge: reading names is off until asked for")
+        UserDefaults.standard.register(defaults: ["readsNames": true]); b.reconnect()
+        wait(4) { b.controller.mixerNames["lr"] == "Main" }
+        same(b.controller.views().first?.top, "Vox", "bridge: the mixer's names are on the displays")
+        check(b.problems[.namesNotRead] == nil, "bridge: no names problem")
+        UserDefaults.standard.register(defaults: ["readsNames": false])
+    }
     if cq {
         same(b.midiChannel, 1, "bridge: a CQ is always on channel 1")
         b.mixer = .sq

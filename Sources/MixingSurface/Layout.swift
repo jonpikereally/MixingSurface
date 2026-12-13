@@ -54,10 +54,7 @@ struct Layout: Codable, Equatable {
         return m.channel(layers[layer].strips[strip])
     }
     func bus(_ i: Int, on m: MixerModel) -> Bus? { buses.indices.contains(i) ? m.bus(buses[i]) : nil }
-    func name(_ c: Channel, on m: MixerModel) -> String {
-        let n = labels[c.id]?.name.trimmingCharacters(in: .whitespaces) ?? ""
-        return n.isEmpty ? m.defaultName(c) : n
-    }
+    func typedName(_ c: Channel) -> String? { labels[c.id]?.name.trimmingCharacters(in: .whitespaces).nonEmpty }
     func colour(_ c: Channel) -> Int {
         let v = labels[c.id]?.colour ?? 7
         return Layout.colours.indices.contains(v) ? v : 7

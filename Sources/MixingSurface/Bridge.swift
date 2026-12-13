@@ -13,6 +13,9 @@ final class Bridge {
     private var ticker: Timer?
     private var surfaceMissingSince: TimeInterval?
     private var silentRestarts = 0
+    private var names: NativeReader?
+    private var namesAgain: DispatchWorkItem?
+    private var namesFailed = 0
     private var clock: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     static let silentAfter: TimeInterval = 5
@@ -59,6 +62,56 @@ final class Bridge {
         get { defaults.string(forKey: "extenderPort") }
         set { defaults.set(newValue, forKey: "extenderPort"); surface.exactName = newValue }
     }
+    /// Off until it has been tried on a real mixer: it uses the SQ's own,
+    /// undocumented protocol. It only reads.
+    var readsNames: Bool {
+        get { mixer == .sq && defaults.bool(forKey: "readsNames") }
+        set {
+            defaults.set(newValue, forKey: "readsNames")
+            stopNames()
+            controller.mixerNames = [:]
+            if newValue, controller.mixerOnline { readNames() }
+            onChange()
+        }
+    }
+
+    private func stopNames() {
+        namesAgain?.cancel(); namesAgain = nil
+        names?.cancel(); names = nil
+        namesFailed = 0
+        clear(.namesNotRead); clear(.namesUnknownFormat)
+    }
+
+    /// Connects for a moment, reads the names and leaves.
+    private func readNames(after delay: TimeInterval = 0) {
+        guard readsNames, !mixerAddress.isEmpty else { return }
+        namesAgain?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            guard let self, self.readsNames else { return }
+            self.names?.cancel()
+            let r = NativeReader(host: self.mixerAddress, port: self.namesPort) { [weak self] result in
+                guard let self else { return }
+                self.names = nil
+                switch result {
+                case .success(let s):
+                    self.namesFailed = 0
+                    self.clear(.namesNotRead); self.clear(.namesUnknownFormat)
+                    self.controller.mixerNames = s.names
+                    self.onChange()
+                case .failure(let e):
+                    self.namesFailed += 1
+                    // Another firmware won't change its mind; a busy mixer might.
+                    if e.code == .namesNotRead, self.namesFailed < 3 { self.readNames(after: 5) } else { self.report(e) }
+                }
+            }
+            self.names = r
+            r.start()
+        }
+        namesAgain = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: w)
+    }
+    var namesPort = NativeReader.port           // changed by the tests
+
     var layout: Layout {
         get { controller.layout }
         set {
@@ -75,12 +128,15 @@ final class Bridge {
         controller.toMixer = { [weak self] in self?.link.send($0, key: $1) }
         controller.toSurface = { [weak self] in self?.surface.send($0, key: $1) }
         controller.onChange = { [weak self] in self?.onChange() }
+        controller.onScene = { [weak self] in self?.readNames(after: 1.5) }      // a scene can rename channels
 
         link.onUp = { [weak self] in
             guard let self else { return }
             ErrorReporter.note("\(self.mixer.name) connected")
             for c in [ErrorCode.mixerUnreachable, .localNetworkDenied, .badAddress, .noAddress] { self.clear(c) }
             self.controller.mixerConnected()
+            self.namesFailed = 0
+            self.readNames()
         }
         link.onDown = { [weak self] in
             guard let self else { return }
@@ -101,6 +157,7 @@ final class Bridge {
     }
 
     private func useMixer() {
+        stopNames()
         clear(.layoutUnreadable); clear(.layoutNotSaved)
         var l = Layout.standard(mixer)
         do { l = try LayoutStore.load(mixer) }
@@ -156,6 +213,7 @@ final class Bridge {
         ticker?.invalidate(); ticker = nil
         controller.surfaceDisconnected()            // lets go of any held SoftKey
         for m in Controller.blank() where !(m.first.map { $0 & 0xF0 == 0xE0 } ?? true) { surface.sendNow(m) }
+        stopNames()
         link.stop()
     }
 

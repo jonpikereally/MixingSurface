@@ -5,6 +5,7 @@ import AppKit
 //
 //   MixingSurface --print-error-list   every error code, as ERRORS.md rows
 //   MixingSurface --ports              MIDI ports, and which one looks like the Extender
+//   MixingSurface --sq-probe <address>  check the SQ's own protocol; reads only
 //   MixingSurface --monitor            print what the Extender sends (Ctrl-C to stop)
 
 let arguments = CommandLine.arguments
@@ -18,6 +19,7 @@ if arguments.contains("--ports") {
     exit(0)
 }
 if arguments.contains("--monitor") { Monitor.run() }
+if let i = arguments.firstIndex(of: "--sq-probe") { Probe.run(Array(arguments.dropFirst(i + 1))) }
 
 enum Monitor {
     static func run() -> Never {
@@ -106,7 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for m in MixerModel.allCases { add(m.models, #selector(pickMixer(_:)), to: mixers, on: m == bridge.mixer).representedObject = m.rawValue }
         for (n, l) in c.layout.layers.enumerated() { add("\(n + 1): \(l.name)", #selector(pickLayer(_:)), to: layers, tag: n, on: n == c.layer) }
         add("Main Mix (LR)", #selector(pickBus(_:)), to: sends, tag: -1, on: c.bus == nil)
-        for n in 0..<MCU.strips { if let b = c.layout.bus(n, on: c.model) { add("Sends to \(c.layout.name(b.master, on: c.model))", #selector(pickBus(_:)), to: sends, tag: n, on: c.bus == b) } }
+        for n in 0..<MCU.strips { if let b = c.layout.bus(n, on: c.model) { add("Sends to \(c.name(b.master))", #selector(pickBus(_:)), to: sends, tag: n, on: c.bus == b) } }
         add("Find Automatically", #selector(pickPort(_:)), to: ports, on: bridge.extenderPort == nil)
         ports.addItem(.separator())
         for p in SurfaceMIDI.portNames() { add(p, #selector(pickPort(_:)), to: ports, on: bridge.extenderPort == p).representedObject = p }

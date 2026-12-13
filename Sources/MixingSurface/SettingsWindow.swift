@@ -8,6 +8,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     private let address = NSTextField(), channel = NSPopUpButton(), law = NSPopUpButton()
     private let layerPicker = NSPopUpButton(), layerName = NSTextField()
     private var strips: [NSPopUpButton] = [], names: [NSTextField] = [], colours: [NSPopUpButton] = [], buses: [NSPopUpButton] = []
+    private let readNames = NSButton(checkboxWithTitle: "Read channel names from the SQ (new)", target: nil, action: nil)
     private let softKeys = NSButton(checkboxWithTitle: "", target: nil, action: nil)
 
     init(bridge: Bridge) {
@@ -81,6 +82,9 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         stack.addArrangedSubview(label("A name and colour belong to the channel, so they follow it to every layer. The display shows 7 characters. "
             + "REC 1–8 pick the layer. SELECT puts that bus's sends on the faders, with its master on the LR strip; press it again for the main mix.", small: true))
 
+        readNames.target = self; readNames.action = #selector(readNamesChanged)
+        stack.addArrangedSubview(readNames)
+        stack.addArrangedSubview(label("Uses the mixer's own protocol, which Allen & Heath doesn't document. It only reads, and a name typed here wins.", small: true))
         softKeys.target = self; softKeys.action = #selector(softKeysChanged)
         stack.addArrangedSubview(softKeys)
         stack.addArrangedSubview(label("Check what your SoftKeys do before turning this on: one that recalls a scene would do it from a SOLO button.", small: true))
@@ -108,6 +112,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         mixerNote.stringValue = m == .sq
             ? "The channel and fader law are on the SQ under Utility → General → MIDI."
             : "The CQ always uses MIDI channel 1. Leave the fader law on Automatic, which means audio taper on a CQ."
+        readNames.isEnabled = m == .sq
         channel.isEnabled = m.fixedMIDIChannel == nil
     }
 
@@ -131,6 +136,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         }
         layerPicker.selectItem(at: picked)
         refreshLayer()
+        readNames.state = bridge.readsNames ? .on : .off
         softKeys.state = bridge.layout.soloPressesSoftKeys ? .on : .off
     }
 
@@ -142,7 +148,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
             let c = l.channel(layer: layer, strip: i, on: bridge.mixer)
             strips[i].selectItem(at: max(strips[i].indexOfItem(withRepresentedObject: c?.id ?? ""), 0))
             names[i].stringValue = c.flatMap { l.labels[$0.id]?.name } ?? ""
-            names[i].placeholderString = c.map { bridge.mixer.defaultName($0) } ?? ""
+            names[i].placeholderString = c.map { bridge.controller.mixerNames[$0.id] ?? bridge.mixer.defaultName($0) } ?? ""
             names[i].isEnabled = c != nil; colours[i].isEnabled = c != nil
             colours[i].selectItem(at: c.map { l.colour($0) } ?? 0)
             buses[i].selectItem(at: max(buses[i].indexOfItem(withRepresentedObject: l.bus(i, on: bridge.mixer)?.id ?? ""), 0))
@@ -166,6 +172,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     }
     @objc private func colourChanged(_ p: NSPopUpButton) { relabel(p.tag) }
     @objc private func busChanged(_ p: NSPopUpButton) { bridge.layout.buses[p.tag] = p.selectedItem?.representedObject as? String ?? "" }
+    @objc private func readNamesChanged() { bridge.readsNames = readNames.state == .on }
     @objc private func softKeysChanged() { bridge.layout.soloPressesSoftKeys = softKeys.state == .on }
 
     private func relabel(_ i: Int) {

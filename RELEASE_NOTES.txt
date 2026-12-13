@@ -1,1 +1,1 @@
-Now controls Allen & Heath CQ mixers (CQ-12T, CQ-18T, CQ-20B) as well as the SQ. Pick yours under Mixer in the menu; each one keeps its own address, layers and names.
+New: can show the channel names stored on an SQ (off until you turn it on in Settings). Also adds a read-only check of the SQ's own protocol, the first step towards EQ, gain and dynamics.

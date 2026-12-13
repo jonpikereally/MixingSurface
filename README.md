@@ -43,11 +43,25 @@ Each of the 8 layers has 8 strips: any input, group, FX return, LR, aux, FX send
 
 These come from the mixers' MIDI protocols, which don't include them:
 
-- no channel names from the mixer (type them in Settings)
+- no channel names (type them in Settings, or on an SQ see below)
 - no meters
 - no PAFL/solo
 
 A CQ accepts only one network MIDI connection at a time, so close Allen & Heath's MIDI Control app or anything else using it. On a CQ, pan to a pair of outputs works when they're linked and Follow Main LR Pan is off.
+
+## Channel names from an SQ (new, not yet tried on a real mixer)
+
+Turn on "Read channel names from the SQ" in Settings and the displays show the mixer's own names. A name typed in Settings wins. This uses the SQ's undocumented control protocol, the one SQ MixPad uses. The app only reads from it, connects for a moment and leaves.
+
+To check it on your mixer first, with MixingSurface quit:
+
+```
+MixingSurface.app/Contents/MacOS/MixingSurface --sq-probe 192.168.1.60
+```
+
+Use your SQ's address, and add the MIDI channel if it isn't 1. It changes nothing on the mixer. It lists the names it found, compares levels and mutes with the documented MIDI protocol, and saves what the mixer sent to `~/Library/Logs`. That file includes your channel names, so look before you share it.
+
+The message format comes from the notes in [allen-heath-sq-tools](https://github.com/hrueger/allen-heath-sq-tools) (MIT).
 
 ## Test and build
 

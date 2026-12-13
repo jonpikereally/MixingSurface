@@ -11,6 +11,9 @@ final class Controller {
     var toSurface: (_ bytes: [UInt8], _ key: String) -> Void = { _, _ in }
     var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     var onChange: () -> Void = {}
+    var onScene: () -> Void = {}
+    /// By channel id, read from the mixer. A name typed in Settings wins.
+    var mixerNames: [String: String] = [:] { didSet { if mixerNames != oldValue { paint() } } }
 
     /// Change it with `use(_:layout:)`.
     private(set) var model = MixerModel.sq
@@ -67,6 +70,8 @@ final class Controller {
         return Target(channel: what, level: level, mute: model.mute(what), pan: model.pan(what, to: to))
     }
 
+    func name(_ c: Channel) -> String { layout.typedName(c) ?? mixerNames[c.id] ?? model.defaultName(c) }
+
     private var visible: [Param] {
         let t = (0..<MCU.strips).compactMap(target)
         var seen = Set<Param>()
@@ -81,6 +86,7 @@ final class Controller {
         mixerDisconnected()
         model = m
         bus = nil; layer = 0; flash = nil
+        mixerNames = [:]
         law = .audio
         if l != layout { layout = l } else { jobsChanged() }
         updateLaw()
@@ -118,7 +124,7 @@ final class Controller {
             if held[p] != nil { return }
             if values[p] != v { values[p] = v; changed = true }
         }
-        if sceneChanged { askVisible() }
+        if sceneChanged { askVisible(); onScene() }
         if changed { updateLaw(); paint(); onChange() }
     }
 
@@ -278,7 +284,7 @@ final class Controller {
 
     func show(bus b: Bus?) {
         bus = b
-        say(b.map { "Sends on faders: \(layout.name($0.master, on: model))" } ?? "Main mix")
+        say(b.map { "Sends on faders: \(name($0.master))" } ?? "Main mix")
         jobsChanged()
     }
 
@@ -318,7 +324,7 @@ final class Controller {
             v.select = bus != nil && layout.bus(i, on: model) == bus
             v.solo = softKeyDown[i]
             if let t = target(i) {
-                v.top = layout.name(t.channel, on: model)
+                v.top = name(t.channel)
                 v.colour = layout.colour(t.channel)
                 if mixerOnline {
                     v.mute = (values[t.mute] ?? 0) != 0
