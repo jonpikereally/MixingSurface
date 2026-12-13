@@ -35,7 +35,7 @@ native() {   # native <port> <expected> [pretend SQ options]: reading names; not
   local OK=0; "$CACHE/ms-tests" --native $PORT $WANT || OK=1
   kill $FAKE 2>/dev/null || true
   [[ $OK == 0 ]] || exit 1
-  if grep -E "WRITE|SOLO|EQ|GATE|COMP" "$LOG"; then echo "FAIL: the app tried to change something on the SQ"; exit 1; fi
+  if grep -E "WRITE|SOLO|^SET" "$LOG"; then echo "FAIL: the app tried to change something on the SQ"; exit 1; fi
 }
 native 52331 ok
 native 52332 MS-208 --size 97400
@@ -56,11 +56,20 @@ MS_PROBE_NATIVE_PORT=52342 MixingSurface.app/Contents/MacOS/MixingSurface --sq-s
 [[ "$(grep SOLO "$CACHE/native-wrong.log" | tr '\n' ' ')" == "SOLO 2C 1 SOLO 2C 0 " ]] || { echo "FAIL: the solo test should send one on and one off"; exit 1; }
 [[ "$(grep SOLO "$CACHE/native-bridge.log" | tr '\n' ' ')" == "SOLO 00 1 SOLO 00 0 SOLO 01 1 SOLO 01 0 " ]] || { echo "FAIL: the app sent other solos"; exit 1; }
 echo "solo: ok"
-MS_PROBE_NATIVE_PORT=52342 MixingSurface.app/Contents/MacOS/MixingSurface --sq-switch-test 127.0.0.1 ip45 eq gate comp > "$CACHE/switch.txt" || { cat "$CACHE/switch.txt"; echo "FAIL: switch test"; exit 1; }
-flips() { grep -E "^(EQ|GATE|COMP) " "$CACHE/native-$1.log" | tr '\n' ' '; }
-[[ "$(flips wrong)" == "EQ 2C 1 EQ 2C 0 GATE 2C 1 GATE 2C 0 COMP 2C 0 COMP 2C 1 " ]] || { echo "FAIL: the switch test should flip each once and put it back"; exit 1; }
-[[ "$(flips bridge)" == "EQ 00 1 GATE 00 1 COMP 00 1 GATE 00 0 " ]] || { echo "FAIL: the app sent other switches"; exit 1; }
-echo "switches: ok"
+sets() { grep "^SET " "$CACHE/native-$1.log" | cut -d' ' -f2- | tr '\n' ' '; }
+[[ "$(sets bridge)" == "COMP 00 1 HPF-FREQ 00 26006 LM-GAIN 00 32256 GATE 00 1 RATIO 00 22 " ]] || { echo "FAIL: the app sent other settings: $(sets bridge)"; exit 1; }
+control() { MS_PROBE_NATIVE_PORT=$1 MixingSurface.app/Contents/MacOS/MixingSurface --sq-control-test 127.0.0.1 ip45 "${@:2}" > "$CACHE/control.txt"; }
+control 52342 --look || { echo "FAIL: control test, looking"; exit 1; }
+[[ -z "$(sets wrong)" ]] || { echo "FAIL: --look changed something"; exit 1; }
+control 52342 comp hpfFreq lfGain compRatio gateHold compGain hpfSlope lmWidth=1 compAttack=21823 || { cat "$CACHE/control.txt"; echo "FAIL: control test"; exit 1; }
+if control 52342 compRatio=41; then echo "FAIL: a number out of range should be refused"; exit 1; fi
+[[ "$(sets wrong)" == "COMP 2C 0 COMP 2C 1 HPF-FREQ 2C 26006 HPF-FREQ 2C 21398 LF-GAIN 2C 31232 LF-GAIN 2C 32768 RATIO 2C 26 RATIO 2C 20 GATE-HOLD 2C 32633 GATE-HOLD 2C 30840 MAKE-UP 2C 33536 MAKE-UP 2C 32768 HPF-SLOPE 2C 2 HPF-SLOPE 2C 1 LM-WIDTH 2C 1 " ]] || { echo "FAIL: the control test should move each once and put it back, or leave it when told a number: $(sets wrong)"; exit 1; }
+python3 -I Tests/fake_sq_native.py 52343 --stuck --log "$CACHE/native-stuck.log" & STUCK=$!
+sleep 0.5
+if control 52343 eq gate; then echo "FAIL: the control test should stop when nothing changes"; exit 1; fi
+[[ "$(sets stuck)" == "EQ 2C 0 " ]] || { echo "FAIL: it should stop after the first: $(sets stuck)"; exit 1; }
+kill $STUCK 2>/dev/null || true
+echo "controls: ok"
 probe 52342 "64 of 65 match"; grep -q "Ip 3: .* muted" "$CACHE/probe.txt"; echo "probe finds a difference: ok"
 kill $NATIVE $MIDI $WRONG 2>/dev/null || true
 if grep -h WRITE "$CACHE"/native-*.log; then echo "FAIL: the app tried to change something on the SQ"; exit 1; fi

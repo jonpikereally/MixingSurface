@@ -329,42 +329,115 @@ do {    // solo
     check(heard.count == 2 && heard.allSatisfy { $0.0 == .input(45) } && heard.map(\.1) == [true, false], "solo: only real solos of known channels are heard")
 }
 
-do {    // one channel's switches on the knobs
+do {    // one channel's settings on the knobs
     let r = Rig(); r.up()
-    var sent: [(SQSwitch, Channel, Bool)] = [], works = true
-    r.c.toSwitch = { sent.append(($0, $1, $2)); return works }
-    let state: [String: [SQSwitch: Bool]] = ["ip1": [.eq: true, .gate: false, .comp: false], "ip2": [.eq: false, .gate: false, .comp: false]]
+    var sent: [(SQControl, Channel, Int)] = [], works = true
+    r.c.toSet = { sent.append(($0, $1, $2)); return works }
+    // As they were on a real SQ-5's vocal channel
+    let vox: [SQControl: Int] = [.hpf: 1, .hpfFreq: 23142, .gate: 0, .gateThreshold: 23530, .comp: 1, .compThreshold: 31231, .eq: 1,
+                                 .lfGain: 32208, .lfFreq: 20698, .lmGain: 31968, .lmFreq: 28727, .hmGain: 32768, .hmFreq: 42798, .hfGain: 32768, .hfFreq: 52016,
+                                 .hpfSlope: 1, .gateDepth: 37888, .gateAttack: 12966, .gateHold: 30840, .gateRelease: 31584,
+                                 .compRatio: 20, .compAttack: 21823, .compRelease: 31374, .compGain: 32768, .lmWidth: 16, .hmWidth: 16]
+    let state = ["ip1": vox, "ip2": vox]
     func press(_ i: Int, hold: TimeInterval = 0.1) { r.c.handle(.knobPress(i, true)); r.run(hold); r.c.handle(.knobPress(i, false)) }
+    func shown(_ i: Int) -> String { r.c.views()[i].bottom }
     press(0, hold: 0.7); check(r.c.opened == nil, "a channel doesn't open before the mixer has said how it's set")
-    r.c.switchesRead(state); r.run(1.5); r.sets = []
+    r.c.settingsRead(state); r.run(1.5); r.sets = []
     press(1); check(r.c.opened == nil && r.sets.count == 1, "a short press still centres the pan")
     r.run(2); r.sets = []
     press(0, hold: 0.7); check(r.c.opened == .input(1) && r.sets.count == 0, "holding a knob opens its channel and leaves the pan alone")
+    check(r.c.views().map(\.bottom).joined().hasPrefix("Ip 1: knob 1 turns for more, presses to go back"), "and says how it works")
     r.run(1.5)
+    same(r.c.views().map(\.bottom), ["<Ip 1", "HPF 130", "Gate --", "Comp -6", "LF -2.2", "LM -3.1", "HM    0", "HF    0"], "its settings are on the displays")
     let v = r.c.views()
-    same(v[0...3].map(\.bottom), ["<Ip 1", "EQ   ON", "Gate --", "Comp --"], "its switches are on the displays")
-    check(v[1].ring == 11 && v[2].ring == nil && v[0].ring == nil && v[6].ring == nil, "and lit on the knobs")
+    check(v[0].ring == 1 && v[1].ring == 5 && v[2].ring == nil && v[6].ring == 6, "what's on is lit, where it's set")
     same(v[0].top, r.c.name(.input(1)), "the strips keep their names")
-    r.c.handle(.knob(5, 3)); same(r.sets.count, 0, "turning a knob does nothing while a channel is open")
-    press(2); check(sent.count == 1 && sent[0].0 == .gate && sent[0].1 == .input(1) && sent[0].2, "knob 3 switches the gate on")
-    r.c.switchesRead(state); same(r.c.views()[2].bottom, "Gate ON", "an older snapshot doesn't undo it")
-    r.run(2); r.c.switchesRead(state); same(r.c.views()[2].bottom, "Gate --", "after that the mixer is right")
-    press(1); check(sent.count == 2 && sent[1].0 == .eq && !sent[1].2, "knob 2 switches the EQ off")
-    r.c.switchHeard(.comp, .input(1), true); same(r.c.views()[3].bottom, "Comp ON", "a switch from another app shows")
-    works = false; press(3); same(r.c.switches["ip1"]?[.comp], true, "a switch that couldn't be sent doesn't change"); works = true
-    r.run(2); r.c.handle(.touch(1, true)); check(r.c.views()[1].bottom != "EQ   --", "a touched fader shows its level"); r.c.handle(.touch(1, false))
+
+    r.c.handle(.knob(1, 2)); check(sent.count == 1 && sent[0].0 == .hpfFreq && sent[0].1 == .input(1) && sent[0].2 == 23142 + 768 && r.sets.isEmpty, "knob 2 turns the high-pass, and no pan")
+    same(shown(1), "HPF 146", "two semitones up")
+    r.c.handle(.knob(2, -1)); same(shown(2), "Gt-36.5", "a gate that's off shows its threshold while it's turned")
+    same(sent.last?.2, SQControl.raw(dB: -36.5), "in steps of half a dB")
+    r.run(1.6); same(shown(2), "Gate --", "and goes back to off")
+    press(2); check(sent.last?.0 == .gate && sent.last?.2 == 1, "knob 3 switches the gate on"); same(shown(2), "Gt-36.5", "and its threshold stays up")
+    r.c.settingsRead(state); same(shown(2), "Gt-36.1", "an older snapshot doesn't undo what was just switched")
+    r.run(2); r.c.settingsRead(state); same(shown(2), "Gate --", "after that the mixer is right")
+
+    r.c.handle(.knob(4, 5)); check(sent.last?.0 == .lfGain, "an EQ knob turns gain"); same(shown(4), "LF +0.5", "shown with its sign")
+    press(4); same(shown(4), "LF 90Hz", "a press changes it to frequency")
+    r.c.handle(.knob(4, 12)); check(sent.last?.0 == .lfFreq, "and then it turns that"); same(shown(4), "LF180Hz", "an octave up")
+    press(4); same(shown(4), "LF +0.5", "and back")
+    press(7); same(shown(7), "HF  10k", "kHz"); press(7)
+    press(5); press(5); same(shown(5), "LM  0.5", "a second press on a mid band is its width")
+    r.c.handle(.knob(5, 2)); check(sent.last?.0 == .lmWidth && sent.last?.2 == 18, "a step per click"); r.c.handle(.knob(5, 99)); same(sent.last?.2, 25, "up to the last one")
+    press(5); same(shown(5), "LM -3.1", "and a third is its gain again")
+
+    // The other pages
+    r.c.handle(.knob(0, 5)); same(r.c.page, 1, "turning knob 1 goes on one page, however far")
+    r.c.handle(.knob(0, 1)); same(r.c.page, 1, "and not two in one flick")
+    check(r.c.views().map(\.bottom).joined().hasPrefix("Page 2 of 3: high-pass and gate") && sent.last?.0 == .lmWidth, "says which, and sends nothing")
+    r.run(1.6)
+    same(r.c.views().map(\.bottom), ["<Ip 1", "HPF 130", "Slp  12", "Gate --", "Dep  20", "A 150us", "H 150ms", "R 200ms"], "high-pass and gate, as the mixer has them")
+    check(r.c.views()[0].ring == 6 && r.c.views()[4].ring == nil, "the gate is off, so its knobs are dark")
+    r.c.handle(.knob(2, 1)); check(sent.last?.0 == .hpfSlope && sent.last?.2 == 2, "slope"); same(shown(2), "Slp  18", "in dB an octave")
+    r.c.handle(.knob(5, 1)); check(sent.last?.0 == .gateAttack, "gate attack"); same(shown(5), "A 165us", "a tenth longer per click")
+    r.c.handle(.knob(6, 99)); same(sent.last?.2, 39912, "hold stops at the end"); same(shown(6), "Hold 5s", "at 5 seconds")
+    var quiet = sent.count; press(5); press(5, hold: 0.7); same(sent.count, quiet, "pressing a knob that's only a value does nothing"); check(r.c.opened != nil, "and stays open")
+    press(3); check(sent.last?.0 == .gate && sent.last?.2 == 1 && r.c.views()[4].ring != nil, "the gate's switch works here too"); press(3)
+    r.c.handle(.knob(0, 1)); r.run(1.6)
+    same(r.c.views().map(\.bottom), ["<Ip 1", "Comp -6", "Ratio 3", "A 4.6ms", "R 184ms", "Gain  0", "", ""], "the compressor")
+    r.c.handle(.knob(2, 1)); check(sent.last?.0 == .compRatio && sent.last?.2 == 21, "ratio"); same(shown(2), "Ra ~3.2", "a step nobody has written down says so")
+    quiet = sent.count; r.c.handle(.knob(7, 3)); press(7); same(sent.count, quiet, "knobs with nothing on them do nothing")
+    r.c.handle(.knob(0, 1)); same(r.c.page, 2, "there's no page 4")
+    r.c.handle(.knob(0, -1)); r.run(0.5); r.c.handle(.knob(0, -1)); same(r.c.page, 0, "and back to the first"); r.run(1.6); r.c.settingsRead(state); sent = []
+    let before = sent.count
+    press(5, hold: 0.7); check(sent.count == before + 1 && sent.last?.0 == .eq && sent.last?.2 == 0, "holding an EQ knob switches the EQ off")
+    r.run(1.6); same(r.c.views()[4...7].map(\.bottom), ["LF   --", "LM   --", "HM   --", "HF   --"], "all four bands show it")
+    check(r.c.views()[5].ring == nil, "and go dark")
+    r.c.handle(.knob(6, 99)); same(sent.last?.2, SQControl.raw(dB: 15), "stops at the end of its range")
+    let end = sent.count; r.c.handle(.knob(6, 3)); same(sent.count, end, "and sends nothing past it")
+
+    r.c.settingHeard(.comp, .input(1), 0); same(shown(3), "Comp --", "a change from another app shows")
+    works = false; press(3); same(r.c.settings["ip1"]?[.comp], 0, "what couldn't be sent doesn't change"); works = true
+    r.run(2); r.c.handle(.touch(1, true)); check(!shown(1).hasPrefix("HP"), "a touched fader shows its level"); r.c.handle(.touch(1, false))
     press(0); check(r.c.opened == nil, "knob 1 goes back")
+    r.run(0.1); r.sets = []; r.c.handle(.knob(0, 3)); same(r.sets.count, 1, "and the knobs are pans again")
     press(0, hold: 0.7); r.c.handle(.rec(1, true)); check(r.c.opened == nil, "changing layer goes back too")
     r.c.handle(.rec(0, true)); r.run(1)
     press(7, hold: 0.7); check(r.c.opened == nil, "LR can't be opened")
-    r.run(0.5); press(0, hold: 0.7); sent = []; r.c.switchesRead([:]); r.run(2)
-    press(1); check(sent.isEmpty && r.c.views()[1].bottom != "EQ   ON", "nothing is sent when the mixer's state isn't known")
+    r.run(0.5); press(0, hold: 0.7); sent = []; r.c.settingsRead([:]); r.run(2)
+    press(1); r.c.handle(.knob(1, 2)); press(5, hold: 0.7); check(sent.isEmpty, "nothing is sent when the mixer's state isn't known")
+    r.run(2); same(shown(1), "HPF   ?", "and the display says so")
     r.c.mixerDisconnected(); check(r.c.opened == nil, "losing the mixer closes the channel")
 
-    for (s, m) in [(SQSwitch.eq, "F7 38 11 1A 2C 00 01 00"), (.gate, "F7 08 0F 0C 2C 00 01 00"), (.comp, "F7 08 13 0C 2C 00 01 00")] {
-        same(NativeRequest.flip(s, place: 0x2C, on: true).bytes, hex(m), "\(s.name): the message that worked on a real SQ-5")
-        let h = SQSnapshot.flipped(NativeFrame(kind: 0xF7, body: Array(hex(m).dropFirst())))
-        check(h?.0 == s && h?.1 == .input(45) && h?.2 == true && SQSnapshot.solo(NativeFrame(kind: 0xF7, body: Array(hex(m).dropFirst()))) == nil, "\(s.name): heard from another app")
+    for (s, value, m) in [(SQControl.eq, 1, "F7 38 11 1A 2C 00 01 00"), (.gate, 1, "F7 08 0F 0C 2C 00 01 00"), (.comp, 1, "F7 08 13 0C 2C 00 01 00"),
+                          (.compThreshold, 0x7A00, "F7 38 13 0E 2C 00 00 7A"), (.hfFreq, 0xCB30, "F7 38 11 17 2C 00 30 CB"),
+                          (.compRatio, 40, "F7 13 13 0F 2C 00 28 00"), (.gateHold, 24832, "F7 0F 0F 12 2C 00 00 61"), (.hpfSlope, 3, "F7 0E 0E 0E 2C 00 03 00")] {
+        same(NativeRequest.set(s, place: 0x2C, value).bytes, hex(m), "\(s.name): its message")
+        let f = NativeFrame(kind: 0xF7, body: Array(hex(m).dropFirst())), h = SQSnapshot.changed(f)
+        check(h?.0 == s && h?.1 == .input(45) && h?.2 == value && SQSnapshot.solo(f) == nil, "\(s.name): heard from another app")
+    }
+    same(Set(SQControl.allCases.map { Array($0.code.dropFirst()) }).count, SQControl.allCases.count, "no two controls share a message")
+    // What the mixer stores for its own default settings
+    same([0x5396, 0x4797, 0x6811, 0xA72E, 0xCB30].map { SQControl.lfFreq.text($0) }, ["100", "63", "220", "2.5k", "10k"], "the SQ's frequencies")
+    same([0x6200, 0x7A00, 0x8000].map { SQControl.gateThreshold.text($0) }, ["-30", "-6", "0"], "and levels")
+    // The lowest and highest MixPad sends, against Allen & Heath's published ranges
+    func ends(_ s: SQControl) -> [String] { [s.words(s.range.lowerBound), s.words(s.range.upperBound)] }
+    same(ends(.gateAttack), ["50us", "300ms"], "gate attack's range"); same(ends(.gateHold), ["10ms", "5s"], "hold's"); same(ends(.gateRelease), ["10ms", "1s"], "release's")
+    same(ends(.compAttack), ["30us", "300ms"], "compressor attack's"); same(ends(.compRelease), ["50ms", "2s"], "release's")
+    same(ends(.compRatio), ["1:1", "inf:1"], "ratio's"); same(ends(.compGain), ["0 dB", "18 dB"], "make-up's"); same(ends(.gateDepth), ["0 dB", "60 dB"], "depth's")
+    // As MixPad's screen showed them
+    same([1, 16, 25].map { SQControl.lmWidth.text($0) }, ["1.5", "0.5", "1/9"], "EQ width in octaves")
+    same([SQControl.lmFreq.words(28284), SQControl.lmGain.words(33922), SQControl.hpfFreq.words(21402), SQControl.hmFreq.words(42785)], ["282 Hz", "+4.5 dB", "100 Hz", "2.5kHz"], "frequency and gain")
+    same(Set(SQControl.lmWidth.range.map { SQControl.lmWidth.text($0) }).count, 25, "a name for every width step")
+    same(ends(.hpfSlope), ["12 dB/octave", "24 dB/octave"], "slope's")
+    check(zip(0..<40, 1...40).allSatisfy { a, b in
+        func n(_ v: Int) -> Double { Double(SQControl.compRatio.text(v).replacingOccurrences(of: "~", with: "")) ?? .infinity }
+        return n(a) < n(b) }, "each ratio step is more than the last")
+    check(SQSnapshot.changed(NativeFrame(kind: 0xF7, body: hex("13 13 0F 2C 00 29 00"))) == nil, "a ratio step that doesn't exist is ignored")
+    for s in SQControl.allCases {
+        let r = s.range
+        check(r.lowerBound >= 0 && r.upperBound <= 0xFFFF && s.turned(r.lowerBound, by: -9) == r.lowerBound && s.turned(r.upperBound, by: 9) == r.upperBound, "\(s.name): stays in range")
+        check(stride(from: r.lowerBound, through: r.upperBound, by: 37).allSatisfy { s.text($0).count <= 5 }, "\(s.name): fits the display")
     }
 }
 
@@ -557,20 +630,27 @@ if let i = CommandLine.arguments.firstIndex(of: "--bridge"), CommandLine.argumen
         press(); wait(0.5) { false }
         same(heard.count, 0, "bridge: no solo when SOLO presses SoftKeys")
         b.layout.soloPressesSoftKeys = false
-        // Open input 1 and switch its EQ, gate and compressor.
-        var flips: [(SQSwitch, Channel, Bool)] = []
-        other.onFrame = { if let s = SQSnapshot.flipped($0) { flips.append(s) } }
-        wait(5) { b.controller.switches["ip1"] != nil }
-        same(b.controller.switches["ip1"], [.eq: false, .gate: false, .comp: false], "bridge: the switches are read")
+        // Open input 1, switch its compressor and turn its high-pass and an EQ band.
+        var changes: [(SQControl, Channel, Int)] = []
+        other.onFrame = { if let s = SQSnapshot.changed($0) { changes.append(s) } }
+        wait(5) { b.controller.settings["ip1"] != nil }
+        same(b.controller.settings["ip1"]?.count, SQControl.allCases.count, "bridge: the settings are read")
+        same(b.controller.settings["ip1"]?[.compThreshold], 0x7A00, "bridge: from the right place")
         b.controller.handle(.knobPress(0, true)); wait(2) { b.controller.opened != nil }; b.controller.handle(.knobPress(0, false))
         check(b.controller.opened == .input(1), "bridge: holding knob 1 opens input 1")
-        for k in 1...3 { b.controller.handle(.knobPress(k, true)); b.controller.handle(.knobPress(k, false)) }
-        wait(3) { flips.count == 3 }
-        check(flips.map(\.0) == [.eq, .gate, .comp] && flips.allSatisfy { $0.1 == .input(1) && $0.2 }, "bridge: knobs 2-4 switch them on at the mixer")
+        b.controller.handle(.knobPress(3, true)); b.controller.handle(.knobPress(3, false))
+        b.controller.handle(.knob(1, 12)); b.controller.handle(.knob(5, -4))
+        wait(3) { changes.count == 3 }
+        check(changes.map(\.0) == [.comp, .hpfFreq, .lmGain] && changes.map(\.2) == [1, 0x5396 + 4608, 0x7E00], "bridge: the mixer gets them")
         wait(3.5) { false }
-        same(b.controller.switches["ip1"], [.eq: true, .gate: true, .comp: true], "bridge: and the mixer agrees afterwards")
-        other.flip(.gate, .input(1), false); wait(0.5) { b.controller.switches["ip1"]?[.gate] == false }
-        same(b.controller.switches["ip1"]?[.gate], false, "bridge: another app's switch shows at once")
+        let now = b.controller.settings["ip1"]
+        check(now?[.comp] == 1 && now?[.hpfFreq] == 0x5396 + 4608 && now?[.lmGain] == 0x7E00, "bridge: and agrees afterwards")
+        other.set(.gate, .input(1), 1); wait(0.5) { b.controller.settings["ip1"]?[.gate] == 1 }
+        same(b.controller.settings["ip1"]?[.gate], 1, "bridge: another app's change shows at once")
+        check(!other.set(.lmGain, .input(1), 0xFFFF), "bridge: nothing outside a control's range is ever sent")
+        for _ in 0..<2 { b.controller.handle(.knob(0, 1)); wait(0.4) { false } }
+        b.controller.handle(.knob(2, 2)); wait(3.5) { false }
+        check(changes.last?.0 == .compRatio && changes.last?.2 == 22 && b.controller.settings["ip1"]?[.compRatio] == 22, "bridge: the ratio on page 3 reaches the mixer, which agrees")
         b.controller.handle(.knobPress(0, true)); b.controller.handle(.knobPress(0, false))
         check(b.controller.opened == nil, "bridge: knob 1 goes back")
         other.cancel()

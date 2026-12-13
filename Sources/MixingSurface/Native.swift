@@ -9,34 +9,6 @@ import Network
 /// `NativeRequest` is everything the app can say on this connection. Only the
 /// controls at the end change anything on the mixer, and one is added only
 /// after it has been tried on a real one.
-/// On/off switches on an SQ input, all tried on a real SQ-5.
-enum SQSwitch: String, CaseIterable {
-    case eq, gate, comp
-
-    var name: String {
-        switch self {
-        case .eq: return "EQ"
-        case .gate: return "Gate"
-        case .comp: return "Comp"
-        }
-    }
-    /// Where its 0 or 1 is in a channel's block of the snapshot.
-    var offset: Int {
-        switch self {
-        case .eq: return 173
-        case .gate: return 121
-        case .comp: return 302
-        }
-    }
-    fileprivate var code: [UInt8] {
-        switch self {
-        case .eq: return [0x38, 0x11, 0x1A]
-        case .gate: return [0x08, 0x0F, 0x0C]
-        case .comp: return [0x08, 0x13, 0x0C]
-        }
-    }
-}
-
 enum NativeRequest: Equatable {
     case meterPort(UInt16)      // where to send meters; also opens the conversation
     case ack
@@ -46,7 +18,7 @@ enum NativeRequest: Equatable {
     case more(UInt8)            // 0D, 11, 0F: three follow-ups MixPad sends
     case stillHere
     case solo(place: UInt8, on: Bool)       // PAFL: what the engineer hears, not the mix
-    case flip(SQSwitch, place: UInt8, on: Bool)
+    case set(SQControl, place: UInt8, Int)
 
     static let followUps: [NativeRequest] = [.more(0x0D), .more(0x11), .more(0x0F)]
 
@@ -60,7 +32,7 @@ enum NativeRequest: Equatable {
         case .more(let k): return frame(k)
         case .stillHere: return frame(0x03)
         case .solo(let place, let on): return [0xF7, 0x08, 0x15, 0x0C, place, 0x00, on ? 1 : 0, 0x00]
-        case .flip(let s, let place, let on): return [0xF7] + s.code + [place, 0x00, on ? 1 : 0, 0x00]
+        case .set(let s, let place, let v): return [0xF7] + s.code + [place, 0x00, UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF)]
         }
     }
     private func frame(_ kind: UInt8, _ body: [UInt8] = []) -> [UInt8] {
@@ -157,28 +129,30 @@ struct SQSnapshot {
         return (c, b[5] == 1)
     }
 
-    /// An EQ, gate or compressor switched somewhere else.
-    static func flipped(_ f: NativeFrame) -> (SQSwitch, Channel, Bool)? {
+    /// One of an input's settings changed somewhere else.
+    static func changed(_ f: NativeFrame) -> (SQControl, Channel, Int)? {
         let b = f.body
-        guard f.kind == 0xF7, b.count == 7, b[4] == 0, b[5] < 2, b[6] == 0,
-              let s = SQSwitch.allCases.first(where: { $0.code.dropFirst().elementsEqual(b[1...2]) }), let c = channel(at: Int(b[3])) else { return nil }
-        return (s, c, b[5] == 1)
+        guard f.kind == 0xF7, b.count == 7, b[4] == 0,
+              let s = SQControl.allCases.first(where: { $0.code.dropFirst().elementsEqual(b[1...2]) }), let c = channel(at: Int(b[3])) else { return nil }
+        let v = Int(b[5]) | Int(b[6]) << 8
+        return s.size == 1 && !s.range.contains(v) ? nil : (s, c, v)
     }
-    /// For every input, by channel id.
-    var switches: [String: [SQSwitch: Bool]] {
-        var out: [String: [SQSwitch: Bool]] = [:]
+    /// Every input's settings, by channel id.
+    var settings: [String: [SQControl: Int]] {
+        var out: [String: [SQControl: Int]] = [:]
         for c in MixerModel.sq.channels {
             guard case .input = c else { continue }
-            for s in SQSwitch.allCases { out[c.id, default: [:]][s] = isOn(s, c) }
+            for s in SQControl.allCases { out[c.id, default: [:]][s] = value(s, c) }
         }
         return out
     }
 
-    /// nil if the byte isn't a plain 0 or 1.
-    func isOn(_ s: SQSwitch, _ c: Channel) -> Bool? {
+    /// nil if a switch's byte isn't a plain 0 or 1, or a list has no such step.
+    func value(_ s: SQControl, _ c: Channel) -> Int? {
         guard let p = Self.place(c), Self.places.contains(p) else { return nil }
-        let v = b[884 + p * 336 + s.offset]
-        return v < 2 ? v == 1 : nil
+        let at = 884 + p * 336 + s.offset
+        if s.size == 1 { return s.range.contains(Int(b[at])) ? Int(b[at]) : nil }
+        return Int(b[at]) | Int(b[at + 1]) << 8
     }
     /// For finding out where something is kept.
     func differences(from o: SQSnapshot) -> [Int] { b.indices.filter { b[$0] != o.b[$0] } }
@@ -322,7 +296,7 @@ final class NativeReader {
     @discardableResult
     func solo(_ c: Channel, _ on: Bool) -> Bool { change(c) { .solo(place: $0, on: on) } }
     @discardableResult
-    func flip(_ s: SQSwitch, _ c: Channel, _ on: Bool) -> Bool { change(c) { .flip(s, place: $0, on: on) } }
+    func set(_ s: SQControl, _ c: Channel, _ v: Int) -> Bool { s.range.contains(v) && change(c) { .set(s, place: $0, v) } }
 
     private func change(_ c: Channel, _ request: (UInt8) -> NativeRequest) -> Bool {
         guard !finished, case .success? = result, let p = SQSnapshot.place(c).flatMap(UInt8.init(exactly:)) else { return false }

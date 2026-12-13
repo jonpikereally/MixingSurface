@@ -7,7 +7,8 @@ import AppKit
 //   MixingSurface --ports              MIDI ports, and which one looks like the Extender
 //   MixingSurface --sq-probe <address>  check the SQ's own protocol; reads only
 //   MixingSurface --sq-solo-test <address> <channel id>  switches one solo on and off again
-//   MixingSurface --sq-switch-test <address> <channel id> <eq|gate|comp>...  flips each and puts it back
+//   MixingSurface --sq-control-test <address> <channel id> <control>...  moves each setting and puts it back
+//   MixingSurface --sq-watch <address> [minutes]  prints what others change on the SQ; only listens
 //   MixingSurface --monitor            print what the Extender sends (Ctrl-C to stop)
 
 let arguments = CommandLine.arguments
@@ -22,7 +23,8 @@ if arguments.contains("--ports") {
 }
 if arguments.contains("--monitor") { Monitor.run() }
 if let i = arguments.firstIndex(of: "--sq-solo-test") { SoloTest.run(Array(arguments.dropFirst(i + 1))) }
-if let i = arguments.firstIndex(of: "--sq-switch-test") { SwitchTest.run(Array(arguments.dropFirst(i + 1))) }
+if let i = arguments.firstIndex(of: "--sq-watch") { Watch.run(Array(arguments.dropFirst(i + 1))) }
+if let i = arguments.firstIndex(of: "--sq-control-test") { ControlTest.run(Array(arguments.dropFirst(i + 1))) }
 if let i = arguments.firstIndex(of: "--sq-probe") { Probe.run(Array(arguments.dropFirst(i + 1))) }
 
 enum Monitor {

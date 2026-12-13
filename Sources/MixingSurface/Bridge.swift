@@ -81,13 +81,13 @@ final class Bridge {
         get { mixer == .sq && (defaults.object(forKey: "showsMeters") as? Bool ?? true) }
         set { defaults.set(newValue, forKey: "showsMeters"); onChange() }        // the next tick acts on it
     }
-    /// Meters, solo and the channel switches need the connection to stay open.
+    /// Meters, solo and opening a channel need the connection to stay open.
     private var listens: Bool { mixer == .sq && controller.surfaceOnline }
 
     private func stopNames() {
         namesAgain?.cancel(); namesAgain = nil
         names?.cancel(); names = nil
-        controller.switchesRead([:])
+        controller.settingsRead([:])
         namesFailed = 0
         clear(.namesNotRead); clear(.namesUnknownFormat)
     }
@@ -103,7 +103,7 @@ final class Bridge {
             let r = NativeReader(host: self.mixerAddress, port: self.namesPort) { [weak self] result in
                 guard let self else { return }
                 self.names = nil
-                self.controller.switchesRead([:])
+                self.controller.settingsRead([:])
                 switch result {
                 case .success(let s): self.namesRead(s)
                 case .failure(let e):
@@ -118,7 +118,7 @@ final class Bridge {
             r.onSnapshot = { [weak self] in self?.namesRead($0) }
             r.onMeter = { [weak self] in if let self, self.showsMeters, let m = SQMeters($0) { self.controller.metersHeard(m) } }
             r.onFrame = { [weak self] in if let (c, on) = SQSnapshot.solo($0) { self?.controller.soloHeard(c, on) }
-                else if let (s, c, on) = SQSnapshot.flipped($0) { self?.controller.switchHeard(s, c, on) } }
+                else if let (s, c, v) = SQSnapshot.changed($0) { self?.controller.settingHeard(s, c, v) } }
             self.names = r
             r.start()
         }
@@ -130,7 +130,7 @@ final class Bridge {
         namesFailed = 0
         clear(.namesNotRead); clear(.namesUnknownFormat)
         controller.mixerAuxes = s.auxes
-        controller.switchesRead(keeping ? s.switches : [:])
+        controller.settingsRead(keeping ? s.settings : [:])
         let l = readsNames ? s.labels : [:]
         if l != controller.mixerLabels { controller.mixerLabels = l; onChange() }
     }
@@ -156,9 +156,9 @@ final class Bridge {
             if case .aux(let n) = c, n > self.controller.mixerAuxes ?? 0 { return false }
             return r.solo(c, on)
         }
-        controller.toSwitch = { [weak self] s, c, on in
+        controller.toSet = { [weak self] s, c, v in
             guard let r = self?.names, r.keeps else { return false }
-            return r.flip(s, c, on)
+            return r.set(s, c, v)
         }
         controller.onChange = { [weak self] in self?.onChange() }
         controller.onScene = { [weak self] in if let self, !self.keeping { self.readNames(after: 1.5) } }      // a scene can rename channels
