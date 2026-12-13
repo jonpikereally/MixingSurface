@@ -1,7 +1,7 @@
 import AppKit
 
 // MixingSurface: makes a Behringer X-Touch Extender control an Allen & Heath
-// SQ mixer, over the mixer's documented MIDI-over-network protocol.
+// SQ or CQ mixer, over the mixer's documented MIDI-over-network protocol.
 //
 //   MixingSurface --print-error-list   every error code, as ERRORS.md rows
 //   MixingSurface --ports              MIDI ports, and which one looks like the Extender
@@ -54,7 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         // A napped app's timers can fire seconds late, which would freeze the faders.
         noNap = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
-                                                      reason: "Connecting the X-Touch Extender to the SQ")
+                                                      reason: "Connecting the X-Touch Extender to the mixer")
         let i = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let menu = NSMenu()
         menu.delegate = self
@@ -73,7 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func refreshTitle() {
         let ok = bridge.controller.mixerOnline && bridge.controller.surfaceOnline && bridge.problems.isEmpty
-        let title = "SQ \(ok ? "●" : bridge.problems.isEmpty ? "○" : "⚠︎")" + (Updater.shared.available != nil ? " ⬆︎" : "")
+        let title = "\(bridge.mixer.name) \(ok ? "●" : bridge.problems.isEmpty ? "○" : "⚠︎")" + (Updater.shared.available != nil ? " ⬆︎" : "")
         guard let b = item?.button, b.title != title else { return }
         b.title = title
         b.toolTip = bridge.problems.isEmpty ? "MixingSurface" : ErrorReporter.hover
@@ -90,8 +90,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             (m ?? menu).addItem(i)
             return i
         }
-        info(c.mixerOnline ? "SQ: connected at \(bridge.mixerAddress)"
-             : bridge.mixerAddress.isEmpty ? "SQ: no address set" : "SQ: not connected (\(bridge.mixerAddress))")
+        info(c.mixerOnline ? "\(bridge.mixer.name): connected at \(bridge.mixerAddress)"
+             : bridge.mixerAddress.isEmpty ? "\(bridge.mixer.name): no address set" : "\(bridge.mixer.name): not connected (\(bridge.mixerAddress))")
         if c.mixerOnline { info("    \(c.law == .linear ? "Linear" : "Audio") taper\(bridge.faderLaw == nil ? " (automatic)" : "") · MIDI channel \(bridge.midiChannel)") }
         info("Extender: \(bridge.surface.portName ?? "not connected")")
         if !bridge.problems.isEmpty {
@@ -102,18 +102,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         menu.addItem(.separator())
-        let layers = NSMenu(), sends = NSMenu(), ports = NSMenu()
+        let mixers = NSMenu(), layers = NSMenu(), sends = NSMenu(), ports = NSMenu()
+        for m in MixerModel.allCases { add(m.models, #selector(pickMixer(_:)), to: mixers, on: m == bridge.mixer).representedObject = m.rawValue }
         for (n, l) in c.layout.layers.enumerated() { add("\(n + 1): \(l.name)", #selector(pickLayer(_:)), to: layers, tag: n, on: n == c.layer) }
         add("Main Mix (LR)", #selector(pickBus(_:)), to: sends, tag: -1, on: c.bus == nil)
-        for n in 0..<MCU.strips { if let b = c.layout.bus(n) { add("Sends to \(c.layout.name(b.master))", #selector(pickBus(_:)), to: sends, tag: n, on: c.bus == b) } }
+        for n in 0..<MCU.strips { if let b = c.layout.bus(n, on: c.model) { add("Sends to \(c.layout.name(b.master, on: c.model))", #selector(pickBus(_:)), to: sends, tag: n, on: c.bus == b) } }
         add("Find Automatically", #selector(pickPort(_:)), to: ports, on: bridge.extenderPort == nil)
         ports.addItem(.separator())
         for p in SurfaceMIDI.portNames() { add(p, #selector(pickPort(_:)), to: ports, on: bridge.extenderPort == p).representedObject = p }
+        add("Mixer", nil).submenu = mixers
         add("Layer (REC Buttons)", nil).submenu = layers
         add("Faders Control (SELECT Buttons)", nil).submenu = sends
         add("Settings…", #selector(openSettings), key: ",")
         add("Extender Port", nil).submenu = ports
-        add("Reconnect", #selector(reconnect), tip: "Reopen the connections to the SQ and the Extender. No levels are sent to the mixer.")
+        add("Reconnect", #selector(reconnect), tip: "Reopen the connections to the mixer and the Extender. No levels are sent to the mixer.")
         add("Resend Everything to the Extender", #selector(resend), tip: "Redraw the displays and lights, and put the motors back on the mixer's levels.")
         menu.addItem(.separator())
         add(checking ? "Checking for Updates…" : Updater.shared.available.map { "⬆︎ Install Update to v\($0.version)…" } ?? "Check for Updates…",
@@ -130,8 +132,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let raw = s.representedObject as? String, let code = ErrorCode(rawValue: raw), let e = bridge.problems[code] else { return }
         ErrorReporter.show(e)
     }
+    @objc private func pickMixer(_ s: NSMenuItem) {
+        guard let m = (s.representedObject as? String).flatMap(MixerModel.init(rawValue:)), m != bridge.mixer else { return }
+        settings?.window?.makeFirstResponder(nil)       // save what's being typed to the mixer it was typed for
+        bridge.mixer = m
+        settings?.refresh()
+        refreshTitle()
+        if bridge.mixerAddress.isEmpty { openSettings() }
+    }
     @objc private func pickLayer(_ s: NSMenuItem) { bridge.controller.show(layer: s.tag) }
-    @objc private func pickBus(_ s: NSMenuItem) { bridge.controller.show(bus: bridge.controller.layout.bus(s.tag)) }
+    @objc private func pickBus(_ s: NSMenuItem) { bridge.controller.show(bus: bridge.controller.layout.bus(s.tag, on: bridge.controller.model)) }
     @objc private func pickPort(_ s: NSMenuItem) { bridge.extenderPort = s.representedObject as? String }
     @objc private func reconnect() { bridge.reconnect() }
     @objc private func resend() { bridge.controller.repaintAll() }

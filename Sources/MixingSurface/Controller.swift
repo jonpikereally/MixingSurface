@@ -1,6 +1,6 @@
 import Foundation
 
-/// The logic between the Extender and the SQ. No networking, MIDI or clock in
+/// The logic between the Extender and the mixer. No networking, MIDI or clock in
 /// here: everything goes through closures, so the tests can drive it.
 ///
 /// The rule that keeps it safe at a gig: the mixer is always right. A fader
@@ -12,7 +12,9 @@ final class Controller {
     var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     var onChange: () -> Void = {}
 
-    var layout: Layout = .standard { didSet { if layout != oldValue { layoutChanged() } } }
+    /// Change it with `use(_:layout:)`.
+    private(set) var model = MixerModel.sq
+    var layout: Layout = .standard(.sq) { didSet { if layout != oldValue { layoutChanged() } } }
     var midiChannel = 1 { didSet { reader = NRPNReader(channel: midiChannel) } }
     /// Nil works it out from what the mixer sends.
     var lawChoice: FaderLaw? { didSet { updateLaw(); paint() } }
@@ -58,11 +60,11 @@ final class Controller {
     }
 
     func target(_ strip: Int) -> Target? {
-        guard let c = layout.channel(layer: layer, strip: strip) else { return nil }
-        guard let bus else { return Target(channel: c, level: c.level, mute: c.mute, pan: c.pan) }
-        if c == .lr { return Target(channel: bus.master, level: bus.master.level, mute: bus.master.mute, pan: bus.master.pan) }
-        guard let send = c.send(to: bus) else { return nil }
-        return Target(channel: c, level: send, mute: c.mute, pan: c.pan(to: bus))
+        guard let c = layout.channel(layer: layer, strip: strip, on: model) else { return nil }
+        // In sends mode the LR strip becomes the bus's own master.
+        let (what, to) = c == .lr && bus != nil ? (bus?.master ?? c, nil) : (c, bus)
+        guard let level = model.level(what, to: to) else { return nil }
+        return Target(channel: what, level: level, mute: model.mute(what), pan: model.pan(what, to: to))
     }
 
     private var visible: [Param] {
@@ -72,6 +74,18 @@ final class Controller {
     }
 
     // MARK: - Mixer
+
+    /// Switch to another mixer. The link must be down, so nothing reaches the
+    /// new mixer that was meant for the old one.
+    func use(_ m: MixerModel, layout l: Layout) {
+        mixerDisconnected()
+        model = m
+        bus = nil; layer = 0; flash = nil
+        law = .audio
+        if l != layout { layout = l } else { jobsChanged() }
+        updateLaw()
+        paint()
+    }
 
     func mixerConnected() {
         mixerOnline = true
@@ -113,6 +127,7 @@ final class Controller {
 
     private func updateLaw() {
         if let lawChoice { law = lawChoice; return }
+        guard model.findsLaw else { law = .audio; return }
         let levels = (0..<MCU.strips).compactMap { target($0).flatMap { received[$0.level] } }
         if let found = Levels.detect(levels) { law = found }
     }
@@ -198,18 +213,18 @@ final class Controller {
             paint()
         case .knob(let i, let clicks):
             guard mixerOnline, let p = target(i)?.pan, let v = values[p] else { return }
-            turnPan(i, p, Pan.turned(v, by: clicks))
+            turnPan(i, p, Pan.turned(v, by: clicks, centre: model.panCentre))
         case .knobPress(let i, let down):
             guard down, mixerOnline, let p = target(i)?.pan, values[p] != nil else { return }
-            turnPan(i, p, Pan.centre)
+            turnPan(i, p, model.panCentre)
         case .rec(let i, let down):
             if down { show(layer: i) }
         case .select(let i, let down):
-            guard down, let b = layout.bus(i) else { return }
+            guard down, let b = layout.bus(i, on: model) else { return }
             show(bus: bus == b ? nil : b)
         case .solo(let i, let down):
             if down {
-                guard layout.soloPressesSoftKeys, mixerOnline else { return }
+                guard layout.soloPressesSoftKeys, mixerOnline, i < model.softKeys else { return }
                 softKeyDown[i] = true
                 toMixer(NRPN.softKey(i + 1, down: true, channel: midiChannel), nil)
             } else if softKeyDown[i] {
@@ -241,7 +256,7 @@ final class Controller {
 
     private func turnPan(_ i: Int, _ p: Param, _ v: Int) {
         set(p, v)
-        notes[i] = (Pan.text(v), now() + 1.5)
+        notes[i] = (Pan.text(v, centre: model.panCentre), now() + 1.5)
         paint()
     }
 
@@ -263,7 +278,7 @@ final class Controller {
 
     func show(bus b: Bus?) {
         bus = b
-        say(b.map { "Sends on faders: \(layout.name($0.master))" } ?? "Main mix")
+        say(b.map { "Sends on faders: \(layout.name($0.master, on: model))" } ?? "Main mix")
         jobsChanged()
     }
 
@@ -292,7 +307,7 @@ final class Controller {
 
     func views() -> [StripView] {
         let message: [String]? = {
-            let text = !mixerOnline ? "SQ not connected" : flash?.text
+            let text = !mixerOnline ? "\(model.name) not connected" : flash?.text
             guard let text else { return nil }
             let c = Array(String(text.prefix(56)).padding(toLength: 56, withPad: " ", startingAt: 0))
             return (0..<MCU.strips).map { String(c[($0 * 7)..<($0 * 7 + 7)]) }
@@ -300,10 +315,10 @@ final class Controller {
         return (0..<MCU.strips).map { i in
             var v = StripView()
             v.rec = i == layer
-            v.select = bus != nil && layout.bus(i) == bus
+            v.select = bus != nil && layout.bus(i, on: model) == bus
             v.solo = softKeyDown[i]
             if let t = target(i) {
-                v.top = layout.name(t.channel)
+                v.top = layout.name(t.channel, on: model)
                 v.colour = layout.colour(t.channel)
                 if mixerOnline {
                     v.mute = (values[t.mute] ?? 0) != 0

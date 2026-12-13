@@ -17,9 +17,9 @@ struct Outbox {
     mutating func clear() { items = [] }
 }
 
-/// MIDI over TCP to the SQ (port 51325 in the MIDI protocol document).
+/// MIDI over TCP to the mixer (port 51325 in both the SQ and CQ documents).
 /// Callbacks arrive on the main thread; network work stays off it.
-final class SQLink {
+final class MixerLink {
     static let port: UInt16 = 51325
     enum State: Equatable { case off, connecting, up }
 
@@ -30,9 +30,9 @@ final class SQLink {
 
     private(set) var state = State.off
     private(set) var host = ""
-    private var portNumber = SQLink.port
+    private var portNumber = MixerLink.port
     private var connection: NWConnection?
-    private let queue = DispatchQueue(label: "sq-link")
+    private let queue = DispatchQueue(label: "mixer-link")
     private var outbox = Outbox()
     private var flushing = false
     private var retry: DispatchWorkItem?
@@ -42,7 +42,7 @@ final class SQLink {
     /// Connections in a row that the mixer closed within three seconds.
     private var quickDrops = 0
 
-    func start(host: String, port: UInt16 = SQLink.port) {
+    func start(host: String, port: UInt16 = MixerLink.port) {
         stop()
         self.host = host
         portNumber = port

@@ -1,7 +1,7 @@
 import Foundation
 
 // Test runner: ./test.sh. Offline checks first, then a real TCP conversation
-// with Tests/fake_sq.py when a port is given.
+// with Tests/fake_mixer.py when a port is given.
 
 var passed = 0, failures = 0
 func check(_ ok: Bool, _ what: String) { if ok { passed += 1 } else { failures += 1; print("FAIL: \(what)") } }
@@ -14,9 +14,10 @@ if CommandLine.arguments.contains("--dump") {
     func p(_ kind: String, _ c: String, _ d: String, _ x: Param?) {
         if let x { print(kind, c, d, String(format: "%02X %02X", x.msb, x.lsb)) }
     }
-    for c in Channel.all {
-        p("mute", c.id, "-", c.mute); p("level", c.id, "main", c.level); p("pan", c.id, "main", c.pan)
-        for b in Bus.all { p("level", c.id, b.id, c.send(to: b)); p("pan", c.id, b.id, c.pan(to: b)) }
+    let m: MixerModel = CommandLine.arguments.contains("cq") ? .cq : .sq
+    for c in m.channels {
+        p("mute", c.id, "-", m.mute(c)); p("level", c.id, "main", m.level(c)); p("pan", c.id, "main", m.pan(c))
+        for b in m.buses { p("level", c.id, b.id, m.level(c, to: b)); p("pan", c.id, b.id, m.pan(c, to: b)) }
     }
     exit(0)
 }
@@ -35,7 +36,47 @@ same(NRPN.softKey(1, down: false, channel: 1), hex("80 30 00"), "SoftKey 1 up")
 same(Channel.input(24).pan(to: .aux(5))!, P("52 5C"), "Ip24 pan to Aux5")
 same(Channel.group(3).pan(to: .aux(2))!, P("55 1D"), "Grp3 balance to Aux2")
 check(Channel.group(12).send(to: .aux(1)) == nil && Channel.group(11).send(to: .aux(1)) != nil, "groups only feed the auxes the SQ allows")
-check(Set(Channel.all.map(\.id)).count == Channel.all.count && Channel.all.allSatisfy { Channel(id: $0.id) == $0 }, "channel ids")
+for m in MixerModel.allCases {
+    check(Set(m.channels.map(\.id)).count == m.channels.count && m.channels.allSatisfy { m.channel($0.id) == $0 }, "\(m) channel ids")
+    check(m.channels.allSatisfy { m.defaultName($0).count <= 7 }, "\(m) names fit the display")
+    let l = Layout.standard(m)
+    same(l.repaired(for: m), l, "\(m) standard layout only uses channels it has")
+    check(l.layers.allSatisfy { $0.strips.last == "lr" }, "\(m) LR on strip 8")
+}
+
+// MARK: CQ, against every number in its document
+do {
+    let text = (try? String(contentsOfFile: "Tests/cq_params.txt", encoding: .utf8)) ?? ""
+    var doc: [String: Param] = [:]
+    for l in text.split(separator: "\n") where !l.hasPrefix("#") {
+        let f = l.split(separator: " ").map(String.init)
+        doc[f[0] + " " + f[1] + " " + f[2]] = P(f[3] + " " + f[4])
+    }
+    let m = MixerModel.cq
+    var app: [String: Param] = [:]
+    for c in m.channels {
+        // The document lists one mute per FX unit, as "FX1".
+        let muteID: String = { if case .fxReturn(let n) = c { return "fx\(n)" }; if case .fxSend(let n) = c { return "fx\(n)" }; return c.id }()
+        app["mute \(muteID) -"] = m.mute(c)
+        app["level \(c.id) main"] = m.level(c); app["pan \(c.id) main"] = m.pan(c)
+        for b in m.buses { app["level \(c.id) \(b.id)"] = m.level(c, to: b); app["pan \(c.id) \(b.id)"] = m.pan(c, to: b) }
+    }
+    for n in 1...4 { doc["mute mgrp\(n) -"] = nil }           // mute groups aren't used
+    check(doc.count > 350, "CQ document numbers loaded (\(doc.count))")
+    for (k, v) in doc where app[k] != v { check(false, "CQ \(k): document \(v.msb) \(v.lsb), app \(String(describing: app[k]))") }
+    for k in app.keys where doc[k] == nil { check(false, "CQ \(k) isn't in the document") }
+    same(app.count, doc.count, "CQ numbers")
+}
+func cqLevel(_ c: Channel, _ b: Bus?, _ db: Double) -> [UInt8] {
+    NRPN.set(MixerModel.cq.level(c, to: b) ?? P("7F 7F"), Levels.raw(db: db, law: .audio), channel: 1)
+}
+same(cqLevel(.input(12), .aux(2), -5), hex("B0 63 41 B0 62 49 B0 06 4E B0 26 40"), "CQ Ip12 to Out2 -5dB")
+same(cqLevel(.aux(5), nil, 5), hex("B0 63 4F B0 62 05 B0 06 73 B0 26 40"), "CQ Out 5/6 +5dB")
+same(cqLevel(.fxReturn(1), .fx(2), -15), hex("B0 63 4E B0 62 05 B0 06 36 B0 26 00"), "CQ FX1 to FX2 -15dB")
+same(cqLevel(.dca(1), nil, -40), hex("B0 63 4F B0 62 20 B0 06 0F B0 26 40"), "CQ DCA1 -40dB")
+same(MixerModel.cq.pan(.bluetooth, to: .aux(5)), P("53 30"), "CQ BT to Out 5/6 pan")
+check(MixerModel.cq.channel("ip17") == nil && MixerModel.cq.bus("aux7") == nil && MixerModel.sq.channel("usb") == nil, "each mixer only has its own channels")
+check(Layout.standard(.sq).repaired(for: .cq).layers[2].strips.prefix(3) == ["ip15", "ip16", ""], "an SQ layout can't put missing channels on a CQ")
 
 // MARK: Levels
 same(Levels.linear.count, 59, "linear table rows")
@@ -63,9 +104,13 @@ same(Levels.detect([0, 0]), nil, "no levels, no guess")
 same(Levels.detect([0x62 << 7]), nil, "one level isn't enough for audio")
 same(Levels.detect([0x62 << 7, 0x2E << 7 | 0x40]), .audio, "audio found")
 same(Levels.detect([0x62 << 7, 0x76 << 7 | 0x5C]), .linear, "linear found")
-same(Pan.text(Pan.centre), "CTR", "pan centre"); same(Pan.text(0), "L100", "pan left"); same(Pan.text(Pan.full), "R100", "pan right")
-same(Pan.turned(Pan.centre - 30, by: 1), Pan.centre, "pan stops at the centre")
-same(Pan.turned(Pan.full, by: 5), Pan.full, "pan stops at the end")
+for m in MixerModel.allCases {
+    let c = m.panCentre
+    same(Pan.text(c, centre: c), "CTR", "\(m) pan centre"); same(Pan.text(0, centre: c), "L100", "\(m) pan left"); same(Pan.text(Pan.full, centre: c), "R100", "\(m) pan right")
+    same(Pan.turned(c - 30, by: 1, centre: c), c, "\(m) pan stops at the centre")
+    same(Pan.turned(Pan.full, by: 5, centre: c), Pan.full, "\(m) pan stops at the end")
+}
+same([P("39 4B"), P("4C 65"), P("1F 7F")].map { Pan.text($0.number, centre: MixerModel.cq.panCentre) }, ["L10", "R20", "L50"], "CQ pan table")
 
 // MARK: Parser
 var parser = MIDIParser(), got: [[UInt8]] = []
@@ -98,8 +143,9 @@ final class Rig {
     var law: FaderLaw
     private var parser = MIDIParser(), sel = (0, 0), coarse = 0, replies: [UInt8] = []
 
-    init(law: FaderLaw = .linear) {
+    init(law: FaderLaw = .linear, _ model: MixerModel = .sq) {
         self.law = law
+        c.use(model, layout: .standard(model))
         c.now = { [unowned self] in time }
         c.toSurface = { [unowned self] in surface.append(($1, $0)) }
         c.toMixer = { [unowned self] b, _ in
@@ -119,7 +165,7 @@ final class Rig {
     func value(_ p: Param) -> Int {
         if let v = mixer[p] { return v }
         if p.msb < 0x10 { return 0 }
-        return p.msb >= 0x50 ? Pan.centre : Levels.raw(db: p.number % 2 == 0 ? -20 : 0, law: law)
+        return p.msb >= 0x50 ? c.model.panCentre : Levels.raw(db: p.number % 2 == 0 ? -20 : 0, law: law)
     }
     func run(_ seconds: TimeInterval) {
         let end = time + seconds
@@ -172,7 +218,7 @@ for law in [FaderLaw.linear, .audio] {
     r.sets = []
     r.c.handle(.knob(0, -5)); same(r.c.views()[0].bottom, "L5", "pan shown while turning")
     r.run(2); check(r.c.views()[0].bottom.contains("dB"), "then the level again")
-    r.c.handle(.knobPress(0, true)); same(r.mixer[Channel.input(1).level.offset(0x800)], Pan.centre, "press centres the pan")
+    r.c.handle(.knobPress(0, true)); same(r.mixer[Channel.input(1).level.offset(0x800)], r.c.model.panCentre, "press centres the pan")
 }
 
 do {    // layers and sends
@@ -200,6 +246,37 @@ do {    // layers and sends
     same(r.sets.count, 0, "and send nothing")
     r.c.handle(.select(2, true)); same(r.c.bus, nil, "SELECT again goes back to LR")
     r.run(0.5); r.sets = []; r.c.handle(.mute(0, true)); same(r.sets.last?.0, Channel.dca(1).mute, "DCA 1 mute")
+}
+
+do {    // a CQ
+    let r = Rig(law: .audio, .cq)
+    r.c.surfaceConnected(); check(r.c.views().map(\.bottom).joined().hasPrefix("CQ not connected"), "names the CQ")
+    r.c.mixerConnected(); r.run(0.5)
+    same(r.sets.count, 0, "CQ: connecting sends nothing")
+    r.c.handle(.touch(0, true)); r.c.handle(.fader(0, 0x62 << 7)); r.c.handle(.touch(0, false))
+    check(r.sets.last.map { $0 == (P("40 00"), 0x62 << 7) } ?? false, "CQ: fader 1 to 0 dB")
+    r.run(1); r.sets = []
+    r.c.handle(.knob(0, 5)); r.c.handle(.knobPress(0, true))
+    same(r.sets.last?.1, 0x2000, "CQ: pan centre is 40 00")
+    r.run(1)
+    // A linear-looking number must not switch the CQ to linear: 0 dB there is +6 on audio taper.
+    r.change(P("40 00"), 0x76 << 7 | 0x5C); same(r.c.law, .audio, "CQ: stays on audio taper")
+    r.c.handle(.rec(3, true)); r.run(0.5); r.sets = []
+    same(r.c.views()[0].top, "FX 1", "CQ: FX layer")
+    r.c.handle(.mute(0, true)); same(r.sets.last?.0, P("00 51"), "CQ: FX 1 mute")
+    r.run(1); r.c.handle(.select(6, true)); same(r.c.bus, .fx(1), "CQ: SELECT 7 is FX 1")
+    r.run(0.5); r.sets = []
+    r.c.handle(.touch(0, true)); r.c.handle(.fader(0, 9000)); r.c.handle(.touch(0, false)); same(r.sets.count, 0, "CQ: FX 1 can't feed itself")
+    r.c.handle(.touch(1, true)); r.c.handle(.fader(1, 9000)); r.c.handle(.touch(1, false)); same(r.sets.last?.0, P("4E 08"), "CQ: FX 2 to FX 1")
+    r.c.layout.soloPressesSoftKeys = true
+    r.c.handle(.solo(3, true)); r.c.handle(.solo(3, false)); same(r.notes.count, 0, "CQ: no SoftKey 4")
+    r.c.handle(.solo(2, true)); r.c.handle(.solo(2, false)); same(r.notes, [hex("90 32 7F"), hex("80 32 00")], "CQ: SoftKey 3")
+    // switching mixers with a finger down
+    r.run(1); r.sets = []; r.c.handle(.touch(0, true))
+    r.c.use(.sq, layout: .standard(.sq))
+    check(!r.c.mixerOnline && r.c.layer == 0 && r.c.bus == nil && r.c.values.isEmpty, "switching mixers starts clean")
+    r.c.handle(.fader(0, 16000)); r.c.mixerConnected(); r.run(0.5); r.c.handle(.fader(0, 12000))
+    same(r.sets.count, 0, "a finger left on a fader can't move the other mixer")
 }
 
 do {    // before the mixer has answered
@@ -250,20 +327,20 @@ do {    // painting
 do {    // layout file
     let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory()).appendingPathComponent("ms-test-\(UUID().uuidString)")
     let f = dir.appendingPathComponent("layout.json")
-    var l = Layout.standard
+    var l = Layout.standard(.sq)
     l.labels["ip1"] = .init(name: "Vox", colour: 1)
     do {
-        same(try LayoutStore.load(from: f), .standard, "no file gives the standard layout")
-        try LayoutStore.save(l, to: f); same(try LayoutStore.load(from: f), l, "layout saved and loaded")
-        same(l.name(.input(1)), "Vox", "name"); same(l.colour(.input(1)), 1, "colour"); same(l.name(.input(2)), "Ip 2", "default name")
+        same(try LayoutStore.load(.sq, from: f), .standard(.sq), "no file gives the standard layout")
+        try LayoutStore.save(l, .sq, to: f); same(try LayoutStore.load(.sq, from: f), l, "layout saved and loaded")
+        same(l.name(.input(1), on: .sq), "Vox", "name"); same(l.colour(.input(1)), 1, "colour"); same(l.name(.input(2), on: .sq), "Ip 2", "default name")
         try Data("{oops".utf8).write(to: f)
-        do { _ = try LayoutStore.load(from: f); check(false, "a damaged layout is reported") }
+        do { _ = try LayoutStore.load(.sq, from: f); check(false, "a damaged layout is reported") }
         catch { same((error as? AppError)?.code, .layoutUnreadable, "a damaged layout is reported") }
-        LayoutStore.setAside(f)
-        check(FileManager.default.fileExists(atPath: dir.appendingPathComponent("layout-unreadable.json").path), "and kept")
+        LayoutStore.setAside(.sq, f)
+        check(FileManager.default.fileExists(atPath: dir.appendingPathComponent("layout.unreadable.json").path), "and kept")
     } catch { check(false, "layout file: \(error)") }
     try? FileManager.default.removeItem(at: dir)
-    let short = Layout(layers: [.init(name: "x", strips: ["ip1", "nope"])], buses: ["aux1", "zzz"]).repaired()
+    let short = Layout(layers: [.init(name: "x", strips: ["ip1", "nope"])], buses: ["aux1", "zzz"]).repaired(for: .sq)
     check(short.layers.count == 8 && short.layers.allSatisfy { $0.strips.count == 8 } && short.layers[0].strips[1] == "" && short.buses.count == 8 && short.buses[1] == "", "a short layout is filled in")
 }
 print("offline: \(passed) passed, \(failures) failed")
@@ -276,11 +353,13 @@ if let i = CommandLine.arguments.firstIndex(of: "--bridge"), CommandLine.argumen
         let end = Date().addingTimeInterval(s)
         while Date() < end, !done() { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
     }
-    UserDefaults.standard.register(defaults: ["mixerAddress": "127.0.0.1"])
+    let cq = CommandLine.arguments.contains("--cq")
+    UserDefaults.standard.register(defaults: ["mixer": cq ? "cq" : "sq", cq ? "mixerAddress-cq" : "mixerAddress": "127.0.0.1", "midiChannel": cq ? 5 : 1])
+    let all = cq ? 23 : 24          // 8 levels, 8 mutes and the pans; a CQ has none for LR
     let b = Bridge()
     b.start()
-    wait(3) { b.controller.values.count >= 24 }
-    check(b.controller.mixerOnline && b.controller.values.count == 24, "bridge: connected and read the mixer")
+    wait(3) { b.controller.values.count >= all }
+    check(b.controller.mixerOnline && b.controller.values.count == all, "bridge: connected and read the mixer")
     check(b.problems[.mixerSilent] == nil && b.problems[.mixerUnreachable] == nil, "bridge: no mixer problems")
     mixer("mute-me"); wait(10) { b.problems[.mixerSilent] != nil }
     check(b.problems[.mixerSilent] != nil, "bridge: a silent mixer is MS-203")
@@ -288,6 +367,16 @@ if let i = CommandLine.arguments.firstIndex(of: "--bridge"), CommandLine.argumen
     check(b.problems[.mixerSilent] == nil && !b.controller.values.isEmpty, "bridge: recovers by itself")
     wait(1) { false }
     check(b.problems[.extenderNotFound] != nil || b.problems[.midiFailed] != nil || b.surface.isConnected, "bridge: a missing Extender is reported")
+    if cq {
+        same(b.midiChannel, 1, "bridge: a CQ is always on channel 1")
+        b.mixer = .sq
+        check(!b.controller.mixerOnline && b.problems[.noAddress] != nil && b.controller.model == .sq, "bridge: the SQ has its own address")
+        wait(0.5) { false }
+        b.mixer = .cq
+        wait(3) { b.controller.values.count >= all }
+        check(b.controller.mixerOnline && b.controller.model == .cq && b.problems[.noAddress] == nil, "bridge: switches back to the CQ")
+        UserDefaults.standard.removeObject(forKey: "mixer")
+    }
     b.stop()
     print("bridge: \(failures == 0 ? "ok" : "FAILED")")
     exit(failures == 0 ? 0 : 1)
@@ -298,7 +387,9 @@ if let i = CommandLine.arguments.firstIndex(of: "--port"), CommandLine.arguments
    let port = UInt16(CommandLine.arguments[i + 1]), let law = FaderLaw(rawValue: CommandLine.arguments[i + 2]) {
     let fifo = FileHandle(forWritingAtPath: CommandLine.arguments[i + 3])
     func mixer(_ s: String) { fifo?.write(Data((s + "\n").utf8)) }
-    let before = failures, link = SQLink(), c = Controller()
+    let before = failures, link = MixerLink(), c = Controller()
+    let cq = CommandLine.arguments.contains("--cq")
+    if cq { c.use(.cq, layout: .standard(.cq)) }
     var problems: [AppError] = [], ups = 0, downs = 0, motor: [Int: Int] = [:], slowest = 0.0
     c.toMixer = { link.send($0, key: $1) }
     c.toSurface = { b, _ in if b[0] & 0xF0 == 0xE0 { motor[Int(b[0] & 15)] = Int(b[2]) << 7 | Int(b[1]) } }

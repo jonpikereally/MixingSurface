@@ -19,16 +19,16 @@ Every error the app, its installer or its updater shows has a code. Codes are ne
 | MS-111 | Couldn't start installing the update. | Make sure MixingSurface is in ~/Applications and that the folder isn't locked, then try again. |
 | MS-112 | Installing the update failed, so the previous version was kept. | Make sure MixingSurface is in ~/Applications and that the folder isn't locked, then try again. |
 | MS-113 | The download was an older version than the update announced, so nothing was installed. | GitHub was still serving a cached copy. Wait five minutes and choose Check for Updates again. |
-| MS-201 | No SQ address is set yet. | Choose Settings… in the menu and enter the SQ's IP address. It's on the mixer's network settings screen, under Utility. |
-| MS-202 | Can't connect to the SQ. | Check that the SQ is on, that this Mac is on the same network, and that the address in Settings… matches the one on the mixer. MixingSurface keeps trying. |
-| MS-203 | The SQ is connected but isn't answering. | Check that the MIDI channel in Settings… matches the SQ's (Utility → General → MIDI). MixingSurface keeps trying. |
-| MS-204 | The SQ address isn't a valid IP address. | Enter it as four numbers with dots, such as 192.168.1.60, in Settings…. |
+| MS-201 | No mixer address is set yet. | Choose Settings… in the menu and pick your mixer and enter its IP address, which is on the mixer's network settings screen. |
+| MS-202 | Can't connect to the mixer. | Check that the mixer is on, that this Mac is on the same network, and that Settings… has the right mixer and the address shown on it. MixingSurface keeps trying. |
+| MS-203 | The mixer is connected but isn't answering. | Check that Settings… has the right kind of mixer. On an SQ, the MIDI channel must match too (Utility → General → MIDI). MixingSurface keeps trying. |
+| MS-204 | The mixer address isn't a valid IP address. | Enter it as four numbers with dots, such as 192.168.1.60, in Settings…. |
 | MS-205 | macOS is blocking MixingSurface from the local network. | Turn MixingSurface on in System Settings → Privacy & Security → Local Network, then choose Reconnect. |
-| MS-206 | The SQ keeps closing the connection. | Another app or device may be using the SQ's MIDI connection over the network. Quit it, then choose Reconnect. Otherwise MixingSurface tries again every 15 seconds. |
+| MS-206 | The mixer keeps closing the connection. | Another app or device may be using the mixer's MIDI connection over the network; a CQ allows only one. Quit it, then choose Reconnect. Otherwise MixingSurface tries again every 15 seconds. |
 | MS-301 | Couldn't start CoreMIDI. | Quit and reopen MixingSurface. If it keeps happening, restart the Mac. |
 | MS-302 | The X-Touch Extender isn't connected to this Mac. | Switch the Extender on, connect it by USB, and check it's in MC mode with the USB interface (hold SELECT on channel 1 while switching it on). If it has an unusual name, pick it under Extender Port in the menu. |
 | MS-303 | Sending a message to the X-Touch Extender failed. | Unplug the Extender's USB cable, plug it back in, and choose Reconnect. |
-| MS-501 | The saved layout couldn't be read, so the standard layout is in use. | The old file was kept as layout-unreadable.json in ~/Library/Application Support/MixingSurface. Set the layout up again in Settings…, or send that file to whoever helps you. |
+| MS-501 | The saved layout couldn't be read, so the standard layout is in use. | The old file was kept, with “unreadable” in its name, in ~/Library/Application Support/MixingSurface. Set the layout up again in Settings…, or send that file to whoever helps you. |
 | MS-502 | The layout couldn't be saved. | Check that the disk isn't full and that ~/Library/Application Support is writable, then change something in Settings… to save again. |
 | MS-999 | Something unexpected went wrong. | Quit and reopen MixingSurface. If it keeps happening, copy the details and ask for help. |
 | MS-601 | The installer couldn't copy the app into ~/Applications. | Check ~/Applications exists and isn't locked, then run the installer again. |

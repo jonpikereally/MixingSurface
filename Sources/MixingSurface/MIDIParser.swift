@@ -40,7 +40,7 @@ struct MIDIParser {
     }
 }
 
-/// NRPN messages to and from the SQ.
+/// NRPN messages to and from the mixer.
 enum NRPN {
     static func select(_ p: Param, _ ch: Int) -> [UInt8] {
         let s = 0xB0 | UInt8((ch - 1) & 0x0F)
@@ -60,7 +60,7 @@ enum NRPN {
     }
 }
 
-/// Puts the SQ's four-part NRPN messages back together.
+/// Puts the mixer's four-part NRPN messages back together.
 struct NRPNReader {
     private var msb: UInt8?, lsb: UInt8?, coarse: UInt8?
     let status: UInt8

@@ -1,9 +1,9 @@
 import Foundation
 
-/// The SQ's "NRPN Fader Law" setting (Utility → General → MIDI).
+/// The mixer's "NRPN Fader Law" setting (on the SQ, Utility → General → MIDI).
 enum FaderLaw: String { case linear, audio }
 
-/// Conversions between the SQ's 14-bit level numbers, dB, and fader position.
+/// Conversions between the mixers' 14-bit level numbers, dB, and fader position.
 /// Fader position is a 14-bit number using the SQ's own audio taper, so 0 dB
 /// sits at about 77% of the travel, as it does on an SQ fader.
 enum Levels {
@@ -19,7 +19,8 @@ enum Levels {
         3 79 40|4 7A 37|5 7B 2E|6 7C 24|7 7D 1B|8 7E 12|9 7F 08|10 7F 7F
         """)
 
-    /// (dB, value) from the document's "Approximate Audio Taper Level Values".
+    /// (dB, value) from the document's "Approximate Audio Taper Level Values",
+    /// which the CQ document repeats as its only level table.
     static let audio: [(db: Double, raw: Int)] = table("""
         -89 01 40|-85 02 00|-80 02 40|-75 03 40|-70 04 00|-65 05 00|-60 06 00|-55 07 00|-50 08 00|-45 0C 00|\
         -40 0F 40|-38 12 40|-36 15 40|-35 17 00|-34 19 00|-33 1A 40|-32 1C 00|-31 1D 40|-30 1F 00|-29 20 40|\
@@ -108,17 +109,17 @@ enum Levels {
     }
 }
 
-/// Pan is 14-bit with the centre at 3F 7F.
+/// Pan is 14-bit. The centre is `MixerModel.panCentre`.
 enum Pan {
-    static let centre = 0x3F << 7 | 0x7F, full = 0x3FFF
+    static let full = 0x3FFF
 
-    static func text(_ raw: Int) -> String {
+    static func text(_ raw: Int, centre: Int) -> String {
         let pct = Int((Double(raw - centre) / Double(centre) * 100).rounded())
         return pct == 0 ? "CTR" : pct < 0 ? "L\(min(-pct, 100))" : "R\(min(pct, 100))"
     }
 
     /// One knob click is 1%; a turn that crosses the centre stops there.
-    static func turned(_ raw: Int, by clicks: Int) -> Int {
+    static func turned(_ raw: Int, by clicks: Int, centre: Int) -> Int {
         let next = raw + clicks * 82
         if (raw < centre && next > centre) || (raw > centre && next < centre) || abs(next - centre) < 41 { return centre }
         return min(max(next, 0), full)

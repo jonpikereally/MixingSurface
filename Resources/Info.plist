@@ -23,7 +23,7 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>MixingSurface connects to your Allen &amp; Heath SQ mixer over the local network, so the X-Touch Extender can control it.</string>
+	<string>MixingSurface connects to your Allen &amp; Heath mixer over the local network, so the X-Touch Extender can control it.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 </dict>

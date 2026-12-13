@@ -4,10 +4,11 @@ import AppKit
 /// what the SELECT and SOLO buttons do. Changes apply and save as they're made.
 final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDelegate {
     private let bridge: Bridge
+    private let mixer = NSPopUpButton(), mixerNote = NSTextField(labelWithString: "")
     private let address = NSTextField(), channel = NSPopUpButton(), law = NSPopUpButton()
     private let layerPicker = NSPopUpButton(), layerName = NSTextField()
     private var strips: [NSPopUpButton] = [], names: [NSTextField] = [], colours: [NSPopUpButton] = [], buses: [NSPopUpButton] = []
-    private let softKeys = NSButton(checkboxWithTitle: "SOLO buttons press the mixer's SoftKeys 1–8", target: nil, action: nil)
+    private let softKeys = NSButton(checkboxWithTitle: "", target: nil, action: nil)
 
     init(bridge: Bridge) {
         self.bridge = bridge
@@ -26,11 +27,12 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     private func label(_ s: String, bold: Bool = false, small: Bool = false) -> NSTextField {
         let l = NSTextField(labelWithString: s)
         if bold { l.font = .boldSystemFont(ofSize: NSFont.systemFontSize) }
-        if small {
-            l.font = .systemFont(ofSize: NSFont.smallSystemFontSize); l.textColor = .secondaryLabelColor
-            l.lineBreakMode = .byWordWrapping; l.maximumNumberOfLines = 0; l.preferredMaxLayoutWidth = 520
-        }
+        if small { makeSmall(l) }
         return l
+    }
+    private func makeSmall(_ l: NSTextField) {
+        l.font = .systemFont(ofSize: NSFont.smallSystemFontSize); l.textColor = .secondaryLabelColor
+        l.lineBreakMode = .byWordWrapping; l.maximumNumberOfLines = 0; l.preferredMaxLayoutWidth = 520
     }
 
     private func build() -> NSView {
@@ -40,17 +42,20 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         stack.spacing = 10
         stack.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
 
+        mixer.addItems(withTitles: MixerModel.allCases.map(\.models))
+        mixer.target = self; mixer.action = #selector(mixerPicked)
         address.placeholderString = "192.168.1.60"
         address.delegate = self
         address.widthAnchor.constraint(equalToConstant: 150).isActive = true
         channel.addItems(withTitles: (1...16).map(String.init))
         law.addItems(withTitles: ["Automatic", "Linear Taper", "Audio Taper"])
-        for p in [channel, law] { p.target = self; p.action = #selector(mixerChanged) }
+        for p in [channel, law] { p.target = self; p.action = #selector(mixerSettingChanged) }
         stack.addArrangedSubview(label("Mixer", bold: true))
-        let mixer = NSGridView(views: [[label("SQ IP address"), address], [label("MIDI channel"), channel], [label("NRPN fader law"), law]])
-        mixer.rowSpacing = 6; mixer.column(at: 0).xPlacement = .trailing; mixer.rowAlignment = .firstBaseline
-        stack.addArrangedSubview(mixer)
-        stack.addArrangedSubview(label("The channel and fader law are on the SQ under Utility → General → MIDI.", small: true))
+        let grid1 = NSGridView(views: [[label("Mixer"), mixer], [label("IP address"), address], [label("MIDI channel"), channel], [label("NRPN fader law"), law]])
+        grid1.rowSpacing = 6; grid1.column(at: 0).xPlacement = .trailing; grid1.rowAlignment = .firstBaseline
+        stack.addArrangedSubview(grid1)
+        makeSmall(mixerNote)
+        stack.addArrangedSubview(mixerNote)
 
         stack.addArrangedSubview(label("Faders", bold: true))
         layerPicker.target = self; layerPicker.action = #selector(layerPicked)
@@ -62,11 +67,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         var rows: [[NSView]] = [[label("Strip"), label("Controls"), label("Display name"), label("Colour"), label("SELECT button")]]
         for i in 0..<MCU.strips {
             let s = NSPopUpButton(), n = NSTextField(), c = NSPopUpButton(), b = NSPopUpButton()
-            s.addItem(withTitle: "Nothing"); s.lastItem?.representedObject = ""
-            for ch in Channel.all { s.addItem(withTitle: ch.defaultName); s.lastItem?.representedObject = ch.id }
             c.addItems(withTitles: Layout.colours)
-            b.addItem(withTitle: "Nothing"); b.lastItem?.representedObject = ""
-            for bus in Bus.all { b.addItem(withTitle: "Sends to " + bus.master.defaultName); b.lastItem?.representedObject = bus.id }
             for p in [s, c, b] { p.tag = i; p.target = self }
             s.action = #selector(stripChanged(_:)); c.action = #selector(colourChanged(_:)); b.action = #selector(busChanged(_:))
             n.tag = i; n.delegate = self
@@ -90,7 +91,35 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
 
     private var layer: Int { max(layerPicker.indexOfSelectedItem, 0) }
 
+    /// The strip and SELECT menus list what this mixer has.
+    private func fillMenus() {
+        let m = bridge.mixer
+        for p in strips {
+            p.removeAllItems()
+            p.addItem(withTitle: "Nothing"); p.lastItem?.representedObject = ""
+            for c in m.channels { p.addItem(withTitle: m.defaultName(c)); p.lastItem?.representedObject = c.id }
+        }
+        for p in buses {
+            p.removeAllItems()
+            p.addItem(withTitle: "Nothing"); p.lastItem?.representedObject = ""
+            for b in m.buses { p.addItem(withTitle: "Sends to " + m.busName(b)); p.lastItem?.representedObject = b.id }
+        }
+        softKeys.title = "SOLO buttons press the mixer's SoftKeys 1–\(m.softKeys)"
+        mixerNote.stringValue = m == .sq
+            ? "The channel and fader law are on the SQ under Utility → General → MIDI."
+            : "The CQ always uses MIDI channel 1. Leave the fader law on Automatic, which means audio taper on a CQ."
+        channel.isEnabled = m.fixedMIDIChannel == nil
+    }
+
+    private var shown: MixerModel?
+
     func refresh() {
+        if shown != bridge.mixer {
+            shown = bridge.mixer
+            fillMenus()
+            layerPicker.removeAllItems()            // start on the new mixer's current layer
+        }
+        mixer.selectItem(at: MixerModel.allCases.firstIndex(of: bridge.mixer) ?? 0)
         address.stringValue = bridge.mixerAddress
         channel.selectItem(at: bridge.midiChannel - 1)
         law.selectItem(at: bridge.faderLaw == nil ? 0 : bridge.faderLaw == .linear ? 1 : 2)
@@ -110,17 +139,23 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         guard l.layers.indices.contains(layer) else { return }
         layerName.stringValue = l.layers[layer].name
         for i in 0..<MCU.strips {
-            let c = l.channel(layer: layer, strip: i)
+            let c = l.channel(layer: layer, strip: i, on: bridge.mixer)
             strips[i].selectItem(at: max(strips[i].indexOfItem(withRepresentedObject: c?.id ?? ""), 0))
             names[i].stringValue = c.flatMap { l.labels[$0.id]?.name } ?? ""
-            names[i].placeholderString = c?.defaultName ?? ""
+            names[i].placeholderString = c.map { bridge.mixer.defaultName($0) } ?? ""
             names[i].isEnabled = c != nil; colours[i].isEnabled = c != nil
             colours[i].selectItem(at: c.map { l.colour($0) } ?? 0)
-            buses[i].selectItem(at: max(buses[i].indexOfItem(withRepresentedObject: l.bus(i)?.id ?? ""), 0))
+            buses[i].selectItem(at: max(buses[i].indexOfItem(withRepresentedObject: l.bus(i, on: bridge.mixer)?.id ?? ""), 0))
         }
     }
 
-    @objc private func mixerChanged() {
+    @objc private func mixerPicked() {
+        let m = MixerModel.allCases[max(mixer.indexOfSelectedItem, 0)]
+        window?.makeFirstResponder(nil)             // save what's being typed to the mixer it was typed for
+        bridge.mixer = m
+        refresh()
+    }
+    @objc private func mixerSettingChanged() {
         bridge.midiChannel = channel.indexOfSelectedItem + 1
         bridge.faderLaw = [nil, .linear, .audio][max(law.indexOfSelectedItem, 0)]
     }
@@ -134,7 +169,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     @objc private func softKeysChanged() { bridge.layout.soloPressesSoftKeys = softKeys.state == .on }
 
     private func relabel(_ i: Int) {
-        guard let c = bridge.layout.channel(layer: layer, strip: i) else { return }
+        guard let c = bridge.layout.channel(layer: layer, strip: i, on: bridge.mixer) else { return }
         bridge.layout.labels[c.id] = .init(name: names[i].stringValue, colour: max(colours[i].indexOfSelectedItem, 0))
         refreshLayer()
     }
@@ -147,7 +182,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
             bridge.layout.layers[layer].name = f.stringValue
             refresh()
         } else if let i = names.firstIndex(where: { $0 === f }) {
-            let c = bridge.layout.channel(layer: layer, strip: i)
+            let c = bridge.layout.channel(layer: layer, strip: i, on: bridge.mixer)
             guard f.stringValue != (c.flatMap { bridge.layout.labels[$0.id]?.name } ?? "") else { return }
             relabel(i)
         }
@@ -162,7 +197,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         a.informativeText = "All 8 layers and the SELECT buttons go back to how they started. Channel names and colours are kept."
         a.addButton(withTitle: "Restore"); a.addButton(withTitle: "Cancel")
         guard a.runModal() == .alertFirstButtonReturn else { return }
-        var l = Layout.standard
+        var l = Layout.standard(bridge.mixer)
         l.labels = bridge.layout.labels
         l.soloPressesSoftKeys = bridge.layout.soloPressesSoftKeys
         bridge.layout = l

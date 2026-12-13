@@ -1,19 +1,21 @@
 # MixingSurface
 
-A Mac menu bar app that turns a Behringer X-Touch Extender into a fader surface for an Allen & Heath SQ mixer, including the faderless SQ-Rack.
+A Mac menu bar app that turns a Behringer X-Touch Extender into a fader surface for an Allen & Heath **SQ** (SQ-5, SQ-6, SQ-7, SQ-Rack) or **CQ** (CQ-12T, CQ-18T, CQ-20B).
 
-Extender ⇄ USB ⇄ Mac ⇄ network ⇄ SQ
+Extender ⇄ USB ⇄ Mac ⇄ network ⇄ mixer
 
-Needs an Apple silicon Mac with macOS 13 or later, and SQ firmware 1.5.0 or later.
+Needs an Apple silicon Mac with macOS 13 or later, and a mixer on SQ firmware 1.5.0 or CQ firmware 1.2.0, or later.
 
 > **Early version.** It passes its tests against a pretend mixer, but hasn't been run with a real mixer or a real Extender yet. Don't rely on it for a show.
 
 ## Set up
 
 1. **Extender:** hold SELECT on channel 1 while switching it on. Set it to **MC** mode and the **USB** interface, then connect it to the Mac by USB.
-2. **Network:** put the Mac on the same network as the SQ. Use a cable if you can.
-3. **SQ:** on Utility → General → MIDI, note the MIDI channel.
-4. **App:** open Settings… from the SQ menu bar item. Enter the SQ's IP address and the MIDI channel.
+2. **Network:** put the Mac on the same network as the mixer. Use a cable if you can.
+3. **App:** open Settings… from the app's menu bar item (it says SQ or CQ). Pick the mixer and enter its IP address.
+4. **SQ only:** set the MIDI channel to match the mixer's, under Utility → General → MIDI. A CQ always uses channel 1.
+
+The app controls one mixer at a time. Switch under Mixer in the menu; each mixer keeps its own address, layers and names.
 
 If macOS asks about the local network, allow it.
 
@@ -26,10 +28,10 @@ If macOS asks about the local network, allow it.
 | Knob | Pan or balance; press for centre |
 | REC 1–8 | Picks the layer (the lit button is the current one) |
 | SELECT 1–8 | Puts that bus's sends on the faders, and its master on the LR strip. Press again for the main mix. |
-| SOLO 1–8 | Nothing, or the mixer's SoftKeys 1–8 if you turn that on in Settings |
+| SOLO 1–8 | Nothing, or the mixer's SoftKeys if you turn that on in Settings (1–8 on an SQ, 1–3 on a CQ) |
 | Display | Name on top, level in dB below |
 
-Each of the 8 layers has 8 strips: any input, group, FX return, LR, aux, FX send, matrix or DCA. The standard layers put LR on fader 8.
+Each of the 8 layers has 8 strips: any input, group, FX return, LR, aux, FX send, matrix or DCA on an SQ; any input, ST, USB, BT, FX, output or DCA on a CQ. The standard layers put LR on fader 8.
 
 ## Safety
 
@@ -39,11 +41,13 @@ Each of the 8 layers has 8 strips: any input, group, FX return, LR, aux, FX send
 
 ## Limits
 
-These come from the SQ's MIDI protocol, which doesn't include them:
+These come from the mixers' MIDI protocols, which don't include them:
 
 - no channel names from the mixer (type them in Settings)
 - no meters
 - no PAFL/solo
+
+A CQ accepts only one network MIDI connection at a time, so close Allen & Heath's MIDI Control app or anything else using it. On a CQ, pan to a pair of outputs works when they're linked and Follow Main LR Pan is off.
 
 ## Test and build
 
@@ -52,6 +56,6 @@ These come from the SQ's MIDI protocol, which doesn't include them:
 ./build.sh
 ```
 
-`Tests/fake_sq.py` is a pretend SQ. Run it, set the address to 127.0.0.1, and you can try an Extender with no mixer.
+`Tests/fake_mixer.py` is a pretend SQ, or a CQ with `--cq`. Run it, set the address to 127.0.0.1, and you can try an Extender with no mixer.
 
 Errors are listed in [ERRORS.md](ERRORS.md). Not affiliated with Allen & Heath or Behringer.

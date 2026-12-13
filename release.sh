@@ -70,26 +70,26 @@ codesign --force --sign - ~/Applications/MixingSurface.app 2>/dev/null \
 open ~/Applications/MixingSurface.app \
   || fail MS-603 "MixingSurface was installed but couldn't be opened. Open it from ~/Applications yourself."
 echo
-echo "Done! Look for \"SQ\" in your menu bar."
+echo "Done! Look for \"SQ\" or \"CQ\" in your menu bar."
 INSTALL
 chmod +x "$DIST/MixingSurface/Install MixingSurface.command"
 
 cat > "$DIST/MixingSurface/README.txt" <<README
 MixingSurface v$VERSION — a Behringer X-Touch Extender as a fader surface for
-Allen & Heath SQ mixers (Apple silicon Mac, macOS 13+)
+Allen & Heath SQ and CQ mixers (Apple silicon Mac, macOS 13+)
 https://github.com/jonpikereally/MixingSurface
 
 INSTALL
 1. Double-click "Install MixingSurface.command".
    If macOS blocks it: right-click it, choose Open, then Open again.
-2. Look for "SQ" in the menu bar.
+2. Look for "SQ" or "CQ" in the menu bar.
 
 SET UP
 1. Hold SELECT on the Extender's channel 1 while switching it on. Set it to
    MC mode and the USB interface, then connect it to the Mac by USB.
-2. Put the Mac on the same network as the SQ.
-3. In the app's Settings, enter the SQ's IP address. The MIDI channel must
-   match the SQ's (Utility > General > MIDI).
+2. Put the Mac on the same network as the mixer.
+3. In the app's Settings, pick your mixer and enter its IP address. On an SQ,
+   the MIDI channel must match too (Utility > General > MIDI).
 
 PRIVACY
 The app talks only to the mixer at the address you enter and to the Extender

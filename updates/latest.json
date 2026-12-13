@@ -1,1 +1,1 @@
-{"version": "0.1", "url": "MixingSurface-0.1.zip", "notes": "First version: faders, mutes, pan, eight layers and sends on faders for an X-Touch Extender and an SQ mixer."}
+{"version": "0.2", "url": "MixingSurface-0.2.zip", "notes": "Now controls Allen & Heath CQ mixers (CQ-12T, CQ-18T, CQ-20B) as well as the SQ. Pick yours under Mixer in the menu; each one keeps its own address, layers and names."}

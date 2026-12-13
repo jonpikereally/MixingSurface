@@ -4,7 +4,7 @@ import Foundation
 /// the controller. Everything here runs on the main thread.
 final class Bridge {
     let controller = Controller()
-    let link = SQLink()
+    let link = MixerLink()
     let surface = SurfaceMIDI()
     var onChange: () -> Void = {}
     private(set) var problems: [ErrorCode: AppError] = [:]
@@ -18,19 +18,33 @@ final class Bridge {
     static let silentAfter: TimeInterval = 5
     static let missingAfter: TimeInterval = 4
 
+    /// Which mixer the Extender controls. Each keeps its own address, fader
+    /// law, layers and names.
+    var mixer: MixerModel {
+        get { defaults.string(forKey: "mixer").flatMap(MixerModel.init(rawValue:)) ?? .sq }
+        set {
+            guard newValue != mixer else { return }
+            link.stop()                     // first, so nothing reaches the wrong mixer
+            defaults.set(newValue.rawValue, forKey: "mixer")
+            useMixer()
+            connectMixer()
+        }
+    }
+    private func key(_ k: String) -> String { mixer == .sq ? k : k + "-" + mixer.rawValue }
+
     var mixerAddress: String {
-        get { defaults.string(forKey: "mixerAddress") ?? "" }
+        get { defaults.string(forKey: key("mixerAddress")) ?? "" }
         set {
             let v = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
             guard v != mixerAddress else { return }
-            defaults.set(v, forKey: "mixerAddress")
+            defaults.set(v, forKey: key("mixerAddress"))
             connectMixer()
         }
     }
     var midiChannel: Int {
-        get { let c = defaults.integer(forKey: "midiChannel"); return (1...16).contains(c) ? c : 1 }
+        get { if let c = mixer.fixedMIDIChannel { return c }; let c = defaults.integer(forKey: "midiChannel"); return (1...16).contains(c) ? c : 1 }
         set {
-            guard newValue != midiChannel else { return }
+            guard mixer.fixedMIDIChannel == nil, newValue != midiChannel else { return }
             defaults.set(newValue, forKey: "midiChannel")
             controller.midiChannel = midiChannel
             link.restart(after: 0.1)
@@ -38,8 +52,8 @@ final class Bridge {
     }
     /// Nil is automatic.
     var faderLaw: FaderLaw? {
-        get { defaults.string(forKey: "faderLaw").flatMap(FaderLaw.init(rawValue:)) }
-        set { defaults.set(newValue?.rawValue, forKey: "faderLaw"); controller.lawChoice = newValue }
+        get { defaults.string(forKey: key("faderLaw")).flatMap(FaderLaw.init(rawValue:)) }
+        set { defaults.set(newValue?.rawValue, forKey: key("faderLaw")); controller.lawChoice = newValue }
     }
     var extenderPort: String? {
         get { defaults.string(forKey: "extenderPort") }
@@ -50,16 +64,13 @@ final class Bridge {
         set {
             guard newValue != controller.layout else { return }
             controller.layout = newValue
-            do { try LayoutStore.save(newValue); clear(.layoutNotSaved); clear(.layoutUnreadable) }
+            do { try LayoutStore.save(newValue, mixer); clear(.layoutNotSaved); clear(.layoutUnreadable) }
             catch { report(AppError(wrapping: error, as: .layoutNotSaved)) }
         }
     }
 
     func start() {
-        controller.midiChannel = midiChannel
-        controller.lawChoice = faderLaw
-        do { controller.layout = try LayoutStore.load() }
-        catch { LayoutStore.setAside(); report(AppError(wrapping: error, as: .layoutUnreadable)) }
+        useMixer()
 
         controller.toMixer = { [weak self] in self?.link.send($0, key: $1) }
         controller.toSurface = { [weak self] in self?.surface.send($0, key: $1) }
@@ -67,13 +78,14 @@ final class Bridge {
 
         link.onUp = { [weak self] in
             guard let self else { return }
-            ErrorReporter.note("SQ connected")
+            ErrorReporter.note("\(self.mixer.name) connected")
             for c in [ErrorCode.mixerUnreachable, .localNetworkDenied, .badAddress, .noAddress] { self.clear(c) }
             self.controller.mixerConnected()
         }
         link.onDown = { [weak self] in
-            ErrorReporter.note("SQ disconnected")
-            self?.controller.mixerDisconnected()
+            guard let self else { return }
+            ErrorReporter.note("\(self.mixer.name) disconnected")
+            self.controller.mixerDisconnected()
         }
         link.onBytes = { [weak self] in self?.controller.mixerSent($0) }
         link.onProblem = { [weak self] in self?.report($0) }
@@ -86,6 +98,16 @@ final class Bridge {
         do { try surface.start() } catch { report(AppError(wrapping: error, as: .midiFailed)) }
         connectMixer()
         ticker = Timer.common(0.05) { [weak self] in self?.tick() }
+    }
+
+    private func useMixer() {
+        clear(.layoutUnreadable); clear(.layoutNotSaved)
+        var l = Layout.standard(mixer)
+        do { l = try LayoutStore.load(mixer) }
+        catch { LayoutStore.setAside(mixer); report(AppError(wrapping: error, as: .layoutUnreadable)) }
+        controller.midiChannel = midiChannel
+        controller.lawChoice = faderLaw
+        controller.use(mixer, layout: l)
     }
 
     private func connectMixer() {

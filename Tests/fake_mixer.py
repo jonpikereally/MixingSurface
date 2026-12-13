@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""A pretend SQ for tests and for trying the Extender without a mixer.
+"""A pretend SQ or CQ for tests and for trying the Extender without a mixer.
 
-Written from the SQ MIDI Protocol document on its own, not from the app's code,
+Written from the MIDI Protocol documents on their own, not from the app's code,
 so a shared mistake is less likely. Answers 'get' messages, keeps levels, mutes
 and pans, and echoes nothing for 'set' messages (the document doesn't say
 whether the real mixer does).
 
-  python3 -I fake_sq.py [port] [linear|audio] [--echo] [--log FILE]
+  python3 -I fake_mixer.py [port] [linear|audio] [--cq] [--echo] [--log FILE]
+
+With --cq it knows only the parameters in cq_params.txt and uses audio taper.
 
 Lines typed on stdin act like somebody at the mixer:
   set MSB LSB COARSE FINE    (hex) change a value and announce it
@@ -14,19 +16,25 @@ Lines typed on stdin act like somebody at the mixer:
   drop                       close the connection
   mute-me / talk             stop / start answering
 """
-import socket, sys, threading, time
+import os, socket, sys, threading
 
-args = [a for a in sys.argv[1:] if not a.startswith("--")]
+args = [a for a in sys.argv[1:] if a.isdigit() or a in ("linear", "audio")]
 port = int(args[0]) if args else 51325
-law = args[1] if len(args) > 1 else "linear"
+cq = "--cq" in sys.argv
+law = "audio" if cq else args[1] if len(args) > 1 else "linear"
+known = None
+if cq:
+    rows = [l.split() for l in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "cq_params.txt")) if l[0] != "#"]
+    known = {(int(r[3], 16), int(r[4], 16)) for r in rows}
 echo = "--echo" in sys.argv
 log = open(sys.argv[sys.argv.index("--log") + 1], "w", buffering=1) if "--log" in sys.argv else None
 ZERO_DB = {"linear": (0x76, 0x5C), "audio": (0x62, 0x00)}[law]
 MINUS_20 = {"linear": (0x63, 0x49), "audio": (0x2E, 0x40)}[law]
 
 def start_value(msb, lsb):
+    if known is not None and (msb, lsb) not in known: return None
     if msb in (0, 2, 4): return (0, 0)                     # mutes: off
-    if 0x50 <= msb <= 0x5F: return (0x3F, 0x7F)            # pans: centre
+    if 0x50 <= msb <= 0x5F: return (0x40, 0) if cq else (0x3F, 0x7F)   # pans: centre
     if msb == 0x4F: return ZERO_DB                         # outputs and DCAs
     if 0x40 <= msb <= 0x4E: return MINUS_20 if lsb % 2 else ZERO_DB
     return None
@@ -60,6 +68,7 @@ def serve(c):
             elif a == 0x06: coarse = b
             elif a == 0x26:
                 v = (coarse, b)
+                if start_value(msb, lsb) is None: note(f"UNKNOWN {msb:02X} {lsb:02X}"); continue
                 if law == "audio" and 0x40 <= msb <= 0x4F: v = (coarse, b & 0x40)
                 values[(msb, lsb)] = v
                 note(f"SET {msb:02X} {lsb:02X} {v[0]:02X} {v[1]:02X}")
@@ -85,7 +94,7 @@ def stdin_loop():
 threading.Thread(target=stdin_loop, daemon=True).start()
 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 s.bind(("127.0.0.1", port)); s.listen(1)
-print(f"pretend SQ on 127.0.0.1:{port}, {law} taper", flush=True)
+print(f"pretend {'CQ' if cq else 'SQ'} on 127.0.0.1:{port}, {law} taper", flush=True)
 while True:
     c, _ = s.accept()
     c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
