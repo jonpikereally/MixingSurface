@@ -30,6 +30,7 @@ def everything():
     for i in range(4): channel(0x40 + i, b"Verb" if i == 0 else b"", -20 if i % 2 else 0)
     for i in range(12): channel(0x58 + i, b"WedgeA" if i == 0 else b"", 0)
     channel(0x68, b"Main", 0)
+    b[884 + 16:884 + 21] = b"\xff\x00\xff\x00\x01"          # input 1 is purple
     if "--wrong" in sys.argv: b[884 + 2 * 336 + 332] = 2
     return bytes(b[:size]) + bytes(max(0, size - len(b)))
 

@@ -8,7 +8,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     private let address = NSTextField(), channel = NSPopUpButton(), law = NSPopUpButton()
     private let layerPicker = NSPopUpButton(), layerName = NSTextField()
     private var strips: [NSPopUpButton] = [], names: [NSTextField] = [], colours: [NSPopUpButton] = [], buses: [NSPopUpButton] = []
-    private let readNames = NSButton(checkboxWithTitle: "Read channel names from the SQ (new)", target: nil, action: nil)
+    private let readNames = NSButton(checkboxWithTitle: "Read channel names and colours from the SQ", target: nil, action: nil)
     private let softKeys = NSButton(checkboxWithTitle: "", target: nil, action: nil)
 
     init(bridge: Bridge) {
@@ -68,7 +68,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         var rows: [[NSView]] = [[label("Strip"), label("Controls"), label("Display name"), label("Colour"), label("SELECT button")]]
         for i in 0..<MCU.strips {
             let s = NSPopUpButton(), n = NSTextField(), c = NSPopUpButton(), b = NSPopUpButton()
-            c.addItems(withTitles: Layout.colours)
+            c.addItems(withTitles: ["Automatic"] + Layout.colours)
             for p in [s, c, b] { p.tag = i; p.target = self }
             s.action = #selector(stripChanged(_:)); c.action = #selector(colourChanged(_:)); b.action = #selector(busChanged(_:))
             n.tag = i; n.delegate = self
@@ -84,7 +84,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
 
         readNames.target = self; readNames.action = #selector(readNamesChanged)
         stack.addArrangedSubview(readNames)
-        stack.addArrangedSubview(label("Uses the mixer's own protocol, which Allen & Heath doesn't document. It only reads, and a name typed here wins.", small: true))
+        stack.addArrangedSubview(label("Uses the mixer's own protocol, which Allen & Heath doesn't document. It only reads, and what you set here wins.", small: true))
         softKeys.target = self; softKeys.action = #selector(softKeysChanged)
         stack.addArrangedSubview(softKeys)
         stack.addArrangedSubview(label("Check what your SoftKeys do before turning this on: one that recalls a scene would do it from a SOLO button.", small: true))
@@ -148,9 +148,10 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
             let c = l.channel(layer: layer, strip: i, on: bridge.mixer)
             strips[i].selectItem(at: max(strips[i].indexOfItem(withRepresentedObject: c?.id ?? ""), 0))
             names[i].stringValue = c.flatMap { l.labels[$0.id]?.name } ?? ""
-            names[i].placeholderString = c.map { bridge.controller.mixerNames[$0.id] ?? bridge.mixer.defaultName($0) } ?? ""
+            names[i].placeholderString = c.map { bridge.controller.mixerLabels[$0.id]?.name.nonEmpty ?? bridge.mixer.defaultName($0) } ?? ""
             names[i].isEnabled = c != nil; colours[i].isEnabled = c != nil
-            colours[i].selectItem(at: c.map { l.colour($0) } ?? 0)
+            colours[i].selectItem(at: c.flatMap { l.pickedColour($0) }.map { $0 + 1 } ?? 0)
+            colours[i].item(at: 0)?.title = c.flatMap { bridge.controller.mixerLabels[$0.id]?.colour }.map { "Auto (\(Layout.colours[$0]))" } ?? "Automatic"
             buses[i].selectItem(at: max(buses[i].indexOfItem(withRepresentedObject: l.bus(i, on: bridge.mixer)?.id ?? ""), 0))
         }
     }
@@ -177,7 +178,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
 
     private func relabel(_ i: Int) {
         guard let c = bridge.layout.channel(layer: layer, strip: i, on: bridge.mixer) else { return }
-        bridge.layout.labels[c.id] = .init(name: names[i].stringValue, colour: max(colours[i].indexOfSelectedItem, 0))
+        bridge.layout.labels[c.id] = .init(name: names[i].stringValue, colour: colours[i].indexOfSelectedItem > 0 ? colours[i].indexOfSelectedItem - 1 : nil)
         refreshLayer()
     }
 

@@ -10,7 +10,7 @@ enum Probe {
     static func run(_ args: [String]) -> Never {
         setvbuf(stdout, nil, _IOLBF, 0)
         guard let host = args.first else { print("Usage: MixingSurface --sq-probe <SQ address> [MIDI channel]"); exit(2) }
-        let channel = args.dropFirst().first.flatMap(Int.init).flatMap { (1...16).contains($0) ? $0 : nil } ?? 1
+        let channel = args.dropFirst().first.flatMap(Int.init).flatMap { (1...16).contains($0) ? $0 : nil }        // nil: find it
         let stay = ProcessInfo.processInfo.environment["MS_PROBE_STAY"].flatMap(Double.init) ?? 8
         let nativePort = ProcessInfo.processInfo.environment["MS_PROBE_NATIVE_PORT"].flatMap(UInt16.init) ?? NativeReader.port
         let midiPort = ProcessInfo.processInfo.environment["MS_PROBE_MIDI_PORT"].flatMap(UInt16.init) ?? MixerLink.port
@@ -44,8 +44,8 @@ enum Probe {
 
         switch outcome {
         case .success(let s)?:
-            print("\nNames found:")
-            for p in SQSnapshot.places { if let n = s.name(p).nonEmpty { print(String(format: "  %02X  ", p) + n) } }
+            print("\nNames and colours found:")
+            for p in SQSnapshot.places { if let n = s.name(p).nonEmpty { print(String(format: "  %02X  ", p) + n.padding(toLength: 17, withPad: " ", startingAt: 0) + (s.colour(p).map { Layout.colours[$0] } ?? "")) } }
             let ok = compare(s, host: host, port: midiPort, channel: channel)
             exit(ok ? 0 : 1)
         case .failure(let e)?: print("\n\(e.localizedDescription)\n\(e.details)\n\(e.code.hint)")
@@ -59,20 +59,41 @@ enum Probe {
         while Date() < end, !done() { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02)) }
     }
 
-    private static func compare(_ s: SQSnapshot, host: String, port: UInt16, channel: Int) -> Bool {
+    private static func compare(_ s: SQSnapshot, host: String, port: UInt16, channel given: Int?) -> Bool {
         let channels = MixerModel.sq.channels.filter { SQSnapshot.place($0) != nil }
-        var midi: [Param: Int] = [:], parser = MIDIParser(), reader = NRPNReader(channel: channel), up = false, problem: AppError?
+        var midi: [Param: Int] = [:], parser = MIDIParser(), channel = given ?? 1, reader = NRPNReader(channel: channel), up = false, problem: AppError?
         let link = MixerLink()
         link.onUp = { up = true }
         link.onProblem = { problem = $0 }
         link.onBytes = { parser.feed($0) { if let (p, v) = reader.read($0) { midi[p] = v } } }
         link.start(host: host, port: port)
         wait(8) { up || problem != nil }
-        for c in channels { for p in [c.level, c.mute] { link.send(NRPN.get(p, channel: channel), key: "get\(p.number)") } }
-        wait(4) { midi.count >= channels.count * 2 }
+        // Ask for one level on each MIDI channel until the mixer answers.
+        if up, given == nil {
+            for n in 1...16 where midi.isEmpty {
+                channel = n; reader = NRPNReader(channel: n)
+                link.send(NRPN.get(Channel.lr.level, channel: n), key: "find\(n)")
+                wait(0.4) { !midi.isEmpty }
+            }
+            if !midi.isEmpty { print("\nThe SQ is on MIDI channel \(channel). Set the same one in Settings….") }
+        }
+        if up, !midi.isEmpty || given != nil { 
+            // At the app's own pace, then once more for anything that got no answer.
+            let all = channels.flatMap { [$0.level, $0.mute] }
+            for again in 0..<2 {
+                let missing = all.filter { midi[$0] == nil }
+                if missing.isEmpty { break }
+                if again > 0 { print("Asking again for \(missing.count) values the mixer didn't answer.") }
+                for i in stride(from: 0, to: missing.count, by: Controller.asksPerTick) {
+                    for p in missing[i..<min(i + Controller.asksPerTick, missing.count)] { link.send(NRPN.get(p, channel: channel), key: "get\(p.number)") }
+                    wait(0.05) { false }
+                }
+                wait(1) { all.allSatisfy { midi[$0] != nil } }
+            }
+        }
         link.stop()
         guard !midi.isEmpty else {
-            print("\nCouldn't compare with MIDI: " + (problem.map { "\($0.code.summary) \($0.details)" } ?? "no answer on MIDI channel \(channel)."))
+            print("\nCouldn't compare with MIDI: " + (problem.map { "\($0.code.summary) \($0.details)" } ?? given.map { "no answer on MIDI channel \($0)." } ?? "no answer on any MIDI channel."))
             return false
         }
         let law = Levels.detect(channels.compactMap { midi[$0.level] }) ?? .audio
@@ -86,6 +107,8 @@ enum Probe {
         }
         print("\nLevels and mutes compared with MIDI (\(law) taper): \(same) of \(channels.count) match" + (missing > 0 ? ", \(missing) unanswered" : ""))
         wrong.forEach { print($0) }
-        return wrong.isEmpty && missing == 0
+        let silent = channels.filter { midi[$0.level] == nil || midi[$0.mute] == nil }.map(\.defaultName)
+        if !silent.isEmpty { print("No answer over MIDI for: " + silent.joined(separator: ", ") + "\n(That's normal for the right half of a stereo pair, and for auxes the mixer isn't set up to have.)") }
+        return wrong.isEmpty && same > 0
     }
 }

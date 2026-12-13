@@ -120,6 +120,15 @@ struct SQSnapshot {
         guard field.allSatisfy({ (0x20..<0x7F).contains($0) }) else { return "" }
         return String(decoding: field, as: UTF8.self).trimmingCharacters(in: .whitespaces)
     }
+    /// Red, green and blue follow the name, then a byte that's 1 when a colour
+    /// has been picked. As an index into `Layout.colours`; nil for none or
+    /// black, which would leave the display unlit.
+    func colour(_ place: Int) -> Int? {
+        let at = 884 + place * 336 + 16
+        guard b[at + 4] == 1 else { return nil }
+        let c = (b[at] >= 128 ? 1 : 0) | (b[at + 1] >= 128 ? 2 : 0) | (b[at + 2] >= 128 ? 4 : 0)
+        return c == 0 ? nil : c
+    }
     func muted(_ place: Int) -> Bool { b[884 + place * 336 + 332] & 2 != 0 }
     func db(_ place: Int) -> Double {
         let at = 43520 + place * 300 + 96
@@ -127,10 +136,14 @@ struct SQSnapshot {
         return db < -100 ? Levels.minusInfinity : db            // a fader's lowest step is -89; below that is off
     }
 
-    /// By channel id, leaving out channels nobody has named.
-    var names: [String: String] {
-        var out: [String: String] = [:]
-        for c in MixerModel.sq.channels { if let p = Self.place(c), let n = name(p).nonEmpty { out[c.id] = n } }
+    /// By channel id, leaving out channels with neither.
+    var labels: [String: Layout.Label] {
+        var out: [String: Layout.Label] = [:]
+        for c in MixerModel.sq.channels {
+            guard let p = Self.place(c) else { continue }
+            let l = Layout.Label(name: name(p), colour: colour(p))
+            if !l.name.isEmpty || l.colour != nil { out[c.id] = l }
+        }
         return out
     }
 }

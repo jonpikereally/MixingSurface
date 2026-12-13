@@ -332,7 +332,7 @@ do {    // layout file
     do {
         same(try LayoutStore.load(.sq, from: f), .standard(.sq), "no file gives the standard layout")
         try LayoutStore.save(l, .sq, to: f); same(try LayoutStore.load(.sq, from: f), l, "layout saved and loaded")
-        same(l.typedName(.input(1)), "Vox", "name"); same(l.colour(.input(1)), 1, "colour"); same(l.typedName(.input(2)), nil, "no name typed")
+        same(l.typedName(.input(1)), "Vox", "name"); same(l.pickedColour(.input(1)), 1, "colour"); same(l.typedName(.input(2)), nil, "no name typed")
         try Data("{oops".utf8).write(to: f)
         do { _ = try LayoutStore.load(.sq, from: f); check(false, "a damaged layout is reported") }
         catch { same((error as? AppError)?.code, .layoutUnreadable, "a damaged layout is reported") }
@@ -364,16 +364,21 @@ do {    // the SQ's own protocol: framing, connecting, reading
     b.replaceSubrange((884 + 0x68 * 336)..<(884 + 0x68 * 336 + 4), with: Array("Main".utf8)); b[884 + 0x68 * 336 + 332] = 3
     b[43520 + 0x68 * 300 + 97] = 0x76
     b.replaceSubrange(884..<(884 + 16), with: Array("SixteenCharName!".utf8)); b[884 + 336] = 0xFF
+    b.replaceSubrange((884 + 0x68 * 336 + 16)..<(884 + 0x68 * 336 + 21), with: hex("00 FF FF 00 01"))
+    b.replaceSubrange((884 + 16)..<(884 + 21), with: hex("00 00 00 00 01"))             // black: nothing to light
+    b.replaceSubrange((884 + 336 + 16)..<(884 + 336 + 21), with: hex("FF 00 00 00 00"))  // not picked
     let s = SQSnapshot(b)
-    same(s?.names, ["lr": "Main", "ip1": "SixteenCharName!"], "names, with unreadable ones left out")
+    same(s?.labels, ["lr": .init(name: "Main", colour: 6), "ip1": .init(name: "SixteenCharName!", colour: nil)], "names and colours, with unreadable and black ones left out")
     same(s?.db(0x68), -10, "level"); same(s?.db(0), Levels.minusInfinity, "off"); same(s?.muted(0x68), true, "mute")
     _ = SQSnapshot.places.map { s?.name($0) }
 
     let r = Rig(); r.up()
-    r.c.mixerNames = ["ip1": "Vox", "ip2": "Gtr"]; r.c.layout.labels["ip2"] = .init(name: "Mine", colour: 7)
+    r.c.mixerLabels = ["ip1": .init(name: "Vox", colour: 5), "ip2": .init(name: "Gtr", colour: 2), "ip3": .init(name: "", colour: 4)]; r.c.layout.labels["ip2"] = .init(name: "Mine", colour: 7)
     same(r.c.views().prefix(3).map(\.top), ["Vox", "Mine", "Ip 3"], "a typed name beats the mixer's, which beats the default")
+    same(r.c.views().prefix(4).map(\.colour), [5, 7, 4, 7], "a picked colour beats the mixer's, which beats white")
+    r.c.layout.labels["ip2"] = .init(name: "Mine", colour: nil); same(r.c.views()[1].colour, 2, "automatic goes back to the mixer's colour")
     var scenes = 0; r.c.onScene = { scenes += 1 }; r.c.mixerSent([0xC0, 0x05]); same(scenes, 1, "a scene asks for names again")
-    r.c.use(.cq, layout: .standard(.cq)); check(r.c.mixerNames.isEmpty, "names don't follow to another mixer")
+    r.c.use(.cq, layout: .standard(.cq)); check(r.c.mixerLabels.isEmpty, "names don't follow to another mixer")
 }
 print("offline: \(passed) passed, \(failures) failed")
 
@@ -387,7 +392,8 @@ if let i = CommandLine.arguments.firstIndex(of: "--native"), CommandLine.argumen
     switch result {
     case .success(let s)?:
         same("ok", want, "native: read")
-        same(s.names, ["ip1": "Vox", "ip2": "Gtr L", "ip7": "Sax", "fxr1": "Verb", "aux1": "WedgeA", "lr": "Main"], "native: names")
+        same(s.labels.mapValues(\.name), ["ip1": "Vox", "ip2": "Gtr L", "ip7": "Sax", "fxr1": "Verb", "aux1": "WedgeA", "lr": "Main"], "native: names")
+        same(s.labels["ip1"]?.colour, 5, "native: colour")
         print(String(format: "  names read in %.0f ms", Date().timeIntervalSince(began) * 1000))
     case .failure(let e)?: same(e.code.rawValue, want, "native: \(e.details)")
     case nil: check(false, "native: no result")
@@ -419,12 +425,10 @@ if let i = CommandLine.arguments.firstIndex(of: "--bridge"), CommandLine.argumen
     wait(1) { false }
     check(b.problems[.extenderNotFound] != nil || b.problems[.midiFailed] != nil || b.surface.isConnected, "bridge: a missing Extender is reported")
     if !cq {
-        check(!b.readsNames && b.controller.mixerNames.isEmpty, "bridge: reading names is off until asked for")
-        UserDefaults.standard.register(defaults: ["readsNames": true]); b.reconnect()
-        wait(4) { b.controller.mixerNames["lr"] == "Main" }
+        check(b.readsNames, "bridge: names are read unless turned off")
+        wait(4) { b.controller.mixerLabels["lr"]?.name == "Main" }
         same(b.controller.views().first?.top, "Vox", "bridge: the mixer's names are on the displays")
         check(b.problems[.namesNotRead] == nil, "bridge: no names problem")
-        UserDefaults.standard.register(defaults: ["readsNames": false])
     }
     if cq {
         same(b.midiChannel, 1, "bridge: a CQ is always on channel 1")

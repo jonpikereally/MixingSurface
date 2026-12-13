@@ -11,7 +11,7 @@ struct Layout: Codable, Equatable {
     }
     struct Label: Codable, Equatable {
         var name: String
-        var colour: Int
+        var colour: Int?        // nil: the mixer's own, or white
     }
     var layers: [Layer]
     /// Buses picked by the SELECT buttons; "" does nothing.
@@ -55,10 +55,7 @@ struct Layout: Codable, Equatable {
     }
     func bus(_ i: Int, on m: MixerModel) -> Bus? { buses.indices.contains(i) ? m.bus(buses[i]) : nil }
     func typedName(_ c: Channel) -> String? { labels[c.id]?.name.trimmingCharacters(in: .whitespaces).nonEmpty }
-    func colour(_ c: Channel) -> Int {
-        let v = labels[c.id]?.colour ?? 7
-        return Layout.colours.indices.contains(v) ? v : 7
-    }
+    func pickedColour(_ c: Channel) -> Int? { labels[c.id]?.colour.flatMap { Layout.colours.indices.contains($0) ? $0 : nil } }
 
     /// A file edited by hand, or from another version, can't leave a strip missing.
     func repaired(for m: MixerModel) -> Layout {

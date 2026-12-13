@@ -62,14 +62,13 @@ final class Bridge {
         get { defaults.string(forKey: "extenderPort") }
         set { defaults.set(newValue, forKey: "extenderPort"); surface.exactName = newValue }
     }
-    /// Off until it has been tried on a real mixer: it uses the SQ's own,
-    /// undocumented protocol. It only reads.
+    /// Names and colours, over the SQ's own undocumented protocol. It only reads.
     var readsNames: Bool {
-        get { mixer == .sq && defaults.bool(forKey: "readsNames") }
+        get { mixer == .sq && (defaults.object(forKey: "readsNames") as? Bool ?? true) }
         set {
             defaults.set(newValue, forKey: "readsNames")
             stopNames()
-            controller.mixerNames = [:]
+            controller.mixerLabels = [:]
             if newValue, controller.mixerOnline { readNames() }
             onChange()
         }
@@ -96,7 +95,7 @@ final class Bridge {
                 case .success(let s):
                     self.namesFailed = 0
                     self.clear(.namesNotRead); self.clear(.namesUnknownFormat)
-                    self.controller.mixerNames = s.names
+                    self.controller.mixerLabels = s.labels
                     self.onChange()
                 case .failure(let e):
                     self.namesFailed += 1

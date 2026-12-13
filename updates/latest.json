@@ -1,1 +1,1 @@
-{"version": "0.3", "url": "MixingSurface-0.3.zip", "notes": "New: can show the channel names stored on an SQ (off until you turn it on in Settings). Also adds a read-only check of the SQ's own protocol, the first step towards EQ, gain and dynamics."}
+{"version": "0.4", "url": "MixingSurface-0.4.zip", "notes": "Channel names and colours now come from the SQ by itself (checked on an SQ-5). Set your own in Settings, or turn it off there. The SQ check also finds the MIDI channel."}

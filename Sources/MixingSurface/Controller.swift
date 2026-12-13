@@ -12,8 +12,8 @@ final class Controller {
     var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     var onChange: () -> Void = {}
     var onScene: () -> Void = {}
-    /// By channel id, read from the mixer. A name typed in Settings wins.
-    var mixerNames: [String: String] = [:] { didSet { if mixerNames != oldValue { paint() } } }
+    /// By channel id, read from the mixer. What's set in Settings wins.
+    var mixerLabels: [String: Layout.Label] = [:] { didSet { if mixerLabels != oldValue { paint() } } }
 
     /// Change it with `use(_:layout:)`.
     private(set) var model = MixerModel.sq
@@ -70,7 +70,8 @@ final class Controller {
         return Target(channel: what, level: level, mute: model.mute(what), pan: model.pan(what, to: to))
     }
 
-    func name(_ c: Channel) -> String { layout.typedName(c) ?? mixerNames[c.id] ?? model.defaultName(c) }
+    func name(_ c: Channel) -> String { layout.typedName(c) ?? mixerLabels[c.id]?.name.nonEmpty ?? model.defaultName(c) }
+    func colour(_ c: Channel) -> Int { layout.pickedColour(c) ?? mixerLabels[c.id]?.colour ?? 7 }
 
     private var visible: [Param] {
         let t = (0..<MCU.strips).compactMap(target)
@@ -86,7 +87,7 @@ final class Controller {
         mixerDisconnected()
         model = m
         bus = nil; layer = 0; flash = nil
-        mixerNames = [:]
+        mixerLabels = [:]
         law = .audio
         if l != layout { layout = l } else { jobsChanged() }
         updateLaw()
@@ -325,7 +326,7 @@ final class Controller {
             v.solo = softKeyDown[i]
             if let t = target(i) {
                 v.top = name(t.channel)
-                v.colour = layout.colour(t.channel)
+                v.colour = colour(t.channel)
                 if mixerOnline {
                     v.mute = (values[t.mute] ?? 0) != 0
                     if let p = t.pan, let pan = values[p] { v.ring = 1 + Int((Double(pan) / Double(Pan.full) * 10).rounded()) }
