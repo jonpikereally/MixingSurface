@@ -79,3 +79,17 @@ PA and headphones **off or down**. In order:
 - Let the CQ switch to linear taper by itself. 0 dB in linear numbers is about +6 on audio taper.
 - Show an alert inside a `DispatchQueue.main` block; it freezes the faders. Use `outsideMainQueue`.
 - Reuse or renumber an `MS-` code. New ones go in `Errors.swift` and `ERRORS.md`.
+
+## 9. Full control, like MixPad or Mixing Station (wanted, not started)
+
+The documented MIDI protocol stops at levels, mutes, pans, sends, scenes and SoftKeys. EQ, dynamics, preamps, names and meters need the private protocol MixPad uses (TCP 51326 plus UDP). Allen & Heath doesn't publish it and a firmware update could change it. Checked 2026-12-13:
+
+| | Already mapped by others | Not mapped |
+|---|---|---|
+| SQ | Preamp gain, trim, pad, 48V, polarity, delay, HPF, gate, compressor, 4-band PEQ, inserts, PAFL, mute groups, scenes, talkback, names, colours | Meters (format unknown), FX settings. No mention of GEQ. Reading values on connect is only partly worked out. |
+| CQ | Names, faders, mutes, input and output meters (tested by its author on a CQ-20B) | Everything else. Needs captures of CQ MixPad talking to a real CQ. |
+
+- SQ source: https://github.com/hrueger/allen-heath-sq-tools (MIT), `packages/sq-api/FEATURES.md`. Worked out on an SQ-5; not confirmed on an SQ-Rack.
+- CQ source: https://github.com/jskeet/DemoCode, `DigiMixer/DigiMixer.CqSeries` (Apache 2.0).
+
+Order to build it: connect and only read first, on a real mixer; then names and meters; then one control at a time, checked against MixPad. Keep MIDI for the faders until the private link has proved itself. Ask before anything that switches 48V or jumps preamp gain.
