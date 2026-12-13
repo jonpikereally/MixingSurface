@@ -15,6 +15,9 @@ final class Controller {
     /// By channel id, read from the mixer. What's set in Settings wins.
     var mixerLabels: [String: Layout.Label] = [:] { didSet { if mixerLabels != oldValue { paint() } } }
 
+    /// How many auxes the mixer is set up to have, once it has said.
+    var mixerAuxes: Int?
+
     /// Change it with `use(_:layout:)`.
     private(set) var model = MixerModel.sq
     var layout: Layout = .standard(.sq) { didSet { if layout != oldValue { layoutChanged() } } }
@@ -91,7 +94,7 @@ final class Controller {
         mixerDisconnected()
         model = m
         bus = nil; layer = 0; flash = nil
-        mixerLabels = [:]
+        mixerLabels = [:]; mixerAuxes = nil
         law = .audio
         if l != layout { layout = l } else { jobsChanged() }
         updateLaw()
@@ -193,7 +196,7 @@ final class Controller {
     func metersHeard(_ m: SQMeters) {
         guard surfaceOnline, model == .sq else { return }
         for i in 0..<MCU.strips {
-            if let c = target(i)?.channel, let db = m.db(c) { peak[i] = max(peak[i], MCU.meterStep(db: db)) }
+            if let c = target(i)?.channel, let db = m.db(c, auxes: mixerAuxes) { peak[i] = max(peak[i], MCU.meterStep(db: db)) }
         }
     }
 

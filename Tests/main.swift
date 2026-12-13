@@ -367,6 +367,8 @@ do {    // the SQ's own protocol: framing, connecting, reading
     b.replaceSubrange((884 + 0x68 * 336 + 16)..<(884 + 0x68 * 336 + 21), with: hex("00 FF FF 00 01"))
     b.replaceSubrange((884 + 16)..<(884 + 21), with: hex("00 00 00 00 01"))             // black: nothing to light
     b.replaceSubrange((884 + 336 + 16)..<(884 + 336 + 21), with: hex("FF 00 00 00 00"))  // not picked
+    b[61] = 4; b[62] = 4; b[65] = 8; same(SQSnapshot(b)?.auxes, 8, "8 auxes and 4 groups")
+    b[65] = 7; same(SQSnapshot(b)?.auxes, nil, "a setup that doesn't add up is left alone"); b[65] = 12; b[61] = 0; same(SQSnapshot(b)?.auxes, 12, "all auxes")
     let s = SQSnapshot(b)
     same(s?.labels, ["lr": .init(name: "Main", colour: 6), "ip1": .init(name: "SixteenCharName!", colour: nil)], "names and colours, with unreadable and black ones left out")
     same(s?.db(0x68), -10, "level"); same(s?.db(0), Levels.minusInfinity, "off"); same(s?.muted(0x68), true, "mute")
@@ -387,10 +389,17 @@ do {    // meters
         return p
     }
     let m = SQMeters(packet([0: -10, 1: -9, 3: -30, 72 * 3 + 1: -20, 48 * 3: -5]))
-    same(m?.db(.input(1)), -9, "the louder of one side and both"); same(m?.db(.input(2)), -30, "input 2"); same(m?.db(.lr), -20, "LR")
-    same(m?.db(.input(48)), -110, "silence"); same(m?.db(.aux(1)), nil, "auxes aren't guessed"); same(m?.db(.dca(1)), nil, "a DCA has no meter")
+    func db(_ c: Channel, _ auxes: Int? = nil) -> Double? { m?.db(c, auxes: auxes) }
+    same(db(.input(1)), -9, "the louder of one side and both"); same(db(.input(2)), -30, "input 2"); same(db(.lr), -20, "LR")
+    same(db(.input(48)), -110, "silence"); same(db(.dca(1)), nil, "a DCA has no meter"); same(db(.fxReturn(1)), nil, "FX returns are in the other packet")
+    // 48 * 3 is the first mix: aux 1 with 12 auxes, a group with fewer.
+    same(db(.aux(1), 12), -5, "aux 1 of 12"); same(db(.aux(1)), nil, "auxes wait until the setup is known")
+    same(db(.aux(1), 8), -110, "aux 1 of 8 comes after 4 groups"); same(db(.aux(9), 8), nil, "no ninth aux of 8")
+    same(SQMeters(packet([56 * 3: -19, 58 * 3: -29])).map { [$0.db(.aux(1), auxes: 8), $0.db(.aux(2), auxes: 8)] }, [-19, -29], "8 auxes, as on a real SQ-5")
+    let fx = SQMeters(packet([471: -21, 472: -26, 489: -40], kind: 7, values: 708))
+    same([1, 2, 4].map { fx?.db(.fxReturn($0), auxes: 8) }, [-21, -40, -110], "FX returns"); same(fx?.db(.input(1), auxes: 8), nil, "inputs aren't in that packet")
     check(SQMeters(packet([:], kind: 0x18)) == nil && SQMeters(packet([:], values: 583)) == nil && SQMeters([]) == nil, "other packets are ignored")
-    same([-110, -60, -20, -12, -3, -1.1, -1, 5].map(MCU.meterStep), [0, 1, 6, 9, 12, 12, 14, 14], "meter steps")
+    same([-110, -42, -10, 0, 12, 14.9, 15, 18].map(MCU.meterStep), [0, 1, 6, 8, 12, 12, 14, 14], "meter steps: clip lights where the SQ's Pk does")
     same(MCU.meter(2, 9), [0xD0, 0x29], "meter bytes")
 
     let r = Rig(); r.up()
@@ -398,11 +407,14 @@ do {    // meters
     func hear(_ v: [Int: Double]) { if let m = SQMeters(packet(v)) { r.c.metersHeard(m) } }
     _ = sent(); same(sent(), [], "silence sends nothing")
     hear([0: -10]); hear([0: -50])
-    same(sent(), [[0xD0, 0x09]], "the loudest since the last tick")
+    same(sent(), [[0xD0, 0x06]], "the loudest since the last tick")
     same(sent(), [[0xD0, 0x00]], "then down"); same(sent(), [], "then quiet")
-    hear([72 * 3: 0]); same(sent(), [[0xD0, 0x7E]], "LR clips on strip 8")
+    hear([72 * 3: 16]); same(sent(), [[0xD0, 0x7E]], "LR clips on strip 8")
     r.time += 1; _ = sent(); r.time += 1; same(sent(), [[0xD0, 0x7F]], "the clip light goes out")
-    r.c.show(layer: 1); hear([0: -10, 7 * 3: -10]); same(sent(), [[0xD0, 0x09]], "meters follow the layer")
+    r.c.show(layer: 1); hear([0: -10, 7 * 3: -10]); same(sent(), [[0xD0, 0x06]], "meters follow the layer")
+    r.c.mixerAuxes = 8; r.c.show(layer: 6); hear([56 * 3: -10]); same(sent(), [[0xD0, 0x06]], "aux masters have meters")
+    r.c.show(layer: 1); r.c.handle(.select(1, true)); hear([58 * 3: -10]); same(sent().filter { $0[1] & 0xF > 0 }, [[0xD0, 0x76]], "sending to aux 2, strip 8 meters aux 2")
+    r.c.handle(.select(1, true)); _ = sent()
     r.c.surfaceDisconnected(); hear([7 * 3: -10]); same(sent(), [], "nothing without an Extender")
 }
 print("offline: \(passed) passed, \(failures) failed")
@@ -457,13 +469,13 @@ if let i = CommandLine.arguments.firstIndex(of: "--bridge"), CommandLine.argumen
         var meters: Set<[UInt8]> = []
         b.controller.toSurface = { m, _ in if m[0] == 0xD0 { meters.insert(m) } }
         b.controller.surfaceConnected()
-        wait(4) { meters.contains([0xD0, 0x0A]) && meters.contains([0xD0, 0x76]) }
-        check(meters.contains([0xD0, 0x0A]) && meters.contains([0xD0, 0x76]), "bridge: input 1 and LR meters reach the Extender")
+        wait(4) { meters.contains([0xD0, 0x06]) && meters.contains([0xD0, 0x74]) }
+        check(meters.contains([0xD0, 0x06]) && meters.contains([0xD0, 0x74]), "bridge: input 1 and LR meters reach the Extender")
         wait(8) { false }                           // past every time limit on the connection
-        meters = []; wait(1) { meters.contains([0xD0, 0x0A]) }
-        check(meters.contains([0xD0, 0x0A]) && b.problems.keys.allSatisfy { $0 != .namesNotRead }, "bridge: the meters keep coming")
+        meters = []; wait(1) { meters.contains([0xD0, 0x06]) }
+        check(meters.contains([0xD0, 0x06]) && b.problems.keys.allSatisfy { $0 != .namesNotRead }, "bridge: the meters keep coming")
         b.showsMeters = false; wait(0.3) { false }; meters = []; wait(0.5) { false }
-        check(!meters.contains([0xD0, 0x0A]), "bridge: meters stop when turned off")
+        check(!meters.contains([0xD0, 0x06]), "bridge: meters stop when turned off")
         UserDefaults.standard.removeObject(forKey: "showsMeters")
     }
     if cq {

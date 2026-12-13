@@ -56,15 +56,15 @@ enum MCU {
         let v = position.map { UInt8(min(max($0, 1), 11)) | ($0 == 6 ? 0x40 : 0) } ?? 0
         return [0xB0, UInt8(0x30 + (strip & 7)), v]
     }
-    /// 0 is dark, 1...12 climb from -60 to just under full, 14 is clipping
-    /// and 15 puts the clip light out. The Extender lets its meters fall by itself.
+    /// 0 is dark, 1...12 climb from -42 to +12 dB, 14 is the clip light and 15
+    /// puts it out. The Extender lets its meters fall by itself.
     static func meter(_ strip: Int, _ step: Int) -> [UInt8] { [0xD0, UInt8((strip & 7) << 4 | min(max(step, 0), 15))] }
     static let clip = 14, clipOff = 15
-    /// 0 dB is taken as the most the mixer can carry. If it turns out to be
-    /// lower than that, the clip light comes on early, not late.
+    /// 0 dB on an SQ's meters is -18 dBFS, and its own red Pk light comes on
+    /// at -3 dBFS. The clip light here does the same.
     static func meterStep(db: Double) -> Int {
-        if db >= -1 { return clip }
-        return [-60, -50, -42, -36, -30, -24, -18, -15, -12, -9, -6, -3].lastIndex { db >= $0 }.map { $0 + 1 } ?? 0
+        if db >= 15 { return clip }
+        return [-42, -36, -30, -24, -18, -12, -6, 0, 3, 6, 9, 12].lastIndex { db >= $0 }.map { $0 + 1 } ?? 0
     }
     /// 7 characters on one row of one strip.
     static func text(_ strip: Int, row: Int, _ s: String) -> [UInt8] {

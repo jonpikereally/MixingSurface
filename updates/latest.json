@@ -1,1 +1,1 @@
-{"version": "0.5", "url": "MixingSurface-0.5.zip", "notes": "New: the Extender's meters show input and LR levels from an SQ. Names and colours now follow changes on the mixer while the Extender is plugged in. Turn either off in Settings."}
+{"version": "0.6", "url": "MixingSurface-0.6.zip", "notes": "New: meters for auxes and FX returns on an SQ. The meters now use the SQ's own scale, so the clip light comes on when the mixer's Pk light does."}

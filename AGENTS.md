@@ -4,7 +4,7 @@
 
 Menu bar app: Behringer X-Touch Extender (USB, Mackie mode) controls an Allen & Heath SQ or CQ, one at a time (bought for an SQ-Rack and a CQ-18T). Swift + AppKit, `swiftc`, no packages. If it stops, the mix stays as it is and the mixer's own screen still works.
 
-**Status 2026-12-13: v0.5, built and tested against pretend mixers only. Never run with a real SQ, CQ or Extender (it was on order). Not for a gig until section 6 passes.**
+**Status 2026-12-13: v0.6, built and tested against pretend mixers only. Never run with a real SQ, CQ or Extender (it was on order). Not for a gig until section 6 passes.**
 
 ## 2. Where it runs
 
@@ -105,12 +105,18 @@ Done: connect, read one snapshot of every value, show names and colours, leave (
 - MIDI doesn't answer for the right half of a stereo pair, or for auxes beyond the mixer's bus setup. Asking again doesn't help. Those strips show "...".
 - The mixer sends a whole new snapshot about once a second, after each `03`. So `03` may be "send me everything" and not only a keepalive. While the Extender is plugged in the app keeps the connection open for meters (`NativeReader.keeps`), so names and colours follow changes within a second; without it, it reads once and leaves.
 - Meters arrive by UDP, six kinds (06 07 09 16 17 18), each about 25 times a second: `7F kind length32`, then 16-bit values, 0x8000 = 0 dB, 256 per dB, and -110 for silence. Worked out by playing music into one stereo channel:
-  - **16** (the one the app uses): threes of left, both sides, unused. Threes 0-47 are the inputs, 72 and 73 are LR left and right, all before the fader. 48-71 should be the 12 mixes, left and right, but which is which is **not checked**: the test music went to no aux. From value 322 on it's the RTA.
+  - **16** (the one the app uses): threes of left, both sides, unused. Threes 0-47 are the inputs, 72 and 73 are LR left and right, all before the fader. 48-71 are the 12 mixes, left and right, **groups first, then auxes**: with 4 groups and 8 auxes, aux 1 is at 56 and 57, aux 2 at 58 and 59 (checked with a 0 dB and a -10 dB send). The app uses byte 65 (below) for how many auxes there are, and shows no aux meters if the numbers don't add up. From value 322 on it's the RTA.
   - **18**: the same threes, as a peak hold of about half a second.
   - **06**: 48 inputs x 11 values. 0-5 are this side, 6-7 both sides, all before the fader; 8-10 look like gain reduction.
   - **07**: 32 blocks of 9, left and right of each bus. Blocks 24 and 25 are LR: values 1-5 are before its fader, 6 after it, 7 both sides.
   - **17**: one slower value per input, about 5 dB under the peak.
-- Not found yet: FX return meters, and whether 0 dB means full scale. `MCU.meterStep` assumes it does, so a wrong guess lights the clip light early, not late.
+- Bus setup: near the start of the snapshot, bytes 61-69 read `04 04 00 00 08 00 03 01 01` on a mixer with 4 groups, 8 auxes and 3 matrices. Byte 65 looks like the aux count. Seen on one setup only.
+- Places: groups 48-4B, auxes from 58, FX sends 6B-6E, LR 68, matrices 73-75 (hex), from the mixer's own list of strips at byte 96.
+- The mute bit (block +332, bit 1) is checked: one muted input read `FA`, all the others `F8`.
+- Message `15`, sent while connecting, holds the mixer's user profiles. The saved capture includes it, so never share or commit one.
+- FX units are in kind 07: eight units of 18 values from 468. In unit 1, values 0-2 follow what goes in and 3 and 4 come out as FX return 1 left and right (the reverb matched what it added to two auxes). All four are checked: a tone sent to FX 1-4 at 0, -5.8, -10.3 and -15.2 dB read 1.6, -4.0, -8.7 and -13.4 going in, with a return from each.
+- Scale: a tone raised in steps read up to +4.5 dB with nothing clipping, so 0 dB isn't full scale. Allen & Heath's support pages say 0 dB on the meters is -18 dBFS and the Pk light is at -3 dBFS, so `MCU.meterStep` lights clip at +15. Seeing the Extender's clip light and the SQ's Pk light come on together is **not checked**.
+- Block +173 (the notes' PEQ on) went from 1 to 0 between two captures while only that one byte changed.
 
 Still to do on an SQ-Rack: the same probe (PA down, MixingSurface quit).
 
@@ -119,4 +125,4 @@ Still to do on an SQ-Rack: the same probe (PA down, MixingSurface quit).
 - MS-208 means its snapshot is a different size, so the positions have to be worked out again from the saved file.
 - The saved file (`~/Library/Logs/MixingSurface-probe-….txt`, one line per message: seconds, tcp kind or udp, hex) holds channel names: never commit one.
 
-Next: aux and FX return meters (send a known signal to each and probe), then one control at a time, checked against MixPad. Start with PAFL and the compressor and gate switches, which are easy to see and undo. Keep MIDI for the faders until the private link has proved itself. Ask before anything that switches 48V or jumps preamp gain.
+Next: one control at a time, checked against MixPad. Start with PAFL and the compressor and gate switches, which are easy to see and undo. Keep MIDI for the faders until the private link has proved itself. Ask before anything that switches 48V or jumps preamp gain.

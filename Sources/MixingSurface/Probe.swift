@@ -16,7 +16,7 @@ enum Probe {
         let midiPort = ProcessInfo.processInfo.environment["MS_PROBE_MIDI_PORT"].flatMap(UInt16.init) ?? MixerLink.port
         print("Reading only: nothing on the mixer will change.")
 
-        var log = "", kinds: [String: Int] = [:], meters: [Int: Int] = [:], loudest: [Channel: Double] = [:]
+        var log = "", kinds: [String: Int] = [:], meters: [Int: Int] = [:], loudest: [Channel: Double] = [:], auxes: Int?
         let began = ProcessInfo.processInfo.systemUptime
         func save(_ what: String, _ b: [UInt8]) {
             log += String(format: "%.3f ", ProcessInfo.processInfo.systemUptime - began) + what + " " + b.map { String(format: "%02x", $0) }.joined() + "\n"
@@ -27,10 +27,11 @@ enum Probe {
         reader.onFrame = { f in
             kinds[String(format: "%02X (%d bytes)", f.kind, f.body.count), default: 0] += 1
             save(String(format: "tcp %02x", f.kind), f.body)
+            if f.kind == 0x04, let s = SQSnapshot(f.body) { auxes = s.auxes }
         }
         reader.onMeter = { p in
             meters[p.count, default: 0] += 1; save("udp", p)
-            if let m = SQMeters(p) { for c in MixerModel.sq.channels { if let db = m.db(c) { loudest[c] = max(loudest[c] ?? db, db) } } }
+            if let m = SQMeters(p) { for c in MixerModel.sq.channels { if let db = m.db(c, auxes: auxes) { loudest[c] = max(loudest[c] ?? db, db) } } }
         }
         reader.start()
         wait(NativeReader.patience + stay + 2) { outcome != nil }
@@ -50,7 +51,8 @@ enum Probe {
             print("\nNames and colours found:")
             for p in SQSnapshot.places { if let n = s.name(p).nonEmpty { print(String(format: "  %02X  ", p) + n.padding(toLength: 17, withPad: " ", startingAt: 0) + (s.colour(p).map { Layout.colours[$0] } ?? "")) } }
             let loud = loudest.filter { $0.value > -60 }.sorted { $0.value > $1.value }.prefix(12)
-            print("\nLoudest levels heard, before the fader:" + (loud.isEmpty ? " nothing above -60 dB" : ""))
+            print("\nMix setup: " + (s.auxes.map { "\($0) auxes, \(12 - $0) groups" } ?? "not recognised, so aux meters stay dark"))
+            print("Loudest levels heard, before the fader:" + (loud.isEmpty ? " nothing above -60 dB" : ""))
             for (c, db) in loud { print(String(format: "  %6.1f dB  ", db) + (SQSnapshot.place(c).flatMap { s.name($0).nonEmpty }.map { "\($0) (\(c.defaultName))" } ?? c.defaultName)) }
             let ok = compare(s, host: host, port: midiPort, channel: channel)
             exit(ok ? 0 : 1)

@@ -124,6 +124,7 @@ final class Bridge {
     private func namesRead(_ s: SQSnapshot) {
         namesFailed = 0
         clear(.namesNotRead); clear(.namesUnknownFormat)
+        controller.mixerAuxes = s.auxes
         let l = readsNames ? s.labels : [:]
         if l != controller.mixerLabels { controller.mixerLabels = l; onChange() }
     }

@@ -136,6 +136,13 @@ struct SQSnapshot {
         return db < -100 ? Levels.minusInfinity : db            // a fader's lowest step is -89; below that is off
     }
 
+    /// How many of the 12 mixes are auxes; the rest are groups. Seen on one
+    /// setup only, so it counts only when the two add up.
+    var auxes: Int? {
+        let n = Int(b[65])
+        return (0...12).contains(n) && (Int(b[61]) == 12 - n || Int(b[62]) == 12 - n) ? n : nil
+    }
+
     /// By channel id, leaving out channels with neither.
     var labels: [String: Layout.Label] {
         var out: [String: Layout.Label] = [:]
@@ -148,31 +155,40 @@ struct SQSnapshot {
     }
 }
 
-/// One packet of the SQ's meters, sent about 25 times a second. Of the six
-/// kinds, 16 (hex) has one live level per strip: 7F 16, 32-bit length, then
-/// 16-bit values in threes: left, both sides, something unused here. Levels are
-/// before the fader. Inputs 1-48 come first and LR is at 72 and 73. The 24 in
-/// between should be the auxes, but which is which hasn't been checked.
+/// One packet of the SQ's meters: 7F, kind, 32-bit length, 16-bit values. Each
+/// kind arrives about 25 times a second, and the app uses two of the six.
+/// Every level here is before the fader.
+///
+/// - 16 (hex) is in threes: left, both sides, something unused here. Inputs
+///   1-48 come first, then the 12 mixes as left and right, groups before
+///   auxes, then LR.
+/// - 07 has the FX units from value 468, 18 values each: 0-2 go in, 3 and 4
+///   come out left and right.
 struct SQMeters {
-    static let kind: UInt8 = 0x16, size = 6 + 1168
-    private let b: [UInt8]
+    private let b: [UInt8], kind: UInt8
+    private static let values: [UInt8: Int] = [0x16: 584, 0x07: 708]
 
     init?(_ packet: [UInt8]) {
-        guard packet.count == Self.size, packet[0] == 0x7F, packet[1] == Self.kind,
-              Int(packet[2]) | Int(packet[3]) << 8 == Self.size - 6, packet[4] == 0, packet[5] == 0 else { return nil }
-        b = packet
+        guard packet.count > 6, packet[0] == 0x7F, let n = Self.values[packet[1]], packet.count == 6 + n * 2,
+              Int(packet[2]) | Int(packet[3]) << 8 == n * 2, packet[4] == 0, packet[5] == 0 else { return nil }
+        b = packet; kind = packet[1]
     }
 
-    func db(_ c: Channel) -> Double? {
-        let block: Int
-        switch c {
-        case .input(let n) where (1...48).contains(n): block = n - 1
-        case .lr: block = 72
+    /// Nil when this packet doesn't carry that channel. `auxes` is how many the
+    /// mixer is set up to have; without it there's no telling where they start.
+    func db(_ c: Channel, auxes: Int?) -> Double? {
+        func louder(_ i: Int) -> Double { max(value(i), value(i + 1)) }
+        switch (kind, c) {
+        case (0x16, .input(let n)) where (1...48).contains(n): return louder((n - 1) * 3)
+        case (0x16, .aux(let n)):
+            guard let auxes, (1...12).contains(auxes), (1...auxes).contains(n) else { return nil }
+            return louder((48 + 2 * (12 - auxes + n - 1)) * 3)
+        case (0x16, .lr): return louder(72 * 3)
+        case (0x07, .fxReturn(let n)) where (1...4).contains(n): return louder(468 + (n - 1) * 18 + 3)
         default: return nil
         }
-        func value(_ i: Int) -> Double { (Double(Int(b[6 + i * 2]) | Int(b[7 + i * 2]) << 8) - 0x8000) / 256 }
-        return max(value(block * 3), value(block * 3 + 1))
     }
+    private func value(_ i: Int) -> Double { (Double(Int(b[6 + i * 2]) | Int(b[7 + i * 2]) << 8) - 0x8000) / 256 }
 }
 
 /// Connects, reads one snapshot and leaves, so it doesn't hold one of the
