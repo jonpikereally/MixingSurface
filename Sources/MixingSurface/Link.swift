@@ -42,12 +42,14 @@ final class MixerLink {
     /// Connections in a row that the mixer closed within three seconds.
     private var quickDrops = 0
 
+    static func isAddress(_ s: String) -> Bool { IPv4Address(s) != nil }
+
     func start(host: String, port: UInt16 = MixerLink.port) {
         stop()
         self.host = host
         portNumber = port
         failures = 0; quickDrops = 0
-        guard IPv4Address(host) != nil else { onProblem(AppError(.badAddress, host)); return }
+        guard Self.isAddress(host) else { onProblem(AppError(.badAddress, host)); return }
         connect()
     }
 

@@ -4,7 +4,7 @@
 
 Menu bar app: Behringer X-Touch Extender (USB, Mackie mode) controls an Allen & Heath SQ or CQ, one at a time (bought for an SQ-Rack and a CQ-18T). Swift + AppKit, `swiftc`, no packages. If it stops, the mix stays as it is and the mixer's own screen still works.
 
-**Status 2026-12-13: v0.11, built and tested against pretend mixers. Its own-protocol messages have been tried one at a time on a real SQ-5 and CQ-18T (section 9), but the app itself has never run with a real mixer or an Extender (on order). Not for a gig until section 6 passes.**
+**Status 2026-12-13: v0.12, built and tested against pretend mixers. Its own-protocol messages have been tried one at a time on a real SQ-5 and CQ-18T (section 9), and the app has connected to a real CQ-18T, but nobody has worked through section 6, and there's no Extender yet (on order). Not for a gig until section 6 passes.**
 
 ## 2. Where it runs
 
@@ -22,7 +22,7 @@ Xcode Command Line Tools and python3. Builds and tests run in Claude Code's sand
 
 ## 4. Build, test, release
 
-`./test.sh` (offline checks, then TCP against `Tests/fake_mixer.py` as an SQ in both tapers and as a CQ, then the mixers' own protocol against `Tests/fake_sq_native.py` and `Tests/fake_cq_native.py` (which fail the run if the app sends anything it shouldn't), then the whole bridge with each; needs ports 51325 and 51326 free).
+`./test.sh` (offline checks, then TCP against `Tests/fake_mixer.py` as an SQ in both tapers and as a CQ, then the mixers' own protocol against `Tests/fake_sq_native.py` and `Tests/fake_cq_native.py` (which fail the run if the app sends anything it shouldn't), then the network search against `Tests/fake_find.py`, then the whole bridge with each; needs ports 51325 and 51326 free).
 
 `./build.sh` makes `MixingSurface.app` here.
 
@@ -42,6 +42,7 @@ Don't install builds on the owner's laptop. Push them; the app updates itself.
 | `MIDIParser.swift` | Byte stream to messages; NRPN read and write |
 | `Surface.swift` | Mackie messages; `SurfacePainter` sends only changes |
 | `Controller.swift` | All the logic, with no I/O, so tests can drive it |
+| `Finder.swift` | Finds mixers on the network by name (`MixerFinder`), and the Mixer menu that lists them (`MixerPicker`) |
 | `Link.swift` | TCP to the mixer, port 51325, reconnecting |
 | `Native.swift` | The mixers' own protocol, TCP 51326 (section 9): connecting, snapshots, meters. `NativeRequest` is the full list of what it can send. |
 | `MixerControl.swift` | Every EQ, gate, compressor, high-pass and graphic EQ setting: its range, its words, and where each mixer keeps it |

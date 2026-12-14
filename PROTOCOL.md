@@ -92,6 +92,15 @@ Done: connect, read one snapshot of every value, show names and colours, leave (
 - Tried: the 31 Hz band (aux 8, LR) and 1 kHz (LR), the graphic EQ switch (aux 8), LM gain (LR), shapes to shelf and bell and both widths (ST3), HF width (aux 8). The other 26 bands follow the same numbering; MixPad moved 40 Hz and 16 kHz.
 - LF width `11 11 0E` (+128), LF shape `11 11 0F` (+129): 0 bell, 6 shelf, 11 high-pass. HF shape `11 11 19` (+147): 0 bell, 7 shelf, 10 low-pass.
 
+### Finding mixers on the network (UDP 51320, 2026-12-13)
+
+An app broadcasts `SQ Find` or `CQ Find`, with no zero at the end, to UDP port 51320. Each mixer of that kind answers the sender directly, from port 51320, with its name and a zero. Both the SQ-5 and the CQ-18T answered in under 0.3 s, also with the CQ connected to an app.
+
+- Known from three places: the CQ's answers are in our own recording of CQ MixPad, public packet captures describe the question, and both mixers answered our test.
+- The SQ-5 didn't answer `SQ Find` with a zero after it. `SQMidi Find`, which Allen & Heath's MIDI app is said to use, got no answer from the SQ-5.
+- The app asks every network's broadcast address three times over 1.4 s (`--find` prints who answers). A mixer on another subnet won't be found, so its address has to be typed.
+- The question isn't answered with the model, only the name.
+
 ### The CQ (a CQ-18T, firmware 1.2.2, 2026-12-13)
 
 Learned from a recording of CQ MixPad for Mac talking to it (`tcpdump`, then picked apart). The app (from 2026-12-13, not published yet) reads names, colours, meters and the settings of inputs, outputs and LR this way, and sends the settings in the table.

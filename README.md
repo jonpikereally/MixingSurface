@@ -12,10 +12,10 @@ Needs an Apple silicon Mac with macOS 13 or later, and a mixer on SQ firmware 1.
 
 1. **Extender (optional):** hold SELECT on channel 1 while switching it on. Set it to **MC** mode and the **USB** interface, then connect it to the Mac by USB. Without an Extender plugged in, choose **Mixing Surface** (`⌘1`) from the menu bar (or Dock / Window menu) to open an on-screen 8-strip virtual Extender that runs through the same controls, meters and safety rules. You can choose whether the app lives in the **Menu Bar Only**, **Dock Only**, or **Dock and Menu Bar** in Settings (or under **Show App In**).
 2. **Network:** put the Mac on the same network as the mixer. Use a cable if you can.
-3. **App:** open Settings… from the app's menu bar item (it says SQ or CQ). Pick the mixer and enter its IP address.
+3. **App:** open the app's menu bar item (it says SQ or CQ). Choose SQ or CQ under **Format**, then your mixer under **Mixer**: opening that searches the network and lists the mixers by name. If yours isn't there, choose **Enter Address…** and type its IP address. Settings… has the same choices.
 4. **SQ only:** set the MIDI channel to match the mixer's, under Utility → General → MIDI. A CQ always uses channel 1.
 
-The app controls one mixer at a time. Switch under Mixer in the menu; each mixer keeps its own address, layers and names.
+The app controls one mixer at a time. Switch under Format in the menu; SQ and CQ each keep their own address, layers and names.
 
 If macOS asks about the local network, allow it.
 
@@ -31,7 +31,7 @@ If macOS asks about the local network, allow it.
 | SOLO 1–8 | Solos (PAFL / Listen) the strip's channel; press again to stop. Or presses the mixer's SoftKeys if you turn that on in Settings (1–8 on an SQ, 1–3 on a CQ). |
 | Display | Name on top, level in dB below |
 
-Each of the 8 layers has 8 strips: any input, group, FX return, LR, aux, FX send, matrix or DCA on an SQ; any input, ST, USB, BT, FX, output or DCA on a CQ. The standard layers put LR on fader 8.
+Each of the 8 layers has 8 strips: any input, group, FX return, LR, aux, FX send, matrix or DCA on an SQ; any input, ST, USB, BT, FX, output or DCA on a CQ. By default, **Always keep Master LR on strip 8 (banks of 7)** is on in Settings, locking fader 8 to Master LR across every layer (`Ip 1–7`, `Ip 8–14`, …); turn it off for 8-channel banks (`Ip 1–8`, `Ip 9–16`, …) with all 8 strips free.
 
 ## Opening one channel (inputs, auxes or outputs, and LR)
 

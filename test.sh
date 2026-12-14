@@ -47,6 +47,11 @@ native cq 52334 ok
 native cq 52335 MS-208 --size 42900
 native cq 52336 MS-209 --taken
 native cq 52337 MS-209 --reset
+python3 -I Tests/fake_find.py 52338 --log "$CACHE/find.log" & FIND=$!; FAKES+=($FIND)
+sleep 0.5
+"$CACHE/ms-tests" --find 52338 || exit 1
+kill $FIND 2>/dev/null || true
+if grep BAD "$CACHE/find.log"; then echo "FAIL: the search asked something else"; exit 1; fi
 python3 -I Tests/fake_sq_native.py 51326 --log "$CACHE/native-bridge.log" & NATIVE=$!; FAKES+=($NATIVE)
 talk bridge-sq 51325 --bridge PIPE -- linear
 # The probe, on the real app: everything matches, then one thing doesn't.

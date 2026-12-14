@@ -177,7 +177,10 @@ final class VirtualSurfaceWindow: NSWindowController, NSWindowDelegate {
             let bus = c.layout.bus(i, on: c.model)
             let busShort = bus.map(Self.shortBusLabel) ?? ""
             let busHint = bus.map { "Sends to \(c.name($0.master))" } ?? "No bus assigned"
-            strips[i].apply(current[i], layerTag: "L\(i + 1)", layerTip: layerHint, busTag: busShort, busTip: busHint)
+            let role: StripControlView.MasterRole = (c.layout.keepLROnStrip8 && i == MCU.strips - 1)
+                ? (c.bus != nil ? .busMaster : .mainLR)
+                : .normal
+            strips[i].apply(current[i], layerTag: "L\(i + 1)", layerTip: layerHint, busTag: busShort, busTip: busHint, masterRole: role)
         }
     }
 
@@ -234,9 +237,13 @@ private final class FlippedView: NSView {
 }
 
 private final class StripControlView: NSView {
+    enum MasterRole: Equatable { case normal, mainLR, busMaster }
+
     let index: Int
     var onEvent: (SurfaceEvent) -> Void = { _ in }
 
+    private let dividerLine = NSView()
+    private let topAccent = NSView()
     private let scribble = ScribbleView(frame: NSRect(x: 7, y: 10, width: 90, height: 48))
     private let knob = KnobView(frame: NSRect(x: 20, y: 63, width: 64, height: 60))
     private let recButton = HardwareButton(label: "REC", litColor: NSColor(srgbRed: 0.88, green: 0.22, blue: 0.22, alpha: 1), frame: NSRect(x: 12, y: 128, width: 80, height: 24))
@@ -245,6 +252,7 @@ private final class StripControlView: NSView {
     private let selectButton = HardwareButton(label: "SELECT", litColor: NSColor(srgbRed: 0.14, green: 0.70, blue: 0.64, alpha: 1), frame: NSRect(x: 12, y: 218, width: 80, height: 24))
     private let faderMeter = FaderMeterView(frame: NSRect(x: 6, y: 250, width: 92, height: 226))
     private let numberLabel = NSTextField(labelWithString: "")
+    private var currentRole: MasterRole = .normal
 
     override var isFlipped: Bool { true }
 
@@ -255,11 +263,16 @@ private final class StripControlView: NSView {
         layer?.backgroundColor = NSColor(srgbRed: 0.125, green: 0.133, blue: 0.155, alpha: 1).cgColor
 
         if index > 0 {
-            let line = NSView(frame: NSRect(x: 0, y: 6, width: 1, height: frame.height - 12))
-            line.wantsLayer = true
-            line.layer?.backgroundColor = NSColor(white: 1, alpha: 0.06).cgColor
-            addSubview(line)
+            dividerLine.frame = NSRect(x: 0, y: 6, width: 1, height: frame.height - 12)
+            dividerLine.wantsLayer = true
+            dividerLine.layer?.backgroundColor = NSColor(white: 1, alpha: 0.06).cgColor
+            addSubview(dividerLine)
         }
+
+        topAccent.frame = NSRect(x: 2, y: 0, width: frame.width - 2, height: 3)
+        topAccent.wantsLayer = true
+        topAccent.isHidden = true
+        addSubview(topAccent)
 
         addSubview(scribble)
         addSubview(knob)
@@ -287,7 +300,8 @@ private final class StripControlView: NSView {
     }
     required init?(coder: NSCoder) { nil }
 
-    func apply(_ v: StripView, layerTag: String, layerTip: String, busTag: String, busTip: String) {
+    func apply(_ v: StripView, layerTag: String, layerTip: String, busTag: String, busTip: String, masterRole: MasterRole = .normal) {
+        if masterRole != currentRole { applyRole(masterRole) }
         scribble.update(top: v.top, bottom: v.bottom, colour: v.colour)
         knob.ring = v.ring
         recButton.isLit = v.rec; recButton.subLabel = layerTag; recButton.toolTip = layerTip
@@ -295,6 +309,41 @@ private final class StripControlView: NSView {
         muteButton.isLit = v.mute
         selectButton.isLit = v.select; selectButton.subLabel = busTag; selectButton.toolTip = busTip
         faderMeter.fader = v.fader
+    }
+
+    private func applyRole(_ role: MasterRole) {
+        currentRole = role
+        switch role {
+        case .normal:
+            layer?.backgroundColor = NSColor(srgbRed: 0.125, green: 0.133, blue: 0.155, alpha: 1).cgColor
+            dividerLine.frame = NSRect(x: 0, y: 6, width: 1, height: bounds.height - 12)
+            dividerLine.layer?.backgroundColor = NSColor(white: 1, alpha: 0.06).cgColor
+            topAccent.isHidden = true
+            numberLabel.stringValue = "\(index + 1)"
+            numberLabel.font = .systemFont(ofSize: 10.5, weight: .semibold)
+            numberLabel.textColor = NSColor(srgbRed: 0.42, green: 0.44, blue: 0.48, alpha: 1)
+            faderMeter.capStyle = .channel
+        case .mainLR:
+            layer?.backgroundColor = NSColor(srgbRed: 0.165, green: 0.145, blue: 0.165, alpha: 1).cgColor
+            dividerLine.frame = NSRect(x: 0, y: 0, width: 2, height: bounds.height)
+            dividerLine.layer?.backgroundColor = NSColor(srgbRed: 0.86, green: 0.30, blue: 0.30, alpha: 0.78).cgColor
+            topAccent.layer?.backgroundColor = NSColor(srgbRed: 0.88, green: 0.26, blue: 0.26, alpha: 0.92).cgColor
+            topAccent.isHidden = false
+            numberLabel.stringValue = "MASTER LR"
+            numberLabel.font = .systemFont(ofSize: 9.5, weight: .bold)
+            numberLabel.textColor = NSColor(srgbRed: 0.96, green: 0.46, blue: 0.46, alpha: 1)
+            faderMeter.capStyle = .mainLR
+        case .busMaster:
+            layer?.backgroundColor = NSColor(srgbRed: 0.168, green: 0.158, blue: 0.140, alpha: 1).cgColor
+            dividerLine.frame = NSRect(x: 0, y: 0, width: 2, height: bounds.height)
+            dividerLine.layer?.backgroundColor = NSColor(srgbRed: 0.95, green: 0.74, blue: 0.22, alpha: 0.82).cgColor
+            topAccent.layer?.backgroundColor = NSColor(srgbRed: 0.96, green: 0.76, blue: 0.24, alpha: 0.95).cgColor
+            topAccent.isHidden = false
+            numberLabel.stringValue = "BUS MASTER"
+            numberLabel.font = .systemFont(ofSize: 9.5, weight: .bold)
+            numberLabel.textColor = NSColor(srgbRed: 0.98, green: 0.80, blue: 0.28, alpha: 1)
+            faderMeter.capStyle = .busMaster
+        }
     }
 
     func setMeter(step: Int, clip: Bool) {
@@ -639,9 +688,12 @@ private final class HardwareButton: NSView {
 // MARK: - Motorized Fader + 12-Segment LED Meter
 
 private final class FaderMeterView: NSView {
+    enum CapStyle: Equatable { case channel, mainLR, busMaster }
+
     var onTouch: (Bool) -> Void = { _ in }
     var onFader: (Int) -> Void = { _ in }
     var fader: Int? { didSet { if fader != oldValue && !dragging { needsDisplay = true } } }
+    var capStyle: CapStyle = .channel { didSet { if capStyle != oldValue { needsDisplay = true } } }
 
     private var meterStep = 0
     private var clip = false
@@ -810,10 +862,27 @@ private final class FaderMeterView: NSView {
         let botHalf = NSRect(x: capRect.minX, y: capRect.midY, width: capRect.width, height: capRect.height / 2)
         NSGraphicsContext.saveGraphicsState()
         capPath.addClip()
-        let baseLight: CGFloat = active ? (dragging ? 0.52 : 0.44) : 0.24
-        let baseDark: CGFloat = active ? (dragging ? 0.30 : 0.24) : 0.15
-        NSGradient(starting: NSColor(white: baseLight, alpha: 1), ending: NSColor(white: baseDark, alpha: 1))?.draw(in: topHalf, angle: 90)
-        NSGradient(starting: NSColor(white: baseDark, alpha: 1), ending: NSColor(white: baseLight - 0.06, alpha: 1))?.draw(in: botHalf, angle: 90)
+        let topLight: NSColor, midDark: NSColor, botLight: NSColor
+        switch capStyle {
+        case .channel:
+            let l: CGFloat = active ? (dragging ? 0.52 : 0.44) : 0.24
+            let d: CGFloat = active ? (dragging ? 0.30 : 0.24) : 0.15
+            topLight = NSColor(white: l, alpha: 1)
+            midDark = NSColor(white: d, alpha: 1)
+            botLight = NSColor(white: l - 0.06, alpha: 1)
+        case .mainLR:
+            let s: CGFloat = active ? (dragging ? 1.12 : 1.0) : 0.55
+            topLight = NSColor(srgbRed: min(0.76 * s, 1), green: 0.21 * s, blue: 0.22 * s, alpha: 1)
+            midDark  = NSColor(srgbRed: 0.44 * s, green: 0.11 * s, blue: 0.12 * s, alpha: 1)
+            botLight = NSColor(srgbRed: min(0.68 * s, 1), green: 0.18 * s, blue: 0.19 * s, alpha: 1)
+        case .busMaster:
+            let s: CGFloat = active ? (dragging ? 1.12 : 1.0) : 0.55
+            topLight = NSColor(srgbRed: min(0.84 * s, 1), green: min(0.64 * s, 1), blue: 0.18 * s, alpha: 1)
+            midDark  = NSColor(srgbRed: 0.50 * s, green: 0.37 * s, blue: 0.09 * s, alpha: 1)
+            botLight = NSColor(srgbRed: min(0.76 * s, 1), green: min(0.57 * s, 1), blue: 0.15 * s, alpha: 1)
+        }
+        NSGradient(starting: topLight, ending: midDark)?.draw(in: topHalf, angle: 90)
+        NSGradient(starting: midDark, ending: botLight)?.draw(in: botHalf, angle: 90)
         NSGraphicsContext.restoreGraphicsState()
 
         // Cap outline

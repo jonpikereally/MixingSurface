@@ -648,6 +648,36 @@ do {    // layout file
     try? FileManager.default.removeItem(at: dir)
     let short = Layout(layers: [.init(name: "x", strips: ["ip1", "nope"])], buses: ["aux1", "zzz"]).repaired(for: .sq)
     check(short.layers.count == 8 && short.layers.allSatisfy { $0.strips.count == 8 } && short.layers[0].strips[1] == "" && short.buses.count == 8 && short.buses[1] == "", "a short layout is filled in")
+    for m in MixerModel.allCases {
+        let l7 = Layout.standard(m, keepLROnStrip8: true), l8 = Layout.standard(m, keepLROnStrip8: false)
+        same(l7.repaired(for: m), l7, "\(m) 7-bank standard layout valid")
+        same(l8.repaired(for: m), l8, "\(m) 8-bank standard layout valid")
+        check(l7.hasStandardLayers(for: m) && l8.hasStandardLayers(for: m), "\(m) standard layouts recognized")
+        same(l7.layers[0].strips.last, "lr", "\(m) 7-bank layer 1 ends with LR")
+        same(l8.layers[0].strips.last, "ip8", "\(m) 8-bank layer 1 ends with Ip 8")
+        same(l8.layers[1].strips.first, "ip9", "\(m) 8-bank layer 2 starts with Ip 9")
+        var locked = l8.withKeepLROnStrip8(true, for: m, rebank: false)
+        same(locked.channel(layer: 0, strip: 7, on: m), .lr, "\(m) keepLR locks strip 8 to LR without erasing")
+        locked.keepLROnStrip8 = false
+        same(locked.channel(layer: 0, strip: 7, on: m), .input(8), "\(m) unlocking restores stored strip 8")
+        var labeled = l7; labeled.labels["ip1"] = .init(name: "Kick", colour: 2); labeled.soloPressesSoftKeys = true
+        let rebanked = labeled.withKeepLROnStrip8(false, for: m, rebank: true)
+        same(rebanked.layers, l8.layers, "\(m) rebank switches to 8-channel banks")
+        same(rebanked.labels, labeled.labels, "\(m) rebank keeps labels")
+        same(rebanked.soloPressesSoftKeys, true, "\(m) rebank keeps SoftKeys setting")
+    }
+    do {
+        let legacy7 = try JSONEncoder().encode(Layout.standard(.sq, keepLROnStrip8: true))
+        var dict7 = try JSONSerialization.jsonObject(with: legacy7) as? [String: Any] ?? [:]
+        dict7.removeValue(forKey: "keepLROnStrip8")
+        let decoded7 = try JSONDecoder().decode(Layout.self, from: JSONSerialization.data(withJSONObject: dict7))
+        same(decoded7.keepLROnStrip8, true, "legacy layout with LR on strip 8 infers keepLR on")
+        let legacy8 = try JSONEncoder().encode(Layout.standard(.sq, keepLROnStrip8: false))
+        var dict8 = try JSONSerialization.jsonObject(with: legacy8) as? [String: Any] ?? [:]
+        dict8.removeValue(forKey: "keepLROnStrip8")
+        let decoded8 = try JSONDecoder().decode(Layout.self, from: JSONSerialization.data(withJSONObject: dict8))
+        same(decoded8.keepLROnStrip8, false, "legacy layout with custom strip 8 infers keepLR off")
+    } catch { check(false, "legacy layout decode: \(error)") }
     same(AppPresence.allCases.map(\.showsInDock), [false, true, true], "presence: dock modes")
     same(AppPresence.allCases.map(\.showsInMenuBar), [true, false, true], "presence: menu bar modes")
     let prevPresence = UserDefaults.standard.object(forKey: "appPresence")
@@ -739,7 +769,60 @@ do {    // meters
     r.c.handle(.select(1, true)); _ = sent()
     r.c.surfaceDisconnected(); hear([7 * 3: -10]); same(sent(), [], "nothing without an Extender")
 }
+
+// MARK: Finding mixers on the network
+do {
+    same(MixerFinder.name(Array("CQ18T_0001\0\0\0\0".utf8)), "CQ18T_0001", "find: the name ends at the first zero")
+    same(MixerFinder.name(Array(" Stage SQ ".utf8)), "Stage SQ", "find: a name without a zero")
+    check(MixerFinder.name([0, 0x41]) == nil && MixerFinder.name([UInt8]()) == nil, "find: no name, no mixer")
+    same(MixerFinder.name(Array("A\nB\u{7}".utf8)), "AB", "find: nothing odd in the menu")
+    same(MixerFinder.broadcast(0xC0A80134, mask: 0xFFFFFC00).map(MixerFinder.text), "192.168.3.255", "find: everyone on a /22")
+    check(MixerFinder.broadcast(0xC0A80134, mask: 0xFFFFFFFF) == nil && MixerFinder.broadcast(1, mask: 0) == nil, "find: not one machine, or the whole internet")
+    let sq = FoundMixer(model: .sq, name: "Stage", address: "10.0.0.5"), rack = FoundMixer(model: .sq, name: "Rack", address: "10.0.0.9"), cq = FoundMixer(model: .cq, name: "CQ18T", address: "10.0.0.6")
+    func rows(_ m: MixerModel, _ a: String, _ f: [FoundMixer], searching: Bool = false, problem: Bool = false) -> [MixerPicker.Row] {
+        let r = MixerPicker.rows(m, address: a, found: f, searching: searching, problem: problem)
+        same(Array(r.suffix(2)), [.line, .enter], "mixer menu: an address can always be typed")
+        return Array(r.dropLast(2))
+    }
+    same(MixerFinder.sorted([sq, rack]), [rack, sq], "find: by name")
+    same(rows(.sq, "", [], searching: true), [.note("Searching…")], "mixer menu: searching")
+    same(rows(.sq, "", []), [.note("No SQ found on this network")], "mixer menu: none")
+    same(rows(.sq, "10.0.0.5", [rack, sq, cq]), [.mixer(rack, current: false), .mixer(sq, current: true), .note("CQ18T also found: choose CQ under Format")], "mixer menu: this format's mixers, and a word about the rest")
+    same(rows(.cq, "10.0.0.7", [rack, sq, cq]), [.mixer(cq, current: false), .typed("10.0.0.7", missing: true), .note("2 mixers also found: choose SQ under Format")], "mixer menu: an address that didn't answer")
+    same(rows(.cq, "10.0.0.5", [sq]), [.typed("10.0.0.5", missing: true), .note("No CQ found on this network"), .note("Stage also found: choose SQ under Format")], "mixer menu: an SQ's address doesn't count as a CQ")
+    same(rows(.sq, "10.0.0.7", [], searching: true), [.typed("10.0.0.7", missing: false), .note("Searching…")], "mixer menu: not missing until the search ends")
+    same(rows(.sq, "10.0.0.7", [], problem: true), [.typed("10.0.0.7", missing: false), .problem], "mixer menu: couldn't search")
+    check(MixerLink.isAddress("192.168.1.60") && !MixerLink.isAddress("mixer") && !MixerLink.isAddress("192.168.1.600") && !MixerLink.isAddress(""), "addresses")
+}
 print("offline: \(passed) passed, \(failures) failed")
+
+if let i = CommandLine.arguments.firstIndex(of: "--find"), CommandLine.arguments.count > i + 1, let port = UInt16(CommandLine.arguments[i + 1]) {
+    func wait(_ s: TimeInterval, until done: () -> Bool) {
+        let end = Date().addingTimeInterval(s)
+        while Date() < end, !done() { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
+    }
+    UserDefaults.standard.register(defaults: ["mixer": "sq", "mixerAddress": "10.255.255.1"])
+    let b = Bridge(), f = MixerFinder(port: port, targets: { [0x7F000001] }), p = MixerPicker(bridge: b, finder: f), menu = p.menu()
+    func titles() -> [String] { menu.items.map(\.title) }
+    p.menuNeedsUpdate(menu); p.menuWillOpen(menu)
+    same(titles(), ["10.255.255.1", "Searching…", "", "Enter Address…"], "find: the menu opens at once")
+    wait(2) { !f.found.isEmpty }
+    same(f.found, [FoundMixer(model: .cq, name: "CQ18T_0001", address: "127.0.0.1")], "find: one answer is enough, and two are one mixer")
+    wait(2) { f.found.count == 2 }
+    same(titles(), ["Stage SQ  (127.0.0.1)", "10.255.255.1", "Searching…", "CQ18T_0001 also found: choose CQ under Format", "", "Enter Address…"], "find: an open menu fills in, even when the first question is lost")
+    wait(4) { !f.searching }
+    check(f.problem == nil && f.found.count == 2, "find: the search ends")
+    same(titles().dropFirst().first, "10.255.255.1  (didn't answer the search)", "find: and says who didn't answer")
+    same(menu.items.map(\.state), [.off, .on, .off, .off, .off], "find: the current address is ticked")
+    p.menuDidClose(menu)
+
+    let nobody = MixerFinder(port: port + 1, targets: { [0x7F000001] }); nobody.search(); wait(4) { !nobody.searching }
+    check(nobody.found.isEmpty && nobody.problem == nil, "find: nobody there isn't an error")
+    let offline = MixerFinder(port: port, targets: { [] }); offline.search(); wait(4) { !offline.searching }
+    same(offline.problem?.code, .searchFailed, "find: no network is MS-210")
+    print("find: \(failures == 0 ? "ok" : "FAILED")")
+    exit(failures == 0 ? 0 : 1)
+}
 
 // MARK: The SQ's own protocol, over TCP
 if let i = CommandLine.arguments.firstIndex(of: "--native"), CommandLine.arguments.count > i + 2, let port = UInt16(CommandLine.arguments[i + 1]) {

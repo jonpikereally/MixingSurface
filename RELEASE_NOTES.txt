@@ -1,2 +1,2 @@
-• Fixed a crash when opening the Mixing Surface window on macOS 26.
-• Added Menu Bar Only, Dock Only, and Dock and Menu Bar options (Settings → Show app in, or Show App In in the menu), with a full macOS menu bar, Dock menu, and ⌘1 shortcut for Mixing Surface.
+• Finds your mixer: choose SQ or CQ under Format in the menu, then your mixer by name under Mixer. If it isn't listed, choose Enter Address…. Settings has Find Mixers too.
+• Always keep Master LR on strip 8 (Settings → Faders): strip 8 is LR on every layer, with the other channels in banks of 7. Turn it off to use all 8 strips on each layer.

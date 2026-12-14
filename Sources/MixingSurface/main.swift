@@ -4,6 +4,7 @@ import AppKit
 // SQ or CQ mixer, over the mixer's documented MIDI-over-network protocol.
 //
 //   MixingSurface --print-error-list   every error code, as ERRORS.md rows
+//   MixingSurface --find               the mixers on the network; changes nothing
 //   MixingSurface --ports              MIDI ports, and which one looks like the Extender
 //   MixingSurface --sq-probe <address>  check the mixer's own protocol; reads only (--cq-probe for a CQ)
 //   MixingSurface --sq-solo-test <address> <channel id>  switches one solo on and off again (--cq-solo-test for a CQ)
@@ -19,6 +20,15 @@ if arguments.contains("--print-error-list") {
 if arguments.contains("--ports") {
     let names = SurfaceMIDI.portNames(), pick = SurfaceMIDI.pick(names)
     print(names.isEmpty ? "No MIDI ports." : names.map { $0 == pick ? "\($0)   <- would use this one" : $0 }.joined(separator: "\n"))
+    exit(0)
+}
+if arguments.contains("--find") {
+    let f = MixerFinder()
+    f.search()
+    while f.searching { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05)) }
+    for m in f.found { print("\(m.model.name)  \(m.title)") }
+    if let p = f.problem { print("\(p.localizedDescription) \(p.details)"); exit(1) }
+    if f.found.isEmpty { print("No mixers answered.") }
     exit(0)
 }
 if arguments.contains("--monitor") { Monitor.run() }
@@ -55,6 +65,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let statusMenu = NSMenu()
     private let appMenu = NSMenu(title: "MixingSurface")
     private let mixerMenu = NSMenu(title: "Mixer")
+    private lazy var picker: MixerPicker = {
+        let p = MixerPicker(bridge: bridge)
+        p.onPick = { [weak self] in self?.settings?.refresh(); self?.virtualSurface?.refresh(); self?.refreshTitle() }
+        return p
+    }()
     private var appliedPresence: AppPresence?
     private var settings: SettingsWindow?
     private var virtualSurface: VirtualSurfaceWindow?
@@ -221,15 +236,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
             menu.addItem(.separator())
-            let mixers = NSMenu(), layers = NSMenu(), sends = NSMenu(), ports = NSMenu()
-            for m in MixerModel.allCases { add(m.models, #selector(pickMixer(_:)), to: mixers, on: m == bridge.mixer).representedObject = m.rawValue }
+            let formats = NSMenu(), layers = NSMenu(), sends = NSMenu(), ports = NSMenu()
+            for m in MixerModel.allCases { add(m.models, #selector(pickFormat(_:)), to: formats, on: m == bridge.mixer).representedObject = m.rawValue }
             for (n, l) in c.layout.layers.enumerated() { add("\(n + 1): \(l.name)", #selector(pickLayer(_:)), to: layers, tag: n, on: n == c.layer) }
             add("Main Mix (LR)", #selector(pickBus(_:)), to: sends, tag: -1, on: c.bus == nil)
             for n in 0..<MCU.strips { if let b = c.layout.bus(n, on: c.model) { add("Sends to \(c.name(b.master))", #selector(pickBus(_:)), to: sends, tag: n, on: c.bus == b) } }
             add("Find Automatically", #selector(pickPort(_:)), to: ports, on: bridge.extenderPort == nil)
             ports.addItem(.separator())
             for p in SurfaceMIDI.portNames() { add(p, #selector(pickPort(_:)), to: ports, on: bridge.extenderPort == p).representedObject = p }
-            add("Mixer", nil).submenu = mixers
+            add("Format", nil, tip: "Which kind of mixer to control").submenu = formats
+            add("Mixer", nil, tip: "Mixers of that format on this network").submenu = picker.menu()
             add("Layer (REC Buttons)", nil).submenu = layers
             add("Faders Control (SELECT Buttons)", nil).submenu = sends
             add("Mixing Surface", #selector(openVirtualSurface), on: bridge.virtualSurfaceOpen)
@@ -276,7 +292,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let raw = s.representedObject as? String, let code = ErrorCode(rawValue: raw), let e = bridge.problems[code] else { return }
         ErrorReporter.show(e)
     }
-    @objc private func pickMixer(_ s: NSMenuItem) {
+    @objc private func pickFormat(_ s: NSMenuItem) {
         guard let m = (s.representedObject as? String).flatMap(MixerModel.init(rawValue:)), m != bridge.mixer else { return }
         settings?.window?.makeFirstResponder(nil)       // save what's being typed to the mixer it was typed for
         bridge.mixer = m
@@ -304,7 +320,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshTitle()
     }
     @objc func openSettings() {
-        if settings == nil { settings = SettingsWindow(bridge: bridge); settings?.window?.center() }
+        if settings == nil { settings = SettingsWindow(bridge: bridge, picker: picker); settings?.window?.center() }
         settings?.refresh()
         NSApp.activate(ignoringOtherApps: true)
         settings?.showWindow(nil)

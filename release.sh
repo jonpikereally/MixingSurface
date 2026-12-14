@@ -88,12 +88,14 @@ SET UP
 1. Hold SELECT on the Extender's channel 1 while switching it on. Set it to
    MC mode and the USB interface, then connect it to the Mac by USB.
 2. Put the Mac on the same network as the mixer.
-3. In the app's Settings, pick your mixer and enter its IP address. On an SQ,
-   the MIDI channel must match too (Utility > General > MIDI).
+3. In the app's menu, choose SQ or CQ under Format, then your mixer under
+   Mixer. If it isn't listed, choose Enter Address. On an SQ, the MIDI channel
+   in Settings must match too (Utility > General > MIDI).
 
 PRIVACY
-The app talks only to the mixer at the address you enter and to the Extender
-over USB. No accounts, no analytics. The only thing it fetches from the
+The app talks only to the mixer you choose and to the Extender over USB. When
+you open the Mixer menu it asks your own network which mixers are there. No
+accounts, no analytics. The only thing it fetches from the
 internet is a small version file from the GitHub repo above, to see whether
 an update exists.
 README

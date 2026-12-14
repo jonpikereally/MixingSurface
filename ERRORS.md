@@ -19,15 +19,16 @@ Every error the app, its installer or its updater shows has a code. Codes are ne
 | MS-111 | Couldn't start installing the update. | Make sure MixingSurface is in ~/Applications and that the folder isn't locked, then try again. |
 | MS-112 | Installing the update failed, so the previous version was kept. | Make sure MixingSurface is in ~/Applications and that the folder isn't locked, then try again. |
 | MS-113 | The download was an older version than the update announced, so nothing was installed. | GitHub was still serving a cached copy. Wait five minutes and choose Check for Updates again. |
-| MS-201 | No mixer address is set yet. | Choose Settings… in the menu and pick your mixer and enter its IP address, which is on the mixer's network settings screen. |
-| MS-202 | Can't connect to the mixer. | Check that the mixer is on, that this Mac is on the same network, and that Settings… has the right mixer and the address shown on it. MixingSurface keeps trying. |
-| MS-203 | The mixer is connected but isn't answering. | Check that Settings… has the right kind of mixer. On an SQ, the MIDI channel must match too (Utility → General → MIDI). MixingSurface keeps trying. |
-| MS-204 | The mixer address isn't a valid IP address. | Enter it as four numbers with dots, such as 192.168.1.60, in Settings…. |
+| MS-201 | No mixer address is set yet. | In the menu, choose SQ or CQ under Format, then your mixer under Mixer. If it isn't listed, choose Enter Address… there and type the address on the mixer's network settings screen. |
+| MS-202 | Can't connect to the mixer. | Check that the mixer is on and that this Mac is on the same network. Its address may have changed: open Mixer in the menu and choose it again. MixingSurface keeps trying. |
+| MS-203 | The mixer is connected but isn't answering. | Check that Format in the menu is right (SQ or CQ). On an SQ, the MIDI channel must match too (Utility → General → MIDI). MixingSurface keeps trying. |
+| MS-204 | The mixer address isn't a valid IP address. | Enter it as four numbers with dots, such as 192.168.1.60, or choose the mixer under Mixer in the menu. |
 | MS-205 | macOS is blocking MixingSurface from the local network. | Turn MixingSurface on in System Settings → Privacy & Security → Local Network, then choose Reconnect. |
 | MS-206 | The mixer keeps closing the connection. | Another app or device may be using the mixer's MIDI connection over the network; a CQ allows only one. Quit it, then choose Reconnect. Otherwise MixingSurface tries again every 15 seconds. |
 | MS-207 | Couldn't read the channel names or settings from the mixer. | The faders still work. Close MixPad on any device that doesn't need it, then choose Reconnect, or type the names in Settings…. |
 | MS-208 | This mixer's firmware isn't one MixingSurface can read names and settings from. | The faders still work. Type the names in Settings…, and turn off reading names there. |
 | MS-209 | Another app has the CQ, so its names and settings can't be read. | The faders still work. Quit CQ MixPad on any computer: a CQ takes only one app like it at a time. CQ MixPad on an iPad can stay open. MixingSurface tries again every 30 seconds, or turn off "Use the CQ's names…" in Settings…. |
+| MS-210 | Couldn't search the network for mixers. | Check that this Mac is on the mixer's network, and that MixingSurface is on in System Settings → Privacy & Security → Local Network. Or choose Enter Address… under Mixer in the menu. |
 | MS-301 | Couldn't start CoreMIDI. | Quit and reopen MixingSurface. If it keeps happening, restart the Mac. |
 | MS-302 | The X-Touch Extender isn't connected to this Mac. | Switch the Extender on, connect it by USB, and check it's in MC mode with the USB interface (hold SELECT on channel 1 while switching it on). If it has an unusual name, pick it under Extender Port in the menu. |
 | MS-303 | Sending a message to the X-Touch Extender failed. | Unplug the Extender's USB cable, plug it back in, and choose Reconnect. |
