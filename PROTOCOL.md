@@ -41,6 +41,21 @@ Done: connect, read one snapshot of every value, show names and colours, leave (
 - **Not checked:** soloing anything but an input (auxes, FX returns and LR use the same message and should work); what the mixer's own PAFL keys send; whether an app that connects while a solo is on is told about it.
 - `--sq-solo-test <address> <channel id>` switches one solo on for 3 seconds and off, and listens on a second connection for the mixer passing it on. Passing it on isn't proof the light came on, so look at the mixer too. The shortened version that's in the app now has only run against the pretend SQ.
 
+**Sel buttons and layers on the mixer's surface (SQ-5, 2026-12-13).** Each Sel press tells every connected app two things:
+
+| | Message | Notes |
+|---|---|---|
+| Which strip and channel | `F7 08 09 0C <strip> 00 01 <place>` | Strip counts from 0 on the current layer. The place is the channel's own, so the first strip of another layer gave `10` (Ip 17) |
+| The selected channel | `F7 34 34 0C 01 <place> 01 00` | Follows within a tenth of a second. `FF` when an FX send (`6B`) was selected |
+| Layer | `F7 08 09 0E <layer> 00 00 00` | Layer counts from 0 |
+
+- Heard for inputs 1, 2, 5 and 17, Aux 1 (`58`), FX send 1 (`6B`) and LR (`68`). FX returns not tried.
+- Opening inputs 3 and 10 in MixPad on an iPad sent nothing to other apps.
+- SQ MixPad has Setup > MixPad > **Follow SQ Channel Select** and **Follow SQ Mix Select**. With them on, it opens the channel selected on the mixer.
+- **An app can send it.** `F7 08 09 0C 02 00 01 02` (strip 3, input 3) sent with `--sq-select-test` was answered, to the sender, with `F7 34 34 0C 01 02 01 00`, as a real Sel press is. Input 3 was seen selected on the mixer, and no setting changed. The app's SELECT buttons send this, and light from the answer.
+- **Not checked:** the strip number when the channel isn't on that strip of the current layer (the app sends the place modulo 16); selecting FX returns, auxes and LR from the app; an SQ-Rack, which has no strips. Groups, FX sends and matrices can't be selected from the app yet: their places aren't in `MixerModel.place`.
+- The SQ-5 reset a new connection while the app, MixPad on an iPad and our test were already on it, so it seems to take three apps at once.
+
 **EQ, gate and compressor on/off (v0.8).** Flipped one at a time on ST3 on the SQ-5 and put back; each time only the expected byte changed and the rest of the snapshot stayed the same.
 
 | | Message (`<v>` is 1 or 0) | In the channel's block |

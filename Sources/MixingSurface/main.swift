@@ -9,6 +9,7 @@ import AppKit
 //   MixingSurface --sq-probe <address>  check the mixer's own protocol; reads only (--cq-probe for a CQ)
 //   MixingSurface --sq-solo-test <address> <channel id>  switches one solo on and off again (--cq-solo-test for a CQ)
 //   MixingSurface --sq-control-test <address> <channel id> <control>...  moves each setting and puts it back (--cq-control-test for a CQ)
+//   MixingSurface --sq-select-test <address> <channel id>  selects one channel, as its Sel key would
 //   MixingSurface --sq-watch <address> [minutes]  prints what others change on the SQ; only listens
 //   MixingSurface --monitor            print what the Extender sends (Ctrl-C to stop)
 
@@ -34,6 +35,7 @@ if arguments.contains("--find") {
 if arguments.contains("--monitor") { Monitor.run() }
 if let i = arguments.firstIndex(of: "--sq-solo-test") { SoloTest.run(.sq, Array(arguments.dropFirst(i + 1))) }
 if let i = arguments.firstIndex(of: "--cq-solo-test") { SoloTest.run(.cq, Array(arguments.dropFirst(i + 1))) }
+if let i = arguments.firstIndex(of: "--sq-select-test") { SelectTest.run(Array(arguments.dropFirst(i + 1))) }
 if let i = arguments.firstIndex(of: "--sq-watch") { Watch.run(Array(arguments.dropFirst(i + 1))) }
 if let i = arguments.firstIndex(of: "--sq-control-test") { ControlTest.run(.sq, Array(arguments.dropFirst(i + 1))) }
 if let i = arguments.firstIndex(of: "--cq-control-test") { ControlTest.run(.cq, Array(arguments.dropFirst(i + 1))) }

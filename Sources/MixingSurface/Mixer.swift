@@ -24,6 +24,9 @@ enum MixerModel: String, CaseIterable {
     /// 3F 7F on the SQ, 40 00 on the CQ.
     var panCentre: Int { self == .sq ? 0x1FFF : 0x2000 }
 
+    /// Whether an app can select a channel on the mixer. Nobody has seen a CQ do it.
+    var selects: Bool { self == .sq }
+
     /// How many SoftKeys the document lists.
     var softKeys: Int { self == .sq ? 8 : 3 }
 

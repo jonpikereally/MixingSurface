@@ -2,7 +2,7 @@
 """A pretend SQ for the mixer's own protocol (TCP 51326), reading side only.
 
 Written from the notes in hrueger/allen-heath-sq-tools, not from the app's code.
-It's strict: anything except the known read requests, solo and a
+It's strict: anything except the known read requests, solo, selecting a channel and a
 channel's settings within their range is logged as
 WRITE (so is anything sent to an aux's compressor), and test.sh fails if that ever happens. Solos are logged as SOLO and
 passed on to the other apps but not back to the sender, as a real SQ-5 does.
@@ -84,6 +84,10 @@ def serve(c):
                 if buf[0] == 0xF7 and len(buf) < 8: break
                 if buf[:4] == bytes.fromhex("f708150c") and buf[5] == 0 and buf[6] < 2 and buf[7] == 0:
                     log.write(f"SOLO {buf[4]:02X} {buf[6]}\n"); relay(c, buf[:8]); buf = buf[8:]; continue
+                # A channel selected, as a real SQ-5 says it and answers it.
+                if buf[:4] == bytes.fromhex("f708090c") and buf[4] < 32 and buf[5:7] == b"\x00\x01" and buf[7] < 0x78:
+                    log.write(f"SELECT {buf[7]:02X}\n"); told = bytes.fromhex("f734340c01") + buf[7:8] + b"\x01\x00"
+                    relay(c, told); tell(c, told); buf = buf[8:]; continue
                 code = buf[1:4].hex() + f"{buf[5]:02x}"
                 if buf[0] == 0xF7 and code in CONTROLS and has(buf[4], code):
                     value = buf[6] | buf[7] << 8

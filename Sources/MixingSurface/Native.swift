@@ -23,6 +23,7 @@ enum NativeRequest: Equatable {
     case solo(place: UInt8, on: Bool)       // SQ PAFL: what the engineer hears, not the mix
     case toggleSolo(place: UInt8)           // CQ Listen: same 8 bytes on and off
     case set(MixerControl.Spot, place: UInt8, Int)
+    case select(strip: UInt8, place: UInt8) // SQ: what it says itself when a Sel key is pressed
 
     static let followUps: [NativeRequest] = [.more(0x0D), .more(0x11), .more(0x0F)]
 
@@ -40,6 +41,7 @@ enum NativeRequest: Equatable {
         case .alive: return frame(0x05)
         case .solo(let place, let on): return [0xF7, 0x08, 0x15, 0x0C, place, 0x00, on ? 1 : 0, 0x00]
         case .toggleSolo(let place): return [0xF7, 0x17, 0x17, 0x0C, place, 0x00, 0x00, 0x00]
+        case .select(let strip, let place): return [0xF7, 0x08, 0x09, 0x0C, strip, 0x00, 0x01, place]
         case .set(let s, let place, let v): return [0xF7] + s.code + [place, s.index, UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF)]
         }
     }
@@ -174,6 +176,14 @@ struct MixerSnapshot {
         let b = f.body
         guard f.kind == 0xF7, b.count == 7, b[1] == 0x15, b[2] == 0x0C, b[4] == 0, b[5] < 2, b[6] == 0, let c = MixerModel.sq.channel(at: Int(b[3])) else { return nil }
         return (c, b[5] == 1)
+    }
+
+    /// SQ only: the channel that's now selected, whoever did it. The inner nil
+    /// is something without channel processing, such as an FX send.
+    static func selected(_ f: NativeFrame) -> Channel?? {
+        let b = f.body
+        guard f.kind == 0xF7, b.count == 7, b[0...3] == [0x34, 0x34, 0x0C, 0x01], b[5] == 1, b[6] == 0 else { return nil }
+        return .some(MixerModel.sq.channel(at: Int(b[4])))
     }
 
     /// CQ only: live solo (Listen) bitmask, sent by UDP as kind 0A (92 bytes).
@@ -393,6 +403,11 @@ final class NativeReader {
         guard MixerControl.list(for: c, on: model).contains(s), !s.locked(on: c), s.allows(v), let spot = s.spot(for: c, on: model) else { return false }
         return change(c) { .set(spot, place: $0, v) }
     }
+
+    /// As if the channel's Sel key was pressed on the mixer, which answers with
+    /// what's now selected. The app can't know which strip it's on.
+    @discardableResult
+    func select(_ c: Channel) -> Bool { model.selects && change(c) { .select(strip: $0 % 16, place: $0) } }
 
     private func change(_ c: Channel, _ request: (UInt8) -> NativeRequest) -> Bool {
         guard !finished, case .success? = result, let p = model.place(c).flatMap(UInt8.init(exactly:)) else { return false }

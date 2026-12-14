@@ -118,7 +118,7 @@ final class Bridge {
     private func stopNames() {
         namesAgain?.cancel(); namesAgain = nil
         names?.cancel(); names = nil
-        controller.settingsRead([:])
+        controller.settingsRead([:]); controller.selectionHeard(nil)
         if mixer == .cq { controller.clearSolos() }
         namesFailed = 0
         clearNameProblems()
@@ -136,7 +136,7 @@ final class Bridge {
             let r = NativeReader(model, host: self.mixerAddress, port: self.namesPort) { [weak self] result in
                 guard let self else { return }
                 self.names = nil
-                self.controller.settingsRead([:])
+                self.controller.settingsRead([:]); self.controller.selectionHeard(nil)
                 if model == .cq { self.controller.clearSolos() }
                 switch result {
                 case .success(let s): self.namesRead(s)
@@ -157,6 +157,7 @@ final class Bridge {
                 else if self.showsMeters, let m = MixerMeters(packet, from: model) { self.controller.metersHeard(m) }
             }
             r.onFrame = { [weak self] in if model == .sq, let (c, on) = MixerSnapshot.solo($0) { self?.controller.soloHeard(c, on) }
+                else if model.selects, let c = MixerSnapshot.selected($0) { self?.controller.selectionHeard(c) }
                 else if let (s, c, v) = MixerSnapshot.changed($0, on: model) { self?.controller.settingHeard(s, c, v) } }
             self.names = r
             r.start()
@@ -201,6 +202,11 @@ final class Bridge {
             guard let self, let r = self.names, r.keeps else { return false }
             if case .aux(let n) = c, n > self.controller.mixerAuxes ?? 0 { return false }
             return r.solo(c, on)
+        }
+        controller.toSelect = { [weak self] c in
+            guard let self, let r = self.names, r.keeps else { return false }
+            if case .aux(let n) = c, n > self.controller.mixerAuxes ?? 0 { return false }
+            return r.select(c)
         }
         controller.toSet = { [weak self] s, c, v in
             guard let r = self?.names, r.keeps else { return false }

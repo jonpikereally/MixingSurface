@@ -9,6 +9,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     private let layerPicker = NSPopUpButton(), layerName = NSTextField()
     private let keepLR = NSButton(checkboxWithTitle: "Always keep Master LR on strip 8 (banks of 7)", target: nil, action: nil)
     private let keepLRNote = NSTextField(labelWithString: "")
+    private let stripsNote = NSTextField(labelWithString: "")
     private let pinnedLRBadge = NSTextField(labelWithString: "🔒 Master LR (pinned)")
     private var stripLabels: [NSTextField] = []
     private var strips: [NSPopUpButton] = [], names: [NSTextField] = [], colours: [NSPopUpButton] = [], buses: [NSPopUpButton] = []
@@ -95,8 +96,8 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         let grid = NSGridView(views: rows)
         grid.rowSpacing = 6; grid.columnSpacing = 10; grid.rowAlignment = .firstBaseline
         stack.addArrangedSubview(grid)
-        stack.addArrangedSubview(label("A name and colour belong to the channel, so they follow it to every layer. The display shows 7 characters. "
-            + "REC 1–8 pick the layer. SELECT puts that bus's sends on the faders, with its master on the LR strip; press it again for the main mix.", small: true))
+        makeSmall(stripsNote)
+        stack.addArrangedSubview(stripsNote)
 
         readNames.target = self; readNames.action = #selector(readNamesChanged)
         stack.addArrangedSubview(readNames)
@@ -138,8 +139,11 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
             : "The CQ always uses MIDI channel 1. Leave the fader law on Automatic, which means audio taper on a CQ."
         meters.title = "Show the \(m.name)'s levels on the Extender's meters"
         metersNote.stringValue = m == .sq
-            ? "For inputs, auxes, FX returns and LR, before the fader. The Extender uses one of the mixer's app connections while it's plugged in, for this, solo and opening a channel."
+            ? "For inputs, auxes, FX returns and LR, before the fader. The Extender uses one of the mixer's app connections while it's plugged in, for this, solo, selecting and opening a channel."
             : "For inputs (before the fader), outputs, FX returns and LR."
+        stripsNote.stringValue = "A name and colour belong to the channel, so they follow it to every layer. The display shows 7 characters. REC 1–8 pick the layer. "
+            + (m.selects ? "SELECT selects the channel on the \(m.name). Hold it for half a second to put that bus's sends on the faders, with its master on the LR strip; hold it again for the main mix."
+                : "SELECT puts that bus's sends on the faders, with its master on the LR strip; press it again for the main mix.")
         readNames.title = m == .sq ? "Read channel names and colours from the SQ" : "Use the CQ's names, meters, solo and channel settings"
         namesNote.stringValue = "Uses the mixer's own protocol, which Allen & Heath doesn't document. Names you type here win." + (m == .sq ? ""
             : " While the Extender is plugged in, CQ MixPad can't connect from a computer. On an iPad it still can.")

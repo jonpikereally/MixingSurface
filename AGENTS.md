@@ -4,7 +4,7 @@
 
 Menu bar app: Behringer X-Touch Extender (USB, Mackie mode) controls an Allen & Heath SQ or CQ, one at a time (bought for an SQ-Rack and a CQ-18T). Swift + AppKit, `swiftc`, no packages. If it stops, the mix stays as it is and the mixer's own screen still works.
 
-**Status 2026-12-13: v0.12, built and tested against pretend mixers. Its own-protocol messages have been tried one at a time on a real SQ-5 and CQ-18T (section 9), and the app has connected to a real CQ-18T, but nobody has worked through section 6, and there's no Extender yet (on order). Not for a gig until section 6 passes.**
+**Status 2026-12-13: v0.13, built and tested against pretend mixers. Its own-protocol messages have been tried one at a time on a real SQ-5 and CQ-18T (section 9), and the app has connected to a real CQ-18T, but nobody has worked through section 6, and there's no Extender yet (on order). Not for a gig until section 6 passes.**
 
 ## 2. Where it runs
 
@@ -24,7 +24,9 @@ Xcode Command Line Tools and python3. Builds and tests run in Claude Code's sand
 
 `./test.sh` (offline checks, then TCP against `Tests/fake_mixer.py` as an SQ in both tapers and as a CQ, then the mixers' own protocol against `Tests/fake_sq_native.py` and `Tests/fake_cq_native.py` (which fail the run if the app sends anything it shouldn't), then the network search against `Tests/fake_find.py`, then the whole bridge with each; needs ports 51325 and 51326 free).
 
-`./build.sh` makes `MixingSurface.app` here.
+**Never run `./build.sh` or `./release.sh` in this folder.** Both replace `MixingSurface.app` here, and that may be the copy in use. Copy the project to `$TMPDIR` and build, test and release there, then copy back the source, `VERSION` and `updates/`, never the app. It's updated from GitHub, in the app.
+
+`./build.sh` makes `MixingSurface.app` next to it.
 
 Don't publish every small step (asked for on 2026-12-13): build and test here, and release when asked or when there's a real update to install.
 
@@ -46,7 +48,7 @@ Don't install builds on the owner's laptop. Push them; the app updates itself.
 | `Link.swift` | TCP to the mixer, port 51325, reconnecting |
 | `Native.swift` | The mixers' own protocol, TCP 51326 (section 9): connecting, snapshots, meters. `NativeRequest` is the full list of what it can send. |
 | `MixerControl.swift` | Every EQ, gate, compressor, high-pass and graphic EQ setting: its range, its words, and where each mixer keeps it |
-| `ControlTest.swift`, `SoloTest.swift` | `--sq-control-test`, `--cq-control-test`, `--sq-solo-test`, `--cq-solo-test`: move one setting or solo on a real mixer and put it back |
+| `ControlTest.swift`, `SoloTest.swift`, `SelectTest.swift` | `--sq-select-test` (selects an input, as its Sel key would), `--sq-control-test`, `--cq-control-test`, `--sq-solo-test`, `--cq-solo-test`: move one setting or solo on a real mixer and put it back |
 | `Watch.swift`, `tools/cq_watch.py` | `--sq-watch` and the CQ listener: print what a mixer announces while someone moves things in MixPad |
 | `Probe.swift` | `--sq-probe`, `--cq-probe`: checks that protocol on a real mixer, reading only, and saves what it sent |
 | `SurfaceMIDI.swift` | CoreMIDI port for the Extender |
@@ -70,7 +72,7 @@ PA and headphones **off or down**. In order:
 2. Connect the mixer (do all of this once per mixer). Faders should go to the mixer's levels and nothing on the mixer should change.
 3. Move one fader to 0 dB, then -20. The mixer should agree at 0. On the CQ check -20 and +5 too: its document only prints audio taper but mentions a fader law setting. If the numbers are off, look for that setting. The SQ PDF's -20 example and its table differ by about 0.6 dB, so note which the mixer matches.
 4. Move a fader on the mixer (screen or MixPad); the motor follows.
-5. Mute, pan, REC layers, SELECT sends, then recall a scene.
+5. Mute, pan, REC layers, SELECT (press selects on an SQ, hold does sends), then recall a scene.
 6. Use the MC6 PRO at the same time. The CQ document says only one network MIDI connection is possible; the SQ may be the same (MS-206).
 7. Pull the network cable for 10 s, then the Extender's USB. Both should come back with no level changes.
 
@@ -96,6 +98,7 @@ PA and headphones **off or down**. In order:
 The documented MIDI protocol stops at levels, mutes, pans, sends, scenes and SoftKeys. The rest needs the private protocol MixPad uses (TCP 51326 plus UDP). **Everything learned about it is in `PROTOCOL.md`: read that before touching `Native.swift`, `MixerControl.swift`, `Watch.swift` or `tools/cq_watch.py`**, and add new findings there, not here.
 
 - **SQ:** all 26 input settings in `MixerControl` have been checked on a real SQ-5. Auxes and LR can be opened too, with the graphic EQ and the LF and HF width and shape: checked on the SQ-5 on 2026-12-13. Aux compressors are shown but locked.
+- **SQ selecting (v0.13):** a short press on SELECT selects the strip's channel on the mixer and a hold (0.5 s) does sends on faders. The light follows the mixer's own word, and the bus with its sends on the faders blinks. Opening a channel selects it, and SELECT moves an open channel's knobs along. The mixer's own Sel keys only move the light. On a CQ SELECT still does sends on a press: nobody has seen a CQ share its selection.
 - **CQ:** the app shows names, all 6 colours (orange mapped to yellow), meters (inputs, ST, USB, Bluetooth, outputs 1-6, FX returns 1-4 and LR), live solo (Listen) via UDP `0A` + toggle, and opens inputs 1-16, outputs and LR on the knobs, while it keeps the one place the CQ has for a computer. On a real CQ-18T on 2026-12-13, reading and writing were checked for all `MixerControl` settings (`--cq-probe`, `--cq-control-test` on input 8, LR, and Out 1), solo (`--cq-solo-test` on input 8, verified visually and via UDP `0A`), all colours, and meters (input 1, ST, Bluetooth, Out 1-6, FX 1-4, LR). CQ-18T has no graphic EQ. Output compressors are locked like an SQ's auxes.
 - The SQ and CQ share `MixerSnapshot`, `MixerControl`, `NativeReader` and the test tools; what differs is in `NativeMap`, `place(_:)`, `NativeHandshake` and `MixerControl.onCQ`. `Tests/fake_cq_native.py` is the pretend CQ.
 - Never move an aux compressor without asking: on the SQ-5 used for testing they're in-ear limiters.

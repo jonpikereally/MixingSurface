@@ -11,6 +11,7 @@ final class VirtualSurfaceWindow: NSWindowController, NSWindowDelegate {
 
     private let statusDot = NSView()
     private let mixerLabel = NSTextField(labelWithString: "")
+    private let hint = NSTextField(labelWithString: "")
     private let modeBadge = NSTextField(labelWithString: "")
     private let backButton = NSButton(title: "◀ Back", target: nil, action: nil)
     private let settingsButton = NSButton(title: "Settings…", target: nil, action: nil)
@@ -107,7 +108,6 @@ final class VirtualSurfaceWindow: NSWindowController, NSWindowDelegate {
         dividerBottom.layer?.backgroundColor = NSColor(white: 1, alpha: 0.08).cgColor
         footer.addSubview(dividerBottom)
 
-        let hint = NSTextField(labelWithString: "Drag faders · Drag or scroll knobs · Click knob = press · Hold knob 0.5 s = open channel EQ / dynamics · REC = layer · SELECT = sends")
         hint.frame = NSRect(x: 14, y: 4, width: size.width - 28, height: 16)
         hint.font = .systemFont(ofSize: 10.5, weight: .regular)
         hint.textColor = NSColor(white: 0.52, alpha: 1)
@@ -155,6 +155,8 @@ final class VirtualSurfaceWindow: NSWindowController, NSWindowDelegate {
                 : "\(c.model.name) · Not connected (\(bridge.mixerAddress))"
         }
 
+        hint.stringValue = "Drag faders · Drag or scroll knobs · Click knob = press · Hold knob 0.5 s = open channel · REC = layer · "
+            + (c.model.selects ? "SELECT = select on the \(c.model.name), hold = sends" : "SELECT = sends")
         if let opened = c.opened, let info = c.pageInfo {
             modeBadge.stringValue = "OPEN: \(c.name(opened))  ·  Page \(info.page)/\(info.count) (\(info.title))"
             modeBadge.textColor = NSColor(srgbRed: 0.35, green: 0.88, blue: 0.96, alpha: 1)
@@ -176,7 +178,8 @@ final class VirtualSurfaceWindow: NSWindowController, NSWindowDelegate {
             let layerHint = c.layout.layers.indices.contains(i) ? "Layer \(i + 1): \(c.layout.layers[i].name)" : "Layer \(i + 1)"
             let bus = c.layout.bus(i, on: c.model)
             let busShort = bus.map(Self.shortBusLabel) ?? ""
-            let busHint = bus.map { "Sends to \(c.name($0.master))" } ?? "No bus assigned"
+            let sendsHint = bus.map { "Sends to \(c.name($0.master))" } ?? "No bus assigned"
+            let busHint = c.model.selects ? "Click: select on the \(c.model.name). Hold: \(sendsHint)" : sendsHint
             let role: StripControlView.MasterRole = (c.layout.keepLROnStrip8 && i == MCU.strips - 1)
                 ? (c.bus != nil ? .busMaster : .mainLR)
                 : .normal

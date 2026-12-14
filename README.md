@@ -27,11 +27,14 @@ If macOS asks about the local network, allow it.
 | MUTE | Mutes the channel |
 | Knob | Pan or balance; press for centre. Hold it for half a second to open that input, aux (output on a CQ) or LR (below). |
 | REC 1–8 | Picks the layer (the lit button is the current one) |
-| SELECT 1–8 | Puts that bus's sends on the faders, and its master on the LR strip. Press again for the main mix. |
+| SELECT 1–8 (SQ) | Press: selects the strip's channel on the mixer, as its Sel key would. Hold for half a second: puts that SELECT's bus on the faders, with its master on the LR strip; hold again for the main mix. The selected channel's button stays lit, also when it's picked on the mixer; the bus's button blinks. |
+| SELECT 1–8 (CQ) | Press: puts that bus's sends on the faders, and its master on the LR strip. Press again for the main mix. |
 | SOLO 1–8 | Solos (PAFL / Listen) the strip's channel; press again to stop. Or presses the mixer's SoftKeys if you turn that on in Settings (1–8 on an SQ, 1–3 on a CQ). |
 | Display | Name on top, level in dB below |
 
 Each of the 8 layers has 8 strips: any input, group, FX return, LR, aux, FX send, matrix or DCA on an SQ; any input, ST, USB, BT, FX, output or DCA on a CQ. By default, **Always keep Master LR on strip 8 (banks of 7)** is on in Settings, locking fader 8 to Master LR across every layer (`Ip 1–7`, `Ip 8–14`, …); turn it off for 8-channel banks (`Ip 1–8`, `Ip 9–16`, …) with all 8 strips free.
+
+**MixPad can follow SELECT.** In SQ MixPad, turn on **Follow SQ Channel Select** (Setup > MixPad).
 
 ## Opening one channel (inputs, auxes or outputs, and LR)
 
@@ -45,7 +48,7 @@ Hold a strip's knob for half a second. All eight knobs then belong to that chann
 | 4 | Compressor threshold | Compressor on or off |
 | 5-8 | EQ band (LF, LM, HM, HF): gain | Frequency, then width, then shape (LF and HF only), then gain again. Hold for the whole EQ on or off. |
 
-Page 2 is the high-pass and gate, page 3 the compressor. Knob 1's ring shows which page you're on.
+Page 2 is the high-pass and gate, page 3 the compressor. Knob 1's ring shows which page you're on. On an SQ, opening a channel also selects it on the mixer, and pressing another strip's SELECT moves the knobs to that channel.
 
 | Knob | Page 2 | Page 3 |
 |---|---|---|

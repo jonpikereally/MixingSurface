@@ -24,6 +24,13 @@ final class Controller {
     /// CQ: channels we just toggled, so an older 0A packet in flight doesn't flicker the LED.
     private var soloHeld: [String: TimeInterval] = [:]
 
+    /// Selects a channel on the mixer, as its Sel key would; false if it can't.
+    var toSelect: (Channel) -> Bool = { _ in false }
+    /// The channel the mixer says is selected. Nil until it has said.
+    private(set) var selected: Channel?
+    /// When each SELECT was pressed, until it's let go or held long enough.
+    private var selectDown: [Int: TimeInterval] = [:]
+
     /// Changes one of a channel's settings on the mixer; false if it can't.
     var toSet: (MixerControl, Channel, Int) -> Bool = { _, _, _ in false }
     /// By channel id, from the mixer. Empty when it isn't telling us.
@@ -124,7 +131,9 @@ final class Controller {
     var needsTouch = true
 
     private(set) var layer = 0
-    private(set) var bus: Bus?
+    private(set) var bus: Bus? { didSet { busSince = now() } }
+    private var busSince: TimeInterval = 0
+    private var blinked = false
     private(set) var mixerOnline = false
     private(set) var surfaceOnline = false
     private(set) var values: [Param: Int] = [:]
@@ -212,7 +221,7 @@ final class Controller {
         guard mixerOnline else { return }
         mixerOnline = false
         values = [:]; received = [:]; held = [:]; toAsk = []
-        askedSince = nil; opened = nil; knobDown = [:]
+        askedSince = nil; opened = nil; knobDown = [:]; selectDown = [:]; selected = nil
         softKeyDown = Array(repeating: false, count: MCU.strips)
         paint(); onChange()
     }
@@ -285,6 +294,11 @@ final class Controller {
             knobDown[i] = nil; repaint = true
             if opened == nil { open(i) } else { flip(.eq) }
         }
+        if let i = selectDown.first(where: { t - $0.value >= Self.holdTime })?.key {
+            selectDown = [:]
+            toggleSends(i)
+        }
+        if bus != nil, model.selects, blinkOn != blinked { blinked = blinkOn; repaint = true }
         for (i, until) in justTurned where until <= t { justTurned[i] = nil; repaint = true }
         for (i, n) in notes where n.until <= t { notes[i] = nil; repaint = true }
         if let f = flash, f.until <= t { flash = nil; repaint = true }
@@ -326,7 +340,7 @@ final class Controller {
     func surfaceDisconnected() {
         surfaceOnline = false
         releaseSoftKeys()
-        opened = nil; knobDown = [:]
+        opened = nil; knobDown = [:]; selectDown = [:]
         touched = Array(repeating: false, count: MCU.strips)
         mustLift = touched
         onChange()
@@ -366,8 +380,13 @@ final class Controller {
         case .rec(let i, let down):
             if down { show(layer: i) }
         case .select(let i, let down):
-            guard down, let b = layout.bus(i, on: model) else { return }
-            show(bus: bus == b ? nil : b)
+            if !model.selects {
+                if down { toggleSends(i) }
+            } else if down {
+                selectDown[i] = now()                   // short: select it on the mixer; long (in tick): its sends
+            } else if selectDown.removeValue(forKey: i) != nil {
+                select(i)
+            }
         case .solo(let i, let down):
             if down, !layout.soloPressesSoftKeys {
                 solo(i)
@@ -383,13 +402,50 @@ final class Controller {
         }
     }
 
+    // MARK: - Selecting
+
+    private func select(_ i: Int) {
+        guard mixerOnline, let c = target(i)?.channel else { return }
+        guard toSelect(c) else { say("Can't select \(name(c)) on the \(model.name)"); return paint() }
+        // With a channel open, the knobs move to this one, on the same page if it has it.
+        if opened != nil, opened != c, settings[c.id] != nil, !MixerControl.list(for: c, on: model).isEmpty {
+            let title = pageInfo?.title
+            open(c)
+            page = pages.firstIndex { $0.title == title } ?? 0
+            paint()
+        }
+    }
+
+    /// We, another app or the mixer's own Sel keys.
+    func selectionHeard(_ c: Channel?) {
+        guard c != selected else { return }
+        selected = c; paint()
+    }
+
+    private func toggleSends(_ i: Int) {
+        guard let b = layout.bus(i, on: model) else {
+            if model.selects { say("No sends on SELECT \(i + 1): see Settings"); paint() }
+            return
+        }
+        show(bus: bus == b ? nil : b)
+    }
+
+    /// On an SQ a steady SELECT is the selected channel, so the one whose sends
+    /// are on the faders blinks.
+    private var blinkOn: Bool { Int((now() - busSince) * 2) % 2 == 0 }
+
     // MARK: - One channel's settings
 
     private func open(_ i: Int) {
         guard let c = target(i)?.channel else { return }
         guard !MixerControl.list(for: c, on: model).isEmpty else { return say("\(model == .sq ? "Inputs, auxes" : "Inputs 1-16, outputs") and LR can be opened, not \(name(c))") }
         guard settings[c.id] != nil else { return say("The \(model.name) isn't answering for \(name(c))") }
-        opened = c; page = 0; notes = [:]; bandPart = [:]; justTurned = [:]
+        open(c)
+        _ = toSelect(c)                                 // if it can't, it's open here all the same
+    }
+
+    private func open(_ c: Channel) {
+        opened = c; page = 0; notes = [:]; bandPart = [:]; justTurned = [:]; knobDown = [:]
         say("\(name(c)): knob 1 turns for more, presses to go back")
     }
 
@@ -582,7 +638,7 @@ final class Controller {
     /// trusted, so the faders wait for fresh ones (a tenth of a second or so).
     private func jobsChanged() {
         liftTouched()
-        opened = nil; knobDown = [:]
+        opened = nil; knobDown = [:]; selectDown = [:]
         notes = [:]; snapBack = [:]
         let keep = held
         values = values.filter { keep[$0.key] != nil }
@@ -607,7 +663,8 @@ final class Controller {
         return (0..<MCU.strips).map { i in
             var v = StripView()
             v.rec = i == layer
-            v.select = bus != nil && layout.bus(i, on: model) == bus
+            let sends = bus != nil && layout.bus(i, on: model) == bus
+            v.select = sends ? !model.selects || blinkOn : selected != nil && target(i)?.channel == selected
             v.solo = softKeyDown[i] || target(i).map { solos.contains($0.channel.id) } ?? false
             if let t = target(i) {
                 v.top = name(t.channel)

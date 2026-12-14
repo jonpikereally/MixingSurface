@@ -68,6 +68,10 @@ MS_PROBE_NATIVE_PORT=52342 MixingSurface.app/Contents/MacOS/MixingSurface --sq-s
 [[ "$(grep SOLO "$CACHE/native-wrong.log" | tr '\n' ' ')" == "SOLO 2C 1 SOLO 2C 0 " ]] || { echo "FAIL: the solo test should send one on and one off"; exit 1; }
 [[ "$(grep SOLO "$CACHE/native-bridge.log" | tr '\n' ' ')" == "SOLO 00 1 SOLO 00 0 SOLO 01 1 SOLO 01 0 " ]] || { echo "FAIL: the app sent other solos"; exit 1; }
 echo "solo: ok"
+[[ "$(grep SELECT "$CACHE/native-bridge.log" | tr '\n' ' ')" == "SELECT 01 SELECT 04 SELECT 00 SELECT 68 SELECT 58 " ]] || { echo "FAIL: the app selected other channels: $(grep SELECT "$CACHE/native-bridge.log" | tr '\n' ' ')"; exit 1; }
+MS_PROBE_NATIVE_PORT=52342 MixingSurface.app/Contents/MacOS/MixingSurface --sq-select-test 127.0.0.1 ip3 > "$CACHE/select.txt" || { cat "$CACHE/select.txt"; echo "FAIL: select test"; exit 1; }
+[[ "$(grep SELECT "$CACHE/native-wrong.log" | tr '\n' ' ')" == "SELECT 02 " ]] || { echo "FAIL: the select test should send one"; exit 1; }
+echo "select: ok"
 sets() { grep "^SET " "$CACHE/native-$1.log" | cut -d' ' -f2- | tr '\n' ' '; }
 [[ "$(sets bridge)" == "COMP 00 1 HPF-FREQ 00 26006 LM-GAIN 00 32256 GATE 00 1 RATIO 00 22 GEQ-1 68 31232 GEQ 58 0 " ]] || { echo "FAIL: the app sent other settings: $(sets bridge)"; exit 1; }
 control() { MS_PROBE_NATIVE_PORT=$1 MixingSurface.app/Contents/MacOS/MixingSurface --sq-control-test 127.0.0.1 ip45 "${@:2}" > "$CACHE/control.txt"; }
