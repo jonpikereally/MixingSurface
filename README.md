@@ -6,7 +6,7 @@ Extender ⇄ USB ⇄ Mac ⇄ network ⇄ mixer
 
 Needs an Apple silicon Mac with macOS 13 or later, and a mixer on SQ firmware 1.5.0 or CQ firmware 1.2.0, or later.
 
-> **Early version.** It passes its tests against pretend mixers and has been tried with a real SQ-5 and CQ-18T, but not with a real Extender yet. Don't rely on it for a show.
+> **Early version.** It passes its tests against pretend mixers and has been tried with a real SQ-5 and CQ-18T, and since v0.14 with a real Extender. Not every control has been checked on it yet, so don't rely on it for a show.
 
 ## Set up
 
@@ -33,6 +33,8 @@ If macOS asks about the local network, allow it.
 | Display | Name on top, level in dB below |
 
 Each of the 8 layers has 8 strips: any input, group, FX return, LR, aux, FX send, matrix or DCA on an SQ; any input, ST, USB, BT, FX, output or DCA on a CQ. By default, **Always keep Master LR on strip 8 (banks of 7)** is on in Settings, locking fader 8 to Master LR across every layer (`Ip 1–7`, `Ip 8–14`, …); turn it off for 8-channel banks (`Ip 1–8`, `Ip 9–16`, …) with all 8 strips free.
+
+**Stereo pairs on an SQ** take one strip. Its fader and MUTE work both sides and its knob is the balance. When you link or unlink inputs on the mixer, the input layers are dealt out again within a second or so, as long as you haven't picked their strips yourself. A strip you gave the right-hand input of a pair controls the pair.
 
 **MixPad can follow SELECT.** In SQ MixPad, turn on **Follow SQ Channel Select** (Setup > MixPad).
 

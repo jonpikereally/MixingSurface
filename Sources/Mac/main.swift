@@ -48,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         bridge.onSurfacePaint = { [weak self] views in self?.virtualSurface?.refresh(views) }
         bridge.onMeterStep = { [weak self] strip, step in self?.virtualSurface?.meterStep(strip: strip, step: step) }
+        bridge.aroundLayersMove = { [weak self] move in if let s = self?.settings { s.layersMove(move) } else { move() } }
         bridge.start()
         configurations.refresh()
         Updater.shared.onChange = { [weak self] in self?.refreshTitle() }

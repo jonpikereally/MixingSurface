@@ -89,10 +89,17 @@ enum MCU {
 struct SurfacePainter {
     private var shown: [StripView?] = Array(repeating: nil, count: MCU.strips)
     private var colours: [Int]?
+    /// Where each fader is, and the last position the Extender was told.
+    /// It drives a fader back to what it was told soon after the finger lifts,
+    /// so a move by hand has to be told back to it.
     private var motor: [Int?] = Array(repeating: nil, count: MCU.strips)
+    private var told: [Int?] = Array(repeating: nil, count: MCU.strips)
     /// Smallest motor move worth sending (about 0.05% of the travel).
     static let slack = 8
 
+    private static func near(_ at: Int?, _ f: Int) -> Bool {
+        at.map { abs($0 - f) < slack && (f != 0 || $0 == 0) } ?? false
+    }
     mutating func forget() { self = SurfacePainter() }
     /// The fader was moved by hand, so it isn't where the motor left it.
     mutating func moved(_ strip: Int, to position: Int?) { motor[strip] = position }
@@ -112,9 +119,9 @@ struct SurfacePainter {
             if old?.select != v.select { out.append(("e\(i)", MCU.led(24 + i, v.select))) }
             if old == nil || old?.ring != v.ring { out.append(("k\(i)", MCU.ring(i, v.ring))) }
             if let f = v.fader, !touched[i] {
-                if let at = motor[i], abs(at - f) < Self.slack, f != 0 || at == 0 {} else {
+                if !Self.near(motor[i], f) || !Self.near(told[i], f) {
                     out.append(("f\(i)", MCU.fader(i, f)))
-                    motor[i] = f
+                    motor[i] = f; told[i] = f
                 }
             }
             shown[i] = v

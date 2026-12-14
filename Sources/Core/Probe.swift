@@ -57,6 +57,7 @@ enum Probe {
             for p in m.map.places { if let n = s.name(p).nonEmpty { print(String(format: "  %02X  ", p) + n.padding(toLength: 17, withPad: " ", startingAt: 0) + (s.colour(p).map { Layout.colours[$0] } ?? "")) } }
             let loud = loudest.filter { $0.value > -60 }.sorted { $0.value > $1.value }.prefix(12)
             if m == .sq { print("\nMix setup: " + (s.auxes.map { "\($0) auxes, \(12 - $0) groups" } ?? "not recognised, so aux meters stay dark")) }
+            if m == .sq { print("Stereo pairs: " + (s.rightHalves.sorted().map { "\($0 - 1)/\($0)" }.joined(separator: ", ").nonEmpty ?? "none")) }
             print("Loudest levels heard\(m == .sq ? ", before the fader" : ""):" + (loud.isEmpty ? " nothing above -60 dB" : ""))
             for (c, db) in loud { print(String(format: "  %6.1f dB  ", db) + (m.place(c).flatMap { s.name($0).nonEmpty }.map { "\($0) (\(m.defaultName(c)))" } ?? m.defaultName(c))) }
             let ok = compare(s, m, host: host, port: midiPort, channel: channel)
@@ -122,6 +123,11 @@ enum Probe {
         wrong.forEach { print($0) }
         let silent = channels.filter { level[$0].flatMap { midi[$0] } == nil || midi[m.mute($0)] == nil }.map(m.defaultName)
         if !silent.isEmpty { print("No answer over MIDI for: " + silent.joined(separator: ", ") + "\n(That's normal for the right half of a stereo pair, and for auxes the mixer isn't set up to have.)") }
+        if m == .sq {
+            let quiet = Set((1...24).map { $0 * 2 }.filter { level[.input($0)].flatMap { midi[$0] } == nil })
+            let odd = quiet.symmetricDifference(s.rightHalves).sorted().map { m.defaultName(.input($0)) }
+            print(odd.isEmpty ? "Stereo pairs agree with MIDI." : "Stereo pairs DON'T agree with MIDI: " + odd.joined(separator: ", "))
+        }
         return wrong.isEmpty && same > 0
     }
 }

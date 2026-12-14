@@ -65,6 +65,7 @@ def everything():
     for i in range(4): channel(0x40 + i, b"Verb" if i == 0 else b"", -20 if i % 2 else 0)
     for i in range(12): channel(0x58 + i, b"WedgeA" if i == 0 else b"", 0)
     channel(0x68, b"Main", 0)
+    b[74] = 0x80                                              # 47 and 48 are a stereo pair
     b[61] = b[62] = 4; b[65] = 8                              # 8 auxes and 4 groups
     b[884 + 16:884 + 21] = b"\xff\x00\xff\x00\x01"          # input 1 is purple
     for place in range(0x78):

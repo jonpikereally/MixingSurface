@@ -1,3 +1,2 @@
-• Save and load configurations: everything that's set (mixer, address, options, and the layers, names and colours for SQ and CQ) under a name you choose. Open Configurations in the menu, or use the button at the bottom of Settings.
-• Loading one never sends a level, and keeps the connection if it's for the same mixer. If you had unsaved changes, they're kept as "Before last load".
-• A configuration is an ordinary file: choose Show in Finder to copy, rename or delete it, and Load from File… to open one from another Mac.
+• Fixed: after you let go of a fader, the Extender moved it back to an older position, and touching it there sent that level to the mixer. Faders now stay where you leave them.
+• On an SQ, a stereo pair takes one strip instead of two, so no strip is dead and more inputs fit on the layers. Link or unlink inputs on the mixer and the layers follow. Strips you picked yourself stay where they are.

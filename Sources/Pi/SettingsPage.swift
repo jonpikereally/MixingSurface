@@ -49,7 +49,7 @@ final class SettingsPage {
             extender: bridge.surface.portName, extenderPorts: SurfaceMIDI.portNames(), extenderPort: bridge.extenderPort ?? "",
             layer: c.layer, sends: c.bus.map(m.busName),
             readsNames: bridge.readsNames, showsMeters: bridge.showsMeters, metersAllowed: m == .sq || bridge.readsNames,
-            softKeys: l.soloPressesSoftKeys, keepLR: l.keepLROnStrip8, standardLayers: l.hasStandardLayers(for: m),
+            softKeys: l.soloPressesSoftKeys, keepLR: l.keepLROnStrip8, standardLayers: bridge.hasStandardLayers,
             layers: l.layers, buses: l.buses, labels: l.labels,
             channels: m.channels.map { .init(id: $0.id, name: m.defaultName($0), mixerName: c.mixerLabels[$0.id]?.name.nonEmpty, mixerColour: c.mixerLabels[$0.id]?.colour) },
             busNames: m.buses.map { .init(id: $0.id, name: m.busName($0)) }, colours: Layout.colours,
@@ -135,7 +135,7 @@ final class SettingsPage {
         case "keepLR":
             guard let keep = c.on else { return no("on or off") }
             // Layers nobody has changed are simply dealt out again; for others the page has asked.
-            l = l.withKeepLROnStrip8(keep, for: m, rebank: l.hasStandardLayers(for: m) || c.number == 1)
+            l = l.withKeepLROnStrip8(keep, for: m, rebank: bridge.hasStandardLayers || c.number == 1)
         case "restore": l = l.restored(for: m)
         case "layerName":
             guard let i = c.layer, l.layers.indices.contains(i), let t = c.text else { return no("no such layer") }

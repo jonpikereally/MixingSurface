@@ -120,6 +120,19 @@ final class Controller {
 
     /// How many auxes the mixer is set up to have, once it has said.
     var mixerAuxes: Int?
+    /// SQ inputs that are the right half of a stereo pair, once it has said.
+    private(set) var rightHalves: Set<Int> = []
+    func pairsHeard(_ rights: Set<Int>) {
+        guard rights != rightHalves else { return }
+        let l = layout.dealt(from: rightHalves, to: rights, on: model)
+        rightHalves = rights
+        if l != layout { layout = l } else { jobsChanged() }
+    }
+    /// A right half does nothing by itself, so a strip given one gets the pair.
+    private func whole(_ c: Channel) -> Channel {
+        if case .input(let n) = c, rightHalves.contains(n) { return .input(n - 1) }
+        return c
+    }
 
     /// Change it with `use(_:layout:)`.
     private(set) var model = MixerModel.sq
@@ -175,7 +188,7 @@ final class Controller {
     }
 
     func target(_ strip: Int) -> Target? {
-        guard let c = layout.channel(layer: layer, strip: strip, on: model) else { return nil }
+        guard let c = layout.channel(layer: layer, strip: strip, on: model).map(whole) else { return nil }
         // In sends mode the LR strip becomes the bus's own master.
         let (what, to) = c == .lr && bus != nil ? (bus?.master ?? c, nil) : (c, bus)
         guard let level = model.level(what, to: to) else { return nil }
@@ -199,7 +212,7 @@ final class Controller {
         mixerDisconnected()
         model = m
         bus = nil; layer = 0; flash = nil
-        mixerLabels = [:]; mixerAuxes = nil; solos = []; soloHeld = [:]; settings = [:]; settingHeld = [:]
+        mixerLabels = [:]; mixerAuxes = nil; rightHalves = []; solos = []; soloHeld = [:]; settings = [:]; settingHeld = [:]
         law = .audio
         if l != layout { layout = l } else { jobsChanged() }
         updateLaw()
@@ -355,7 +368,10 @@ final class Controller {
         case .touch(let i, let down):
             touched[i] = down
             mustLift[i] = false
-            if !down { paint() }                        // the motor settles on the real level
+            // The motor settles on the real level. Told again in half a second,
+            // because a fader the Extender sends back by itself could be touched
+            // there, and the mixer would jump.
+            if !down { paint(); snapBack[i] = now() + 0.5 }
         case .fader(let i, let position):
             moved(i, position)
         case .mute(let i, let down):
@@ -417,7 +433,8 @@ final class Controller {
     }
 
     /// We, another app or the mixer's own Sel keys.
-    func selectionHeard(_ c: Channel?) {
+    func selectionHeard(_ heard: Channel?) {
+        let c = heard.map(whole)
         guard c != selected else { return }
         selected = c; paint()
     }
@@ -561,7 +578,8 @@ final class Controller {
         } else { say("No solo for \(name(c))"); paint() }
     }
 
-    func soloHeard(_ c: Channel, _ on: Bool) {
+    func soloHeard(_ heard: Channel, _ on: Bool) {
+        let c = whole(heard)
         if on { solos.insert(c.id) } else { solos.remove(c.id) }
         paint()
     }

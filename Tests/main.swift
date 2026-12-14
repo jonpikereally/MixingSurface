@@ -224,6 +224,68 @@ for law in [FaderLaw.linear, .audio] {
     r.c.handle(.knobPress(0, true)); r.c.handle(.knobPress(0, false)); same(r.mixer[Channel.input(1).level.offset(0x800)], r.c.model.panCentre, "press centres the pan")
 }
 
+for law in [FaderLaw.linear, .audio] {    // the Extender drives a fader back to the last place it was told, soon after the finger lifts
+    let r = Rig(law: law); r.up()
+    let ip1 = Channel.input(1).level
+    var told = -1
+    /// Moves fader 1 by hand, lets go, and waits for its motor.
+    func hand(_ stops: [Int]) -> Int {
+        r.c.handle(.touch(0, true)); for p in stops { r.c.handle(.fader(0, p)); r.run(0.05) }
+        r.c.handle(.touch(0, false)); r.run(3)
+        told = r.motors(0).last ?? told
+        return told
+    }
+    r.change(ip1, Levels.raw(db: 0, law: law)); told = r.motors(0).last ?? -1
+    check(abs(told - 12544) < 64, "\(law): starts at 0 dB")
+    for to in [9000, 4000, 0, 16380, 12544, 3000] {
+        let at = hand([(to + told) / 2, to])
+        check(abs(at - to) <= 64, "\(law): a fader left at \(to) stays there, not back at \(at)")
+        check(abs(Levels.position(raw: r.value(ip1), law: law) - to) <= 64, "\(law): and so does the level")
+    }
+    // to the place the next layer wants, which still has to be told
+    let next = Levels.position(raw: r.value(Channel.input(8).level), law: law)
+    _ = hand([next]); r.change(ip1, 0); r.surface = []
+    r.c.handle(.touch(0, true)); r.c.handle(.fader(0, next)); r.c.handle(.rec(1, true)); r.run(0.5); r.c.handle(.touch(0, false)); r.run(1)
+    check(r.motors(0).last.map { abs($0 - next) <= 64 } ?? false, "\(law): told its place on a new layer even when it's already there")
+}
+
+do {    // stereo pairs on an SQ: one strip each
+    let rights: Set<Int> = [6, 18, 20, 22, 24, 28, 42, 44, 46, 48]
+    func ids(_ n: ClosedRange<Int>, without: [Int] = []) -> [String] { n.filter { !without.contains($0) }.map { "ip\($0)" } }
+    let plain = Layout.standard(.sq), l = plain.dealt(from: [], to: rights, on: .sq)
+    same(l.layers.prefix(5).map(\.name), ["Ip 1-8", "Ip 9-15", "Ip 16-26", "Ip 27-34", "Ip 35-42"], "pairs: layer names")
+    same(l.layers[0].strips, ids(1...8, without: [6]) + ["lr"], "pairs: 6 makes room for 8")
+    same(l.layers[2].strips, ids(16...26, without: [18, 20, 22, 24]) + ["lr"], "pairs: four in a row")
+    check(l.layers.allSatisfy { $0.strips.count == 8 } && l.layers[5...] == plain.layers[5...], "pairs: the other layers stay")
+    same(l.dealt(from: rights, to: [], on: .sq), plain, "pairs: and back again")
+    check(l.hasStandardLayers(for: .sq, without: rights) && !l.hasStandardLayers(for: .sq), "pairs: still the standard layers")
+    let free = Layout.standard(.sq, keepLROnStrip8: false).dealt(from: [], to: [2], on: .sq)
+    same(free.layers[0], .init(name: "Ip 1-9", strips: ids(1...9, without: [2])), "pairs: in banks of 8")
+    same(free.layers[4].name, "Ip 34-41", "pairs: to the last one"); same(free.dealt(from: [2], to: [], on: .sq), .standard(.sq, keepLROnStrip8: false), "pairs: back to banks of 8")
+    let all = plain.dealt(from: [], to: Set((1...24).map { $0 * 2 }), on: .sq)
+    same(all.layers.prefix(5).map(\.name), ["Ip 1-14", "Ip 15-28", "Ip 29-42", "Ip 43-48", "Custom"], "pairs: nothing but pairs")
+    same(all.layers[4].strips, Array(repeating: "", count: 7) + ["lr"], "pairs: which leaves a layer over"); same(all.dealt(from: Set((1...24).map { $0 * 2 }), to: [], on: .sq), plain, "pairs: and back from that")
+    var mine = plain; mine.layers[0].name = "Band"; mine.layers[7].strips[0] = "grp1"
+    let dealt = mine.dealt(from: [], to: rights, on: .sq)
+    check(dealt.layers[0].name == "Band" && dealt.layers[0].strips == l.layers[0].strips && dealt.layers[7] == mine.layers[7], "pairs: my names and other layers are kept")
+    same(dealt.dealt(from: rights, to: [], on: .sq), mine, "pairs: and come back")
+    mine.layers[0].strips[0] = "ip40"; same(mine.dealt(from: [], to: rights, on: .sq), mine, "pairs: strips picked by hand stay put")
+    same(Layout.standard(.cq).dealt(from: [], to: rights, on: .cq), .standard(.cq), "pairs: a CQ is left alone")
+
+    let r = Rig(); r.up()
+    r.c.handle(.touch(5, true)); r.c.handle(.fader(5, 9000)); r.sets = []
+    r.c.pairsHeard(rights); r.run(0.5)
+    r.c.handle(.fader(5, 15000)); same(r.sets.count, 0, "pairs: a finger already on a fader can't move the channel that lands there")
+    r.c.handle(.touch(5, false)); r.run(1)
+    same(r.c.views().map(\.top), ["Ip 1", "Ip 2", "Ip 3", "Ip 4", "Ip 5", "Ip 7", "Ip 8", "LR"], "pairs: no dead strip")
+    r.c.handle(.touch(5, true)); r.c.handle(.fader(5, 12000)); r.c.handle(.touch(5, false)); same(r.sets.last?.0, Channel.input(7).level, "pairs: strip 6 is Ip 7")
+    r.run(1); r.c.layout.layers[0].strips[0] = "ip6"; r.run(1)
+    same(r.c.views()[0].top, "Ip 5", "pairs: a right half picked by hand gets its pair")
+    r.sets = []; r.c.handle(.mute(0, true)); same(r.sets.last?.0, Channel.input(5).mute, "pairs: and works it")
+    r.c.selectionHeard(.input(6)); same(r.c.views()[0].select, true, "pairs: selecting either half lights it"); r.c.soloHeard(.input(6), true); same(r.c.views()[0].solo, true, "pairs: so does solo")
+    r.c.use(.sq, layout: .standard(.sq)); same(r.c.rightHalves, [], "pairs: forgotten with the mixer")
+}
+
 do {    // layers and sends
     let r = Rig(); r.up()
     r.c.handle(.touch(2, true)); r.c.handle(.fader(2, 9000)); r.sets = []
@@ -810,6 +872,10 @@ do {    // the SQ's own protocol: framing, connecting, reading
     b.replaceSubrange((884 + 336 + 16)..<(884 + 336 + 21), with: hex("FF 00 00 00 00"))  // not picked
     b[61] = 4; b[62] = 4; b[65] = 8; same(MixerSnapshot(b, from: .sq)?.auxes, 8, "8 auxes and 4 groups")
     b[65] = 7; same(MixerSnapshot(b, from: .sq)?.auxes, nil, "a setup that doesn't add up is left alone"); b[65] = 12; b[61] = 0; same(MixerSnapshot(b, from: .sq)?.auxes, 12, "all auxes")
+    // Bytes 72-74 as a real SQ-5 sent them, with the ten inputs its MIDI never answers for.
+    b.replaceSubrange(72..<75, with: hex("04 2F F0"))
+    same(MixerSnapshot(b, from: .sq)?.rightHalves, [6, 18, 20, 22, 24, 28, 42, 44, 46, 48], "stereo pairs")
+    same(MixerSnapshot([UInt8](repeating: 0xFF, count: MixerModel.cq.map.size), from: .cq)?.rightHalves, [], "none looked for on a CQ")
     let s = MixerSnapshot(b, from: .sq)
     same(s?.labels, ["lr": .init(name: "Main", colour: 6), "ip1": .init(name: "SixteenCharName!", colour: nil)], "names and colours, with unreadable and black ones left out")
     same(s?.db(0x68), -10, "level"); same(s?.db(0), Levels.minusInfinity, "off"); same(s?.muted(0x68), true, "mute")
@@ -1013,6 +1079,7 @@ if let i = CommandLine.arguments.firstIndex(of: "--bridge"), CommandLine.argumen
         same(Set(b.controller.settings.keys.filter { !$0.hasPrefix("ip") }), Set(["lr"] + (1...8).map { "aux\($0)" }), "bridge: for LR and the 8 auxes too")
         same([b.controller.settings["aux1"]?[.compRatio], b.controller.settings["lr"]?[.geq]], [40, 1], "bridge: from the right places")
         same(b.controller.settings["ip1"]?[.compThreshold], 0x7A00, "bridge: from the right place")
+        same(b.controller.rightHalves, [48], "bridge: and which inputs are stereo")
         b.controller.handle(.knobPress(0, true)); wait(2) { b.controller.opened != nil }; b.controller.handle(.knobPress(0, false))
         check(b.controller.opened == .input(1), "bridge: holding knob 1 opens input 1")
         b.controller.handle(.knobPress(3, true)); b.controller.handle(.knobPress(3, false))

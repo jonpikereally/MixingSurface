@@ -4,7 +4,7 @@
 
 A Behringer X-Touch Extender (USB, Mackie mode) controls an Allen & Heath SQ or CQ, one at a time (bought for an SQ-Rack and a CQ-18T). **One project, two programs that share the mixer logic:** a Mac menu bar app (AppKit), and a program for a Raspberry Pi with no screen (section 11). Swift, `swiftc`, no packages. If it stops, the mix stays as it is and the mixer's own screen still works.
 
-**Status 2026-12-14: v0.14, built and tested against pretend mixers. Its own-protocol messages have been tried one at a time on a real SQ-5 and CQ-18T (section 9), and the app has connected to a real CQ-18T, but nobody has worked through section 6, and there's no Extender yet (on order). The Raspberry Pi program passes the same tests on a Mac but has never run on a Pi. Not for a gig until section 6 passes.**
+**Status 2026-12-14: v0.15, built and tested against pretend mixers. Its own-protocol messages have been tried one at a time on a real SQ-5 and CQ-18T (section 9). The app has connected to a real CQ-18T, and v0.14 has run with a real Extender and SQ-5, which showed that faders sprang back (section 7; fixed in v0.15, not yet tried on the Extender). Nobody has worked through the rest of section 6. The Raspberry Pi program passes the same tests on a Mac but has never run on a Pi. Not for a gig until section 6 passes.**
 
 ## 2. Where it runs
 
@@ -94,7 +94,9 @@ PA and headphones **off or down**. In order:
 
 ## 7. Not confirmed
 
-- Extender in MC mode: device ID 15 (hex) for the displays, the 72 (hex) colour message, touch notes 104–111. From general Mackie/X-Touch knowledge, not a Behringer document.
+- Extender in MC mode: the 72 (hex) colour message, the knobs and the SOLO buttons. From general Mackie/X-Touch knowledge, not a Behringer document. **Confirmed on a real Extender (firmware 1.22, 2026-12-14, `--monitor`):** the port is `X-Touch-Ext X-TOUCH_INT` and is found by itself, also after it was away; device ID 15 (hex); touch notes 104–111 (strips 1, 2, 7, 8 tried); REC, MUTE and SELECT notes; faders send 0 to 16380. After starting it repeats `F0 00 00 66 15 01 …` (Mackie's "who are you") and `… 14 V1.22` a few times. The app doesn't answer and nothing seems to need it.
+- **The Extender drives a fader back to the last position it was *told*, a moment after the finger lifts.** A move by hand doesn't count until it's sent back. v0.14 only told it about moves that came from the mixer, so faders returned to old places, and the next touch sent that level (seen on 2026-12-14: off, then 0 dB). `SurfacePainter.told` and the test "the Extender drives a fader back" cover it. **The fix hasn't been tried on the real Extender yet.**
+- An SQ seems to take one network MIDI connection at a time, like a CQ: while the app was connected to an SQ-5, a second connection to port 51325 was reset each time (MS-206). So quit the app before `--sq-probe`, or it can't compare with MIDI.
 - The CQ document says it announces changes made on the unit or in its app. Whether the SQ does too, and whether either echoes what it's sent. The app copes either way.
 - Whether CQ firmware after 1.2 changed anything from Issue 4. No later document turned up.
 - Whether SQ firmware 1.6 changed anything from Issue 5. Allen & Heath's 1.6 article couldn't be read (HTTP 403).

@@ -158,13 +158,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         address.stringValue = bridge.mixerAddress
         channel.selectItem(at: bridge.midiChannel - 1)
         law.selectItem(at: bridge.faderLaw == nil ? 0 : bridge.faderLaw == .linear ? 1 : 2)
-        let picked = layerPicker.numberOfItems == 0 ? bridge.controller.layer : layer
-        layerPicker.removeAllItems()
-        // NSMenuItems rather than titles, because two layers may share a name.
-        for (i, l) in bridge.layout.layers.enumerated() {
-            layerPicker.menu?.addItem(NSMenuItem(title: "\(i + 1): \(l.name)", action: nil, keyEquivalent: ""))
-        }
-        layerPicker.selectItem(at: picked)
+        fillLayerPicker()
         keepLR.state = bridge.layout.keepLROnStrip8 ? .on : .off
         keepLRNote.stringValue = bridge.layout.keepLRNote
         refreshLayer()
@@ -174,6 +168,26 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         softKeys.state = bridge.layout.soloPressesSoftKeys ? .on : .off
         presence.selectItem(at: AppPresence.allCases.firstIndex(of: bridge.appPresence) ?? 0)
         if mixerChanged, let v = window?.contentView { v.layoutSubtreeIfNeeded(); window?.setContentSize(v.fittingSize) }     // the notes differ in length
+    }
+
+    private func fillLayerPicker() {
+        let picked = layerPicker.numberOfItems == 0 ? bridge.controller.layer : layer
+        layerPicker.removeAllItems()
+        // NSMenuItems rather than titles, because two layers may share a name.
+        for (i, l) in bridge.layout.layers.enumerated() {
+            layerPicker.menu?.addItem(NSMenuItem(title: "\(i + 1): \(l.name)", action: nil, keyEquivalent: ""))
+        }
+        layerPicker.selectItem(at: picked)
+    }
+
+    /// Stereo pairs changed on the mixer, so `move` gives some strips other
+    /// channels. A name being typed is saved first, to the channel it was for.
+    func layersMove(_ move: () -> Void) {
+        if let f = (window?.firstResponder as? NSTextView)?.delegate as? NSTextField, f === layerName || names.contains(where: { $0 === f }) {
+            window?.makeFirstResponder(nil)
+        }
+        move()
+        fillLayerPicker(); refreshLayer()
     }
 
     private func refreshLayer() {
@@ -227,7 +241,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     @objc private func keepLRChanged() {
         let want = keepLR.state == .on
         guard want != bridge.layout.keepLROnStrip8 else { return }
-        if bridge.layout.hasStandardLayers(for: bridge.mixer) {
+        if bridge.hasStandardLayers {
             bridge.layout = bridge.layout.withKeepLROnStrip8(want, for: bridge.mixer, rebank: true)
             refresh()
             return

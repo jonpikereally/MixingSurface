@@ -150,20 +150,27 @@ final class Bridge {
         namesFailed = 0
         clearNameProblems()
         controller.mixerAuxes = s.auxes
+        if s.rightHalves != controller.rightHalves { aroundLayersMove { controller.pairsHeard(s.rightHalves) } }
         controller.settingsRead(keeping ? s.settings : [:])
         let l = readsNames ? s.labels : [:]
         if l != controller.mixerLabels { controller.mixerLabels = l; onChange() }
     }
     var namesPort = NativeReader.port           // changed by the tests
 
+    /// The layers in use, with each of the SQ's stereo pairs on one strip. What's
+    /// saved doesn't know about pairs, so it suits any mixer and any scene.
     var layout: Layout {
         get { controller.layout }
         set {
-            guard newValue != controller.layout else { return }
-            controller.layout = newValue
-            save(newValue, mixer)
+            let l = newValue.dealt(from: [], to: controller.rightHalves, on: mixer)
+            guard l != controller.layout else { return }
+            controller.layout = l
+            save(l.dealt(from: controller.rightHalves, to: [], on: mixer), mixer)
         }
     }
+    var hasStandardLayers: Bool { layout.hasStandardLayers(for: mixer, without: controller.rightHalves) }
+    /// Around every change of layers that comes from the mixer.
+    var aroundLayersMove: (() -> Void) -> Void = { $0() }
     /// Each mixer's layout, once it has been read.
     private var layouts: [MixerModel: Layout] = [:]
     private func layout(of m: MixerModel) -> Layout {
@@ -211,7 +218,7 @@ final class Bridge {
         }
         settings.set(new)
         if moves { useMixer(); connectMixer(); return }
-        controller.layout = layout(of: mixer)
+        controller.layout = layout(of: mixer).dealt(from: [], to: controller.rightHalves, on: mixer)
         controller.lawChoice = faderLaw
         if readsNames != old.setup(mixer).readsNames { readsNames = c.setup(mixer).readsNames } else { onChange() }
     }
@@ -284,6 +291,7 @@ final class Bridge {
         for c in [ErrorCode.mixerUnreachable, .mixerSilent, .mixerBusy, .badAddress, .noAddress, .localNetworkDenied] { clear(c) }
         silentRestarts = 0
         stopNames()                                 // the address may be another mixer's
+        if !controller.rightHalves.isEmpty { aroundLayersMove { controller.pairsHeard([]) } }
         if mixerAddress.isEmpty { link.stop(); report(AppError(.noAddress)) } else { link.start(host: mixerAddress) }
         onChange()
     }

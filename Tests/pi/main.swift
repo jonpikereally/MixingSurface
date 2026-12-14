@@ -183,6 +183,17 @@ do {
     same(sq("keepLR") { $0.on = true; $0.number = 1 }, nil, "page: strip 8 kept"); check(b.layout.keepLROnStrip8 && b.layout.hasStandardLayers(for: .sq), "page: dealt out again")
     same(b.layout.labels["ip9"]?.name, "Kick drum", "page: names stay")
 
+    // Inputs 1 and 2 become a stereo pair on the mixer. Only what's in use changes, never what's saved.
+    func second() -> [String] { [b.layout.layers[0].strips[1], b.configuration.sq.layout.layers[0].strips[1]] }
+    b.controller.pairsHeard([2]); same(second(), ["ip3", "ip2"], "pairs: on one strip, and saved as before")
+    check(page.state().standardLayers && page.state().layers[0].name == "Ip 1-8", "pairs: the page shows them, still as the standard layers")
+    same(sq("strip") { $0.layer = 7; $0.strip = 0; $0.channel = "grp1" }, nil, "pairs: a strip on another layer"); same(second(), ["ip3", "ip2"], "pairs: leaves the inputs alone")
+    check(!page.state().standardLayers && b.configuration.sq.layout.layers[7].strips[0] == "grp1", "pairs: and is saved")
+    let mine = b.configuration; same(sq("restore"), nil, "pairs: restored"); check(page.state().standardLayers && second() == ["ip3", "ip2"], "pairs: to one strip each")
+    b.use(mine); check(second() == ["ip3", "ip2"] && b.layout.layers[7].strips[0] == "grp1", "pairs: a loaded configuration is dealt out too")
+    same(sq("strip") { $0.layer = 0; $0.strip = 0; $0.channel = "ip20" }, nil, "pairs: a strip picked by hand"); same(second(), ["ip3", "ip3"], "pairs: keeps that layer as it was seen")
+    same(sq("restore"), nil, "pairs: restored again"); b.controller.pairsHeard([]); same(second(), ["ip2", "ip2"], "pairs: split again")
+
     // Configurations: save, change, load, and nothing lost on the way.
     let c = page.saved
     same(sq("address") { $0.text = "127.0.0.1" }, nil, "page: address")

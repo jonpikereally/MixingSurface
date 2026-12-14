@@ -185,8 +185,8 @@ fieldset label:has(:focus-visible) { outline: 3px solid var(--accent); outline-o
 footer { margin-top: 18px; color: var(--soft); font-size: 14px }
 footer a { margin-left: 12px }
 .stale main { opacity: .45 }
+@media (max-width: 460px), (min-width: 820px) { .tall { grid-template-columns: minmax(0, 1fr); gap: 4px } }
 @media (max-width: 460px) {
-  .tall { grid-template-columns: minmax(0, 1fr); gap: 4px }
   #ask .actions { flex-direction: column } #ask [value="-1"] { order: 9 }
 }
 @media (min-width: 820px) {

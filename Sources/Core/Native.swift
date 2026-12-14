@@ -271,6 +271,13 @@ struct MixerSnapshot {
         return (0...12).contains(n) && (Int(b[61]) == 12 - n || Int(b[62]) == 12 - n) ? n : nil
     }
 
+    /// SQ: the inputs that are the right half of a stereo pair, from one bit for
+    /// each of the 24 pairs. MIDI never answers for them: the left one has the
+    /// level, mute and balance of both. On the SQ-5 checked, all 24 agreed.
+    var rightHalves: Set<Int> {
+        model == .sq ? Set((0..<24).filter { b[72 + $0 / 8] & 1 << ($0 % 8) != 0 }.map { $0 * 2 + 2 }) : []
+    }
+
     /// By channel id, leaving out channels with neither.
     var labels: [String: Layout.Label] {
         var out: [String: Layout.Label] = [:]

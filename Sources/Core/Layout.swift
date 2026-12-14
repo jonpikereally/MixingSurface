@@ -88,9 +88,35 @@ struct Layout: Codable, Equatable {
         buses: (1...6).map { Bus.aux($0).id } + (1...2).map { Bus.fx($0).id },
         keepLROnStrip8: false)
 
+    /// The SQ's first five layers: every input in order, a stereo pair on one
+    /// strip. `rights` are the pairs' right halves.
+    private static func inputLayers(keepLR: Bool, without rights: Set<Int>) -> [Layer] {
+        let all = (1...48).filter { !rights.contains($0) }, n = keepLR ? 7 : 8
+        return (0..<5).map { i in
+            let some = Array(all.dropFirst(i * n).prefix(n))
+            guard let a = some.first, let z = some.last else { return keepLR ? seven("Custom", []) : eight("Custom", []) }
+            let name = "Ip \(a)-\(rights.contains(z + 1) ? z + 1 : z)", c = some.map { Channel.input($0) }
+            return keepLR ? seven(name, c) : eight(name, c)
+        }
+    }
+
+    /// The same layout after stereo pairs were made or split on the mixer. The
+    /// input layers are dealt out again unless their strips were chosen by hand.
+    /// Saved layouts are always the ones for no pairs.
+    func dealt(from old: Set<Int>, to new: Set<Int>, on m: MixerModel) -> Layout {
+        guard m == .sq, old != new else { return self }
+        for keep in [keepLROnStrip8, !keepLROnStrip8] {
+            let a = Layout.inputLayers(keepLR: keep, without: old), b = Layout.inputLayers(keepLR: keep, without: new)
+            guard layers.count >= a.count, zip(layers, a).allSatisfy({ $0.strips == $1.strips }) else { continue }
+            var l = self
+            for i in a.indices { l.layers[i] = Layer(name: layers[i].name == a[i].name ? b[i].name : layers[i].name, strips: b[i].strips) }
+            return l
+        }
+        return self
+    }
+
     private static let standardSQ: Layout = {
-        func inputs(_ from: Int) -> Layer { seven("Ip \(from)-\(from + 6)", (from...(from + 6)).map { .input($0) }) }
-        return Layout(layers: [inputs(1), inputs(8), inputs(15), inputs(22), inputs(29),
+        return Layout(layers: inputLayers(keepLR: true, without: []) + [
                                seven("FX returns", (1...4).map { .fxReturn($0) }),
                                seven("Aux masters", (1...7).map { .aux($0) }),
                                seven("DCAs", (1...7).map { .dca($0) })],
@@ -99,8 +125,7 @@ struct Layout: Codable, Equatable {
     }()
 
     private static let standardSQ8: Layout = {
-        func inputs(_ from: Int) -> Layer { eight("Ip \(from)-\(from + 7)", (from...(from + 7)).map { .input($0) }) }
-        return Layout(layers: [inputs(1), inputs(9), inputs(17), inputs(25), inputs(33),
+        return Layout(layers: inputLayers(keepLR: false, without: []) + [
                                eight("FX returns", (1...8).map { .fxReturn($0) }),
                                eight("Aux masters", (1...8).map { .aux($0) }),
                                seven("DCAs & LR", (1...7).map { .dca($0) })],
@@ -108,9 +133,10 @@ struct Layout: Codable, Equatable {
                       keepLROnStrip8: false)
     }()
 
-    func hasStandardLayers(for m: MixerModel) -> Bool {
-        layers == Layout.standard(m, keepLROnStrip8: true).layers
-            || layers == Layout.standard(m, keepLROnStrip8: false).layers
+    /// `rights` as in `dealt`.
+    func hasStandardLayers(for m: MixerModel, without rights: Set<Int> = []) -> Bool {
+        let l = dealt(from: rights, to: [], on: m).layers
+        return l == Layout.standard(m, keepLROnStrip8: true).layers || l == Layout.standard(m, keepLROnStrip8: false).layers
     }
 
     func withKeepLROnStrip8(_ keep: Bool, for m: MixerModel, rebank: Bool) -> Layout {
