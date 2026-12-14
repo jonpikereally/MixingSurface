@@ -118,7 +118,7 @@ An app broadcasts `SQ Find` or `CQ Find`, with no zero at the end, to UDP port 5
 
 ### The CQ (a CQ-18T, firmware 1.2.2, 2026-12-13)
 
-Learned from a recording of CQ MixPad for Mac talking to it (`tcpdump`, then picked apart). The app (from 2026-12-13, not published yet) reads names, colours, meters and the settings of inputs, outputs and LR this way, and sends the settings in the table.
+Learned from a recording of CQ MixPad for Mac talking to it (`tcpdump`, then picked apart). The app reads names, colours, meters and the settings of inputs, outputs and LR this way, and sends the settings in the table.
 
 - **Greeting:** `7F 00` with the UDP port for meters, `7F 01` (version), `7F 0B` with 8192 x FF, `7F 0C 02 00`, then `7F 03` for everything. The `0B` is what makes the CQ pass on changes: without it our listener got answers to requests and nothing else; with it, `F7` and `07` messages arrive at once. (The SQ's is `0A`.) A fader moved on the CQ's own screen arrives as `3F 06 0E 07 10`: the first byte differs from MixPad's (`06`), as on the SQ, so match on the second and third only.
 - **One computer at a time, but an iPad can share:** the answer to `0C 02 00` is `0D 01 00`, or `0D 00 00` and a hang-up if it's taken (sometimes only a connection reset). CQ MixPad for Mac was refused while our listener was connected, and the other way round; it says "a maximum of 2 CQ Mixpad connections, or a single editor sync session". **CQ MixPad on an iPad connected and worked while our listener had that place**, and its fader move was passed on to us. What it sends after `0C` hasn't been seen. A phone wasn't tried. The app says MS-209 when it's taken and tries again every 30 seconds.

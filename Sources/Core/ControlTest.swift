@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 
 /// `MixingSurface --sq-control-test <address> <channel id> <control>...`, or
 /// `--cq-control-test`.
@@ -132,7 +137,7 @@ enum ControlTest {
 
     private static func wait(_ s: TimeInterval, _ done: () -> Bool) {
         let end = Date().addingTimeInterval(s)
-        while Date() < end, !done() { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02)) }
+        while Date() < end, !done() { _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02)) }
     }
 
     private static func fail(_ e: AppError?) -> Never {

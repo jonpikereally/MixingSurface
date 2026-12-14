@@ -3,11 +3,11 @@ import AppKit
 /// Settings: the mixer's address, what each strip controls on each layer, and
 /// what the SELECT and SOLO buttons do. Changes apply and save as they're made.
 final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDelegate {
-    private let bridge: Bridge, picker: MixerPicker
+    private let bridge: Bridge, picker: MixerPicker, configurations: ConfigurationsMenu
     private let mixer = NSPopUpButton(), mixerNote = NSTextField(labelWithString: ""), namesNote = NSTextField(labelWithString: "")
     private let address = NSTextField(), channel = NSPopUpButton(), law = NSPopUpButton()
     private let layerPicker = NSPopUpButton(), layerName = NSTextField()
-    private let keepLR = NSButton(checkboxWithTitle: "Always keep Master LR on strip 8 (banks of 7)", target: nil, action: nil)
+    private let keepLR = NSButton(checkboxWithTitle: Layout.keepLRTitle, target: nil, action: nil)
     private let keepLRNote = NSTextField(labelWithString: "")
     private let stripsNote = NSTextField(labelWithString: "")
     private let pinnedLRBadge = NSTextField(labelWithString: "🔒 Master LR (pinned)")
@@ -18,8 +18,8 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     private let softKeys = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let presence = NSPopUpButton()
 
-    init(bridge: Bridge, picker: MixerPicker) {
-        self.bridge = bridge; self.picker = picker
+    init(bridge: Bridge, picker: MixerPicker, configurations: ConfigurationsMenu) {
+        self.bridge = bridge; self.picker = picker; self.configurations = configurations
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 600),
                          styleMask: [.titled, .closable], backing: .buffered, defer: true)
         w.title = "MixingSurface Settings"
@@ -109,12 +109,14 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         stack.addArrangedSubview(metersNote)
         softKeys.target = self; softKeys.action = #selector(softKeysChanged)
         stack.addArrangedSubview(softKeys)
-        stack.addArrangedSubview(label("Left off, they solo (PAFL / Listen) the strip's channel. Check what your SoftKeys do before turning this on: one that recalls a scene would do it from a SOLO button.", small: true))
+        stack.addArrangedSubview(label(MixerModel.softKeysNote, small: true))
         presence.addItems(withTitles: AppPresence.allCases.map(\.title))
         presence.target = self; presence.action = #selector(presenceChanged)
         stack.addArrangedSubview(NSStackView(views: [label("Show app in"), presence]))
         let reset = NSButton(title: "Restore Standard Layers…", target: self, action: #selector(restore))
-        stack.addArrangedSubview(reset)
+        let saved = NSButton(title: "Configurations ▾", target: self, action: #selector(showConfigurations(_:)))
+        saved.toolTip = "Save everything that's set now under a name, or load one you saved."
+        stack.addArrangedSubview(NSStackView(views: [reset, saved]))
         return stack
     }
 
@@ -133,20 +135,13 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
             p.addItem(withTitle: "Nothing"); p.lastItem?.representedObject = ""
             for b in m.buses { p.addItem(withTitle: "Sends to " + m.busName(b)); p.lastItem?.representedObject = b.id }
         }
-        softKeys.title = "SOLO buttons press the mixer's SoftKeys 1–\(m.softKeys)"
-        mixerNote.stringValue = m == .sq
-            ? "The channel and fader law are on the SQ under Utility → General → MIDI."
-            : "The CQ always uses MIDI channel 1. Leave the fader law on Automatic, which means audio taper on a CQ."
-        meters.title = "Show the \(m.name)'s levels on the Extender's meters"
-        metersNote.stringValue = m == .sq
-            ? "For inputs, auxes, FX returns and LR, before the fader. The Extender uses one of the mixer's app connections while it's plugged in, for this, solo, selecting and opening a channel."
-            : "For inputs (before the fader), outputs, FX returns and LR."
-        stripsNote.stringValue = "A name and colour belong to the channel, so they follow it to every layer. The display shows 7 characters. REC 1–8 pick the layer. "
-            + (m.selects ? "SELECT selects the channel on the \(m.name). Hold it for half a second to put that bus's sends on the faders, with its master on the LR strip; hold it again for the main mix."
-                : "SELECT puts that bus's sends on the faders, with its master on the LR strip; press it again for the main mix.")
-        readNames.title = m == .sq ? "Read channel names and colours from the SQ" : "Use the CQ's names, meters, solo and channel settings"
-        namesNote.stringValue = "Uses the mixer's own protocol, which Allen & Heath doesn't document. Names you type here win." + (m == .sq ? ""
-            : " While the Extender is plugged in, CQ MixPad can't connect from a computer. On an iPad it still can.")
+        softKeys.title = m.softKeysTitle
+        mixerNote.stringValue = m.mixerNote
+        meters.title = m.metersTitle
+        metersNote.stringValue = m.metersNote
+        stripsNote.stringValue = m.stripsNote
+        readNames.title = m.readNamesTitle
+        namesNote.stringValue = m.readNamesNote
         channel.isEnabled = m.fixedMIDIChannel == nil
     }
 
@@ -171,9 +166,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         }
         layerPicker.selectItem(at: picked)
         keepLR.state = bridge.layout.keepLROnStrip8 ? .on : .off
-        keepLRNote.stringValue = bridge.layout.keepLROnStrip8
-            ? "Strip 8 is locked to Master LR on every layer (and becomes the bus master in Sends on Faders)."
-            : "All 8 strips can be assigned independently on each layer."
+        keepLRNote.stringValue = bridge.layout.keepLRNote
         refreshLayer()
         readNames.state = bridge.readsNames ? .on : .off
         meters.state = bridge.showsMeters ? .on : .off
@@ -217,6 +210,14 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     @objc private func findMixers(_ b: NSButton) {
         window?.makeFirstResponder(nil)
         picker.menu().popUp(positioning: nil, at: NSPoint(x: 0, y: b.isFlipped ? b.bounds.maxY + 4 : -4), in: b)
+    }
+    /// The same list as Configurations in the menu.
+    @objc private func showConfigurations(_ b: NSButton) {
+        window?.makeFirstResponder(nil)             // what's being typed belongs to the one in use
+        configurations.refresh { [weak self, weak b] in
+            guard let self, let b, b.window?.isVisible == true else { return }
+            outsideMainQueue { self.configurations.menu().popUp(positioning: nil, at: NSPoint(x: 0, y: b.isFlipped ? b.bounds.maxY + 4 : -4), in: b) }
+        }
     }
     @objc private func mixerSettingChanged() {
         bridge.midiChannel = channel.indexOfSelectedItem + 1
@@ -294,10 +295,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         a.informativeText = "All 8 layers (in banks of \(bridge.layout.keepLROnStrip8 ? 7 : 8)) and the SELECT buttons go back to how they started. Channel names and colours are kept."
         a.addButton(withTitle: "Restore"); a.addButton(withTitle: "Cancel")
         guard a.runModal() == .alertFirstButtonReturn else { return }
-        var l = Layout.standard(bridge.mixer, keepLROnStrip8: bridge.layout.keepLROnStrip8)
-        l.labels = bridge.layout.labels
-        l.soloPressesSoftKeys = bridge.layout.soloPressesSoftKeys
-        bridge.layout = l
+        bridge.layout = bridge.layout.restored(for: bridge.mixer)
         refresh()
     }
 }

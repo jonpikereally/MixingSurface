@@ -735,6 +735,55 @@ do {    // layout file
     pb.appPresence = .dock; same(pb.appPresence, .dock, "presence: persists dock"); same(presenceNotified, 2, "presence: notifies dock")
     if let prevPresence { UserDefaults.standard.set(prevPresence, forKey: "appPresence") } else { UserDefaults.standard.removeObject(forKey: "appPresence") }
 }
+final class MemoryStore: SettingsStore {
+    var values: [String: Any] = [:]
+    func string(forKey k: String) -> String? { values[k] as? String }
+    func integer(forKey k: String) -> Int { values[k] as? Int ?? 0 }
+    func object(forKey k: String) -> Any? { values[k] }
+    func set(_ v: Any?, forKey k: String) { values[k] = v }
+    func set(_ new: [String: Any?]) { for (k, v) in new { values[k] = v } }
+}
+do {    // configurations: the file, and the Mac's menu. Loading one is tested with the Raspberry Pi's parts.
+    func wait(_ s: TimeInterval, until done: () -> Bool) {
+        let end = Date().addingTimeInterval(s)
+        while Date() < end, !done() { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
+    }
+    for (typed, want) in [("Wedding", "Wedding"), ("  A/B: c\\d\n ", "A-B- c-d"), ("../../x", "-..-x"), (".hidden", "hidden"), ("", nil), (" .. ", nil), (String(repeating: "é", count: 90), String(repeating: "é", count: 60))] as [(String, String?)] {
+        same(Configuration.name(typed), want, "configurations: the name \(typed.prefix(12))")
+    }
+    var l = Layout.standard(.sq); l.labels = ["ip1": .init(name: " Vox\n ", colour: 1), "ip2": .init(name: "", colour: 70), "nope": .init(name: "x", colour: nil)]
+    let store = MemoryStore(); store.values = ["mixer": "sq", "mixerAddress": "10.0.0.5", "faderLaw-cq": "linear", "readsNames": false]
+    let b = Bridge(store), mine = b.configuration
+    check(mine.mixer == .sq && mine.sq.address == "10.0.0.5" && mine.cq.address == "" && mine.midiChannel == 1 && mine.sq.faderLaw == nil && mine.cq.faderLaw == .linear && !mine.sq.readsNames && mine.cq.readsNames, "configurations: what's set is in it")
+    do {
+        var c = mine; c.sq.layout = l
+        let back = try Configuration.read(c.data)
+        same(back.sq.layout.labels, ["ip1": .init(name: "Vox", colour: 1), "ip2": .init(name: "", colour: nil)], "configurations: tidied when it's read")
+        same(try Configuration.read(mine.data), mine, "configurations: the same when it's read back")
+        do { _ = try Configuration.read(Data(count: Configuration.biggest + 1)); check(false, "configurations: too big") } catch { same((error as? AppError)?.code, .configurationUnreadable, "configurations: too big is MS-506") }
+        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory()).appendingPathComponent("ms-configurations-\(UUID().uuidString)")
+        let saved = Configurations(b, folder: dir), menu = ConfigurationsMenu(saved, bridge: b), m = menu.menu()
+        func rows() -> [String] { menu.menuNeedsUpdate(m); return m.items.map(\.title) }
+        let rest = ["", "Save Configuration…", "Load from File…", "Show in Finder"]
+        same(rows(), ["None saved yet"] + rest, "configurations: the menu, empty")
+        var done = 0
+        saved.save(as: "Café") { check($0 == nil, "configurations: saved"); done += 1 }
+        saved.save(as: "another") { check($0 == nil, "configurations: saved again"); done += 1 }
+        wait(3) { done == 2 }
+        try Data("{oops".utf8).write(to: dir.appendingPathComponent("Broken.json"))
+        try Data("x".utf8).write(to: dir.appendingPathComponent("Notes.txt"))
+        saved.refresh { done += 1 }; wait(3) { done == 3 }
+        same(rows(), ["another", "Broken", "Café"] + rest, "configurations: the menu lists them"); same(m.items.prefix(3).map(\.state), [.on, .off, .off], "configurations: and ticks the last one")
+        check(saved.has("CAFÉ") && saved.has("cafe\u{301}") && !saved.has("Notes"), "configurations: the same name however it's typed")
+        store.values["midiChannel"] = 9
+        same(rows().first, "another  (changed since)", "configurations: says it was changed"); same(m.items.first?.state, .mixed, "configurations: with a dash")
+        same(m.items.first?.toolTip, "Load this one: SQ at 10.0.0.5", "configurations: says which mixer")
+        var code: ErrorCode?; saved.load("Broken") { code = $0?.code; done += 1 }; wait(3) { done == 4 }
+        same(code, .configurationUnreadable, "configurations: a damaged one is MS-506"); same(b.midiChannel, 9, "configurations: and nothing changed")
+        check(!saved.has(Configurations.before), "configurations: nothing to keep either")
+        try? FileManager.default.removeItem(at: dir)
+    } catch { check(false, "configurations: \(error)") }
+}
 do {    // the SQ's own protocol: framing, connecting, reading
     let stream = hex("F7 07 07 0C 00 00 01 00 7F 02 03 00 00 00 04 01 06 7F 19 00 00 00 00")
     for step in [1, 3, 23] {

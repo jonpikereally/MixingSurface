@@ -1,7 +1,7 @@
 import Foundation
 
 /// What the strips and buttons control. Saved as JSON in
-/// ~/Library/Application Support/MixingSurface, one file per mixer family:
+/// `Platform.data`, one file per mixer family:
 /// layout.json for the SQ and layout-cq.json for the CQ.
 struct Layout: Codable, Equatable {
     struct Layer: Codable, Equatable {
@@ -149,10 +149,7 @@ struct Layout: Codable, Equatable {
 }
 
 enum LayoutStore {
-    static var folder: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/MixingSurface", isDirectory: true)
-    }
+    static var folder: URL { Platform.data }
     static func file(_ m: MixerModel) -> URL { folder.appendingPathComponent(m == .sq ? "layout.json" : "layout-cq.json") }
 
     static func load(_ m: MixerModel, from url: URL? = nil) throws -> Layout {
@@ -165,21 +162,15 @@ enum LayoutStore {
     static func save(_ layout: Layout, _ m: MixerModel, to url: URL? = nil) throws {
         let url = url ?? file(m)
         do {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             let e = JSONEncoder()
             e.outputFormatting = [.prettyPrinted, .sortedKeys]
-            // Written beside the old file, then swapped in, so a crash can't leave half a layout.
-            let new = url.appendingPathExtension("new")
-            try e.encode(layout).write(to: new)
-            guard rename(new.path, url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            try SafeFile.write(e.encode(layout), to: url)
         } catch { throw AppError(.layoutNotSaved, "\(url.path): \(error.localizedDescription)") }
     }
 
     /// Keeps a file that couldn't be read, so saving a new layout doesn't destroy it.
     static func setAside(_ m: MixerModel, _ url: URL? = nil) {
         let url = url ?? file(m)
-        let old = url.deletingPathExtension().appendingPathExtension("unreadable.json")
-        try? FileManager.default.removeItem(at: old)
-        try? FileManager.default.moveItem(at: url, to: old)
+        SafeFile.setAside(url)
     }
 }

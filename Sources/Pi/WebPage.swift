@@ -1,0 +1,519 @@
+/// The settings page, inside the program so there's nothing to install beside it.
+/// It's an ordinary page: it asks for /state every 2 seconds and sends one change
+/// at a time to /change. Text from the mixer only ever goes in as text.
+enum WebPage {
+static let html = #"""
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#121416">
+<title>MixingSurface settings</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/page.css">
+</head>
+<body>
+<header>
+  <h1>MixingSurface</h1>
+  <p id="status" aria-live="polite">Connecting…</p>
+</header>
+<noscript><p class="problem">This page needs JavaScript.</p></noscript>
+<main hidden id="main">
+  <div id="problems" aria-live="polite"></div>
+
+  <section id="configurations" aria-labelledby="configurations-h">
+    <h2 id="configurations-h">Configurations</h2>
+    <div id="saved"></div>
+    <div class="pair">
+      <button id="save" type="button">Save…</button>
+      <button id="open" type="button">Load from file…</button>
+    </div>
+    <input id="file" type="file" accept=".json,application/json" hidden>
+  </section>
+
+  <section id="mixer" aria-labelledby="mixer-h">
+    <h2 id="mixer-h">Mixer</h2>
+    <div class="pair" role="group" aria-label="Format">
+      <button id="sq" type="button">SQ</button>
+      <button id="cq" type="button">CQ</button>
+    </div>
+    <div class="row tall">
+      <label for="address">IP address</label>
+      <span class="with"><input id="address" inputmode="decimal" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="15" placeholder="192.168.1.60"><button id="connect" type="button">Connect</button></span>
+    </div>
+    <button id="find" type="button" class="wide">Find mixers</button>
+    <div id="found" aria-live="polite"></div>
+    <div class="row"><label for="midi">MIDI channel</label><select id="midi"></select></div>
+    <div class="row"><label for="law">NRPN fader law</label><select id="law"><option value="automatic">Automatic</option><option value="linear">Linear taper</option><option value="audio">Audio taper</option></select></div>
+    <p class="note" id="mixer-note"></p>
+  </section>
+
+  <section id="faders" aria-labelledby="faders-h">
+    <h2 id="faders-h">Layers</h2>
+    <div id="layers" role="group" aria-label="Layer"></div>
+    <div class="row"><label for="layer-name">Layer name</label><input id="layer-name" maxlength="40" autocomplete="off"></div>
+    <div id="strips"></div>
+    <p class="note">Tap a strip to change it.</p>
+    <label class="switch"><input type="checkbox" id="keep-lr"><span id="keep-lr-t"></span></label>
+    <p class="note" id="keep-lr-note"></p>
+    <details><summary>How names, colours and SELECT work</summary><p class="note" id="strips-note"></p></details>
+    <button id="restore" type="button" class="wide">Restore standard layers…</button>
+  </section>
+
+  <section id="options" aria-labelledby="options-h">
+    <h2 id="options-h">Options</h2>
+    <label class="switch"><input type="checkbox" id="names"><span id="names-t"></span></label>
+    <p class="note" id="names-note"></p>
+    <label class="switch"><input type="checkbox" id="meters"><span id="meters-t"></span></label>
+    <p class="note" id="meters-note"></p>
+    <label class="switch"><input type="checkbox" id="soft-keys"><span id="soft-keys-t"></span></label>
+    <p class="note" id="soft-keys-note"></p>
+  </section>
+
+  <section id="tools" aria-labelledby="tools-h">
+    <h2 id="tools-h">Extender and connection</h2>
+    <div class="row tall"><label for="port">Extender port</label><select id="port"></select></div>
+    <button id="reconnect" type="button" class="wide">Reconnect</button>
+    <p class="note">Reopens the connections to the mixer and the Extender. No levels are sent to the mixer.</p>
+    <button id="resend" type="button" class="wide">Resend everything to the Extender</button>
+    <p class="note">Redraws the displays and lights, and puts the motors back on the mixer's levels.</p>
+    <details id="log-box"><summary>Log</summary><pre id="log" tabindex="0"></pre><button id="copy-log" type="button">Copy log</button></details>
+  </section>
+</main>
+<footer><span id="version"></span> <a id="error-list" target="_blank" rel="noreferrer">Error list</a></footer>
+
+<dialog id="strip" aria-labelledby="strip-h">
+  <form method="dialog">
+    <h2 id="strip-h"></h2>
+    <p id="strip-locked" class="note" hidden>This strip is kept for Master LR.</p>
+    <div class="row" id="strip-channel-row"><label for="strip-channel">Controls</label><select id="strip-channel"></select></div>
+    <div class="row"><label for="strip-name">Display name</label><input id="strip-name" maxlength="40" autocomplete="off"></div>
+    <fieldset id="strip-colours"><legend>Colour</legend><div></div></fieldset>
+    <div class="row"><label for="strip-bus">SELECT button</label><select id="strip-bus"></select></div>
+    <p class="note">The SELECT button is the same on every layer.</p>
+    <div class="actions"><button value="cancel" formnovalidate>Cancel</button><button value="save" class="main">Save</button></div>
+  </form>
+</dialog>
+<dialog id="save-as" aria-labelledby="save-as-h">
+  <form method="dialog">
+    <h2 id="save-as-h">Save configuration</h2>
+    <p class="note">Saves the mixer, its address and options, and the layers, names and colours for both SQ and CQ. It never includes levels or anything else that’s on the mixer.</p>
+    <div class="row tall"><label for="save-name">Name</label><input id="save-name" maxlength="60" autocomplete="off" placeholder="The venue or the band"></div>
+    <div class="actions"><button value="cancel" formnovalidate>Cancel</button><button value="save" class="main">Save</button></div>
+  </form>
+</dialog>
+<dialog id="ask" aria-labelledby="ask-h"><form method="dialog"><h2 id="ask-h"></h2><p id="ask-text"></p><div class="actions" id="ask-buttons"></div></form></dialog>
+<div id="toast" role="alert" hidden></div>
+<script src="/page.js"></script>
+</body>
+</html>
+"""#
+
+static let css = #"""
+:root { color-scheme: dark; --ground: #121416; --panel: #1c1f23; --raised: #2a2e34; --line: #3a3f47; --ink: #f1f3f5; --soft: #adb4bd; --accent: #7cc7ff; --bad: #ff8f85; --good: #62dd8c }
+* { box-sizing: border-box; min-width: 0 }
+[hidden] { display: none !important }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100% }
+body { margin: 0 auto; max-width: 1080px; padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); background: var(--ground); color: var(--ink); font: 16px/1.45 -apple-system, system-ui, "Segoe UI", Roboto, sans-serif; overflow-x: clip }
+h1 { margin: 0; font-size: 24px; line-height: 1.1 }
+h2 { margin: 0 0 12px; font-size: 19px; line-height: 1.2 }
+p { margin: 0 }
+header { margin-bottom: 16px }
+#status { margin-top: 6px; color: var(--soft) }
+#status b { font-weight: 600; color: var(--ink) }
+#status i { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 50%; background: var(--bad) }
+#status i.on { background: var(--good) }
+#status span { display: inline-block; margin-right: 16px }
+main { display: grid; gap: 16px }
+section { padding: 16px; border-radius: 14px; background: var(--panel) }
+.row { display: grid; grid-template-columns: minmax(0, 8.5em) minmax(0, 1fr); align-items: center; gap: 10px; margin-block: 10px }
+.with { display: flex; gap: 8px }
+.with input { flex: 1 }
+.note { margin: 4px 0 14px; color: var(--soft); font-size: 14px }
+button, input, select { min-height: 44px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); color: inherit; font: inherit }
+input, select { width: 100%; padding: 0 12px }
+button { padding: 8px 14px; cursor: pointer }
+button.wide { display: block; width: 100%; margin-block: 10px }
+button.main { border-color: var(--accent); background: var(--accent); color: #08131c; font-weight: 600 }
+button:disabled, input:disabled, select:disabled { opacity: .5; cursor: default }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px }
+a { color: var(--accent) }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px }
+[aria-pressed=true] { border-color: var(--accent); background: #1d3a4f; font-weight: 600 }
+#found:not(:empty) { margin-bottom: 12px }
+#saved:not(:empty) { margin-bottom: 12px }
+#found button, #saved button { display: flex; justify-content: space-between; gap: 12px; width: 100%; margin-top: 8px; text-align: left; overflow-wrap: anywhere }
+#saved button { flex-wrap: wrap; gap: 0 12px }
+#saved button:first-child { margin-top: 0 }
+#found button span:last-child, #saved button span:last-child { flex: none; color: var(--soft) }
+#layers { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px }
+#layers button { padding: 6px 4px; font-size: 13px; line-height: 1.25; overflow: hidden; text-overflow: ellipsis }
+#layers b { display: block; font-size: 17px }
+#layers .now b::after { content: ""; display: inline-block; width: 8px; height: 8px; margin-left: 6px; border-radius: 50%; background: var(--good); vertical-align: 2px }
+#strips { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 14px 0 6px }
+#strips button { display: grid; gap: 6px; padding: 8px 6px; text-align: center }
+#strips small { color: var(--soft); font-size: 13px; line-height: 1.25; overflow-wrap: anywhere }
+#strips b { display: grid; place-content: center; height: 52px; border-radius: 6px; font: 600 15px/1.2 ui-monospace, Menlo, Consolas, monospace; white-space: pre; overflow: hidden }
+.c0 { background: #08090a; color: #7d848d } .c1 { background: #ff5a4f; color: #1c0302 } .c2 { background: #4fdd70; color: #03170a } .c3 { background: #ffe04a; color: #1c1700 }
+.c4 { background: #6f97ff; color: #030a20 } .c5 { background: #f573e0; color: #210019 } .c6 { background: #55e1ee; color: #021a1d } .c7 { background: #f4f6f8; color: #111 }
+.switch { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 12px; min-height: 44px; cursor: pointer }
+.switch input { appearance: none; position: relative; width: 50px; min-height: 30px; height: 30px; margin: 0; padding: 0; border-radius: 15px }
+.switch input::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: var(--soft); transition: left .15s }
+.switch input:checked { border-color: var(--accent); background: var(--accent) }
+.switch input:checked::after { left: 23px; background: #08131c }
+summary { min-height: 44px; padding-top: 10px; cursor: pointer; color: var(--accent) }
+pre { max-height: 300px; margin: 0 0 10px; padding: 10px; overflow: auto; border-radius: 8px; background: #08090a; font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere }
+.problem { padding: 14px 16px; border: 1px solid var(--bad); border-radius: 14px; background: #33191a }
+.problem + .problem { margin-top: 10px }
+.problem p { margin-bottom: 8px; overflow-wrap: anywhere }
+.problem div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px }
+#toast { position: fixed; z-index: 9; inset: auto 12px max(12px, env(safe-area-inset-bottom)); max-width: 620px; margin: auto; box-shadow: 0 8px 30px #000a }
+dialog { width: min(480px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 18px; overflow: auto; border: 1px solid var(--line); border-radius: 18px; background: var(--panel); color: var(--ink) }
+dialog::backdrop { background: #000a }
+fieldset { margin: 14px 0; padding: 0; border: 0 }
+legend { margin-bottom: 8px; padding: 0 }
+fieldset div { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px }
+fieldset label { position: relative; display: grid; place-content: center; min-height: 44px; border-radius: 10px; font-size: 15px; cursor: pointer }
+fieldset label.auto { border: 1px solid var(--line); background: var(--raised); text-align: center; line-height: 1.15 }
+fieldset .c0 { border: 1px solid var(--line) }
+fieldset input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer }
+fieldset label:has(:checked) { outline: 3px solid var(--ink); outline-offset: 2px }
+fieldset label:has(:focus-visible) { outline: 3px solid var(--accent); outline-offset: 2px }
+.actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 18px }
+footer { margin-top: 18px; color: var(--soft); font-size: 14px }
+footer a { margin-left: 12px }
+.stale main { opacity: .45 }
+@media (max-width: 460px) {
+  .tall { grid-template-columns: minmax(0, 1fr); gap: 4px }
+  #ask .actions { flex-direction: column } #ask [value="-1"] { order: 9 }
+}
+@media (min-width: 820px) {
+  main { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: start }
+  main { grid-template-rows: auto auto auto auto 1fr }
+  #problems { grid-area: 1 / 1 / 2 / -1 } #problems:empty { display: none }
+  #configurations { grid-area: 2 / 1 } #mixer { grid-area: 3 / 1 } #options { grid-area: 4 / 1 } #tools { grid-area: 5 / 1; align-self: start }
+  #faders { grid-area: 2 / 2 / span 4; align-self: start }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important } }
+"""#
+
+static let js = #"""
+'use strict';
+const $ = id => document.getElementById(id);
+let s = null;               // what the Raspberry Pi said last
+let said = '';              // the same, as text, to see whether anything changed
+let layer = null;           // the layer being looked at
+let turn = 0, misses = 0, timer = 0, editing = null;
+
+function el(tag, set = {}, ...inside) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(set)) k in e ? e[k] = v : e.setAttribute(k, v);
+  e.append(...inside);
+  return e;
+}
+
+// Talking to the Raspberry Pi
+
+async function ask(change) {
+  const mine = ++turn, stop = new AbortController(), late = setTimeout(() => stop.abort(), 5000);
+  clearTimeout(timer);
+  let heard = null;
+  try {
+    const r = await fetch(change ? '/change' : '/state', change
+      ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change), signal: stop.signal }
+      : { signal: stop.signal });
+    if (r.ok) heard = await r.text();
+    else if (change && s) toast(s.notMade, change.what + ': ' + r.status);
+    misses = r.ok || change ? 0 : misses + 1;
+  } catch { misses = change ? 3 : misses + 1 }
+  clearTimeout(late);
+  const news = heard !== null && (change || heard !== said) ? JSON.parse(heard) : null;
+  if (change && news?.refused) toast(news.refused);
+  if (mine !== turn) return;                    // something newer is on its way
+  if (news) { said = heard; s = news; show() }
+  offline(misses > 1);
+  if (!document.hidden) timer = setTimeout(ask, s && s.searching ? 400 : misses ? 1000 : 2000);
+}
+const set = (what, more) => ask({ what, mixer: s.mixer, ...more });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) ask() });
+
+let away = false;
+function offline(yes) {
+  if (yes === away) return;                     // said once, not every second
+  away = yes;
+  document.body.classList.toggle('stale', yes);
+  if (yes) {
+    $('status').textContent = 'No answer from the Raspberry Pi. Trying again…';
+    if (s) { toast(s.noAnswer); $('toast').dataset.away = 1 }
+    return;
+  }
+  if ($('toast').dataset.away) $('toast').hidden = true;
+  drawn.delete('status'); show();
+}
+
+// Problems
+
+function problem(p, more) {
+  const details = more ? p.details.replace(/^Details: .*$/m, () => 'Details: ' + more) : p.details;
+  const tip = 'Look this error code up on the MixingSurface error list: ' + s.errorList;
+  return el('div', { className: 'problem', title: tip },
+    el('p', {}, el('strong', {}, p.summary), ' ' + p.hint),
+    el('div', {}, el('span', {}, 'Error code: ' + p.code),
+      el('button', { type: 'button', onclick: e => copy(details, e.currentTarget) }, 'Copy Error Details'),
+      el('a', { href: s.errorList, target: '_blank', rel: 'noreferrer' }, 'Error list')));
+}
+function toast(p, more) {
+  const t = $('toast'), box = problem(p, more);
+  delete t.dataset.away;
+  box.lastChild.append(el('button', { type: 'button', onclick: () => { t.hidden = true } }, 'Close'));
+  t.replaceChildren(box);
+  t.hidden = false;
+}
+// The page isn't on https, so browsers leave out the newer way to copy.
+function copy(text, button) {
+  const box = el('textarea', { value: text, readOnly: true }), was = button.dataset.was || button.textContent;
+  button.dataset.was = was;
+  button.after(box);
+  box.select(); box.setSelectionRange(0, text.length);
+  let ok = false;
+  try { ok = document.execCommand('copy') } catch { }
+  box.remove();
+  button.textContent = ok ? 'Copied' : 'Couldn’t copy';
+  setTimeout(() => { button.textContent = was }, 1500);
+}
+
+// Drawing. Only what changed is touched, and never a field that's in use.
+
+const drawn = new Map();
+function redo(id, data, draw) {
+  const t = JSON.stringify(data);
+  if (drawn.get(id) === t) return;
+  drawn.set(id, t);
+  // A keyboard user stays on the button they were on.
+  const box = $(id), was = [...box.querySelectorAll('button')].indexOf(document.activeElement);
+  box.replaceChildren(...draw());
+  if (was >= 0) box.querySelectorAll('button')[was]?.focus();
+}
+// Tapping a button on an iPhone leaves the field that was in use as it is. What
+// was typed there belongs to what was on screen, so it's sent before that changes.
+function leave() { if (document.activeElement?.matches('input:not([type=checkbox]), select')) document.activeElement.blur() }
+const busy = e => document.activeElement === e;
+function put(id, value) { const e = $(id); if (!busy(e) && e.value !== value) e.value = value }
+function tick(id, on, words, note) {
+  $(id).checked = on; $(id + '-t').textContent = words; $(id + '-note').textContent = note;
+}
+const options = list => list.map(([value, text]) => el('option', { value }, text));
+const channel = id => s.channels.find(c => c.id === id);
+const at = (l, i) => s.keepLR && i === 7 ? 'lr' : s.layers[l].strips[i];
+const nameOf = c => s.labels[c.id]?.name || c.mixerName || c.name;
+const colourOf = c => s.labels[c.id]?.colour ?? c.mixerColour ?? 7;
+
+function show() {
+  if (layer === null) layer = s.layer;
+  $('main').hidden = false;
+  redo('status', [s.online, s.mixerName, s.law, s.extender, s.sends, s.layer, s.layers[s.layer]?.name], () => [
+    el('span', {}, el('i', { className: s.online ? 'on' : '' }), el('b', {}, s.mixerName), s.online ? ` connected, ${s.law} taper` : ' not connected'),
+    el('span', {}, el('i', { className: s.extender ? 'on' : '' }), el('b', {}, 'Extender'), s.extender ? ` connected, layer ${s.layer + 1}${s.sends ? ', sends to ' + s.sends : ''}` : ' not connected')]);
+  redo('problems', s.problems, () => s.problems.map(p => problem(p)));
+
+  for (const m of ['sq', 'cq']) $(m).setAttribute('aria-pressed', s.mixer === m);
+  put('address', s.address);
+  $('find').disabled = s.searching;
+  $('find').textContent = s.searching ? 'Searching…' : 'Find mixers';
+  redo('found', [s.found, s.searching, s.searchProblem, s.mixer, s.address], found);
+  redo('midi', 1, () => options(Array.from({ length: 16 }, (_, i) => [i + 1, i + 1])));
+  put('midi', String(s.midiChannel));
+  $('midi').disabled = s.midiChannelFixed;
+  put('law', s.lawChoice);
+  $('mixer-note').textContent = s.words.mixer;
+
+  redo('saved', s.configurations, configurations);
+
+  redo('layers', [s.layers.map(l => l.name), layer, s.layer, !!s.extender], () => s.layers.map((l, i) =>
+    el('button', { type: 'button', className: s.extender && i === s.layer ? 'now' : '', 'aria-pressed': i === layer, title: s.extender && i === s.layer ? 'On the Extender now' : '',
+      onclick: () => { leave(); layer = i; show() } }, el('b', {}, i + 1), l.name)));
+  put('layer-name', s.layers[layer].name);
+  redo('strips', [layer, s.layers[layer], s.keepLR, s.labels, s.channels, s.buses], strips);
+  tick('keep-lr', s.keepLR, s.words.keepLR, s.words.keepLRNote);
+  $('strips-note').textContent = s.words.strips;
+
+  tick('names', s.readsNames, s.words.readNames, s.words.readNamesNote);
+  tick('meters', s.showsMeters, s.words.meters, s.words.metersNote);
+  $('meters').disabled = !s.metersAllowed;
+  tick('soft-keys', s.softKeys, s.words.softKeys, s.words.softKeysNote);
+
+  const ports = [...new Set([...s.extenderPorts, ...(s.extenderPort ? [s.extenderPort] : [])])];
+  if (!busy($('port'))) redo('port', ports, () => options([['', 'Automatic'], ...ports.map(p => [p, p])]));
+  put('port', s.extenderPort);
+  $('version').textContent = `MixingSurface ${s.version}, built ${s.built}`;
+  $('error-list').href = s.errorList;
+}
+
+function found() {
+  const mine = s.found.filter(f => f.mixer === s.mixer), others = s.found.length - mine.length, other = s.mixer === 'sq' ? 'CQ' : 'SQ';
+  const rows = mine.map(f => el('button', { type: 'button', 'aria-pressed': f.address === s.address, onclick: () => use(f.address, f.name) },
+    el('span', {}, f.name), el('span', {}, f.address)));
+  if (s.searchProblem) rows.push(problem(s.searchProblem));
+  else if (!s.searching && searched && !mine.length) rows.push(el('p', { className: 'note' }, `No ${s.mixerName} found on this network.`));
+  if (others) rows.push(el('p', { className: 'note' }, `${others === 1 ? 'A ' + other : others + ' ' + other + ' mixers'} also found: choose ${other} above.`));
+  return rows;
+}
+let searched = false;
+
+function strips() {
+  return Array.from({ length: 8 }, (_, i) => {
+    const c = channel(at(layer, i)), bus = s.busNames.find(b => b.id === s.buses[i]);
+    const tile = el('b', { className: 'c' + (c ? colourOf(c) : 0) }, c ? nameOf(c).slice(0, 7) : '');
+    return el('button', { type: 'button', 'aria-label': `Strip ${i + 1}: ${c ? nameOf(c) : 'nothing'}`, onclick: () => edit(i) },
+      el('small', {}, i + 1 + (s.keepLR && i === 7 ? ' locked' : '')), tile, el('small', {}, c ? c.name : 'Nothing'), el('small', {}, bus ? 'Sends: ' + bus.name : 'No sends'));
+  });
+}
+
+// Saved configurations
+
+function configurations() {
+  if (!s.configurations.length) return [el('p', { className: 'note' }, 'Nothing saved yet. Set everything up the way you like it, then save it under a name.')];
+  return s.configurations.map(c => el('button', { type: 'button', 'aria-pressed': c.current, onclick: () => pick(c) },
+    el('span', {}, c.name + (c.changed ? ' (changed since)' : '')), el('span', {}, c.mixer ? [c.mixer, c.address].filter(Boolean).join(', ') : 'Can’t be read')));
+}
+async function pick(c) {
+  leave();
+  const text = c.leaves ? `If you load it, the Extender stops controlling the ${s.mixerName} at ${s.address} and connects to ${c.address || 'nothing yet'} instead. The ${s.mixerName}’s mix stays as it is.`
+    : 'Loading it replaces what’s set now. Anything you haven’t saved is kept as “Before last load”.';
+  const n = await choose(c.name, text, ['Load', 'Download', 'Delete']);
+  if (n === 0) ask({ what: 'loadConfiguration', name: c.name });
+  if (n === 1) el('a', { href: '/configurations/' + encodeURIComponent(c.name), download: c.name + '.json' }).click();
+  if (n === 2 && await choose(`Delete “${c.name}”?`, 'The saved copy is deleted for good. What’s set now stays as it is.', ['Delete']) === 0) ask({ what: 'removeConfiguration', name: c.name });
+}
+$('save').onclick = () => {
+  leave();
+  $('save-name').value = s.configurations.find(c => c.current)?.name || '';
+  $('save-as').returnValue = '';
+  $('save-as').showModal();
+};
+$('save-as').onclose = async () => {
+  const name = $('save-name').value.trim();
+  if ($('save-as').returnValue !== 'save' || !name) return;
+  if (s.configurations.some(c => c.name.toLowerCase() === name.toLowerCase())
+    && await choose(`Replace “${name}”?`, 'What was saved under that name is replaced with what’s set now.', ['Replace']) !== 0) return;
+  ask({ what: 'saveConfiguration', name });
+};
+$('open').onclick = () => { leave(); $('file').click() };
+$('file').onchange = async () => {
+  const f = $('file').files[0];
+  $('file').value = '';
+  if (!f) return;
+  let text = '';                                // the Raspberry Pi says what's wrong with a file that can't be used
+  try { if (f.size < 200000) text = JSON.stringify(JSON.parse(await f.text())) } catch { }
+  if (s.online && await choose('Load this file?', `It replaces what’s set now, and can move the Extender to another mixer. The ${s.mixerName}’s mix stays as it is.`, ['Load']) !== 0) return;
+  ask({ what: 'openConfiguration', name: f.name.replace(/\.json$/i, ''), text });
+};
+
+// Changing a strip
+
+function edit(i) {
+  const locked = s.keepLR && i === 7, l = layer;
+  editing = { i, l, mixer: s.mixer };
+  $('strip-h').textContent = `Strip ${i + 1}, layer ${l + 1}`;
+  $('strip-locked').hidden = !locked;
+  $('strip-channel-row').hidden = locked;
+  $('strip-channel').replaceChildren(...options([['', 'Nothing'], ...s.channels.map(c => [c.id, c.mixerName && c.mixerName !== c.name ? `${c.name} (${c.mixerName})` : c.name])]));
+  $('strip-channel').value = at(l, i);
+  $('strip-bus').replaceChildren(...options([['', 'Nothing'], ...s.busNames.map(b => [b.id, 'Sends to ' + b.name])]));
+  $('strip-bus').value = s.buses[i];
+  belongs();
+  $('strip').returnValue = '';
+  $('strip').showModal();
+}
+/// The name and colour belong to the channel, so another channel brings its own.
+function belongs() {
+  const c = channel(editing.i === 7 && s.keepLR ? 'lr' : $('strip-channel').value), label = c && s.labels[c.id];
+  $('strip-name').value = label?.name || '';
+  $('strip-name').placeholder = c ? c.mixerName || c.name : '';
+  $('strip-name').disabled = $('strip-colours').disabled = !c;
+  const auto = c?.mixerColour != null ? `Automatic (${s.colours[c.mixerColour]})` : 'Automatic';
+  $('strip-colours').querySelector('div').replaceChildren(...[auto, ...s.colours].map((name, n) =>
+    el('label', { className: n ? 'c' + (n - 1) : 'auto' }, el('input', { type: 'radio', name: 'colour', value: n ? String(n - 1) : '', checked: n ? label?.colour === n - 1 : label?.colour == null }), name)));
+}
+$('strip-channel').onchange = belongs;
+$('strip').onclose = () => {
+  const { i, l, mixer } = editing;
+  if ($('strip').returnValue !== 'save') return;
+  const locked = $('strip-channel-row').hidden, colour = $('strip-colours').querySelector(':checked')?.value;
+  const change = { what: 'strip', mixer, layer: l, strip: i, bus: $('strip-bus').value };
+  if (!locked) change.channel = $('strip-channel').value;
+  if (!$('strip-name').disabled) { change.name = $('strip-name').value; if (colour) change.colour = Number(colour) }
+  ask(change);
+};
+// Return in a text field should save, not press the first button, which is Cancel.
+for (const d of ['strip', 'save-as']) $(d).querySelector('form').onkeydown = e => {
+  if (e.key === 'Enter' && e.target.matches('input')) { e.preventDefault(); $(d).close('save') }
+};
+
+// A question with buttons. Gives the number of the button, or -1 for none.
+
+function choose(title, text, buttons) {
+  $('ask-h').textContent = title;
+  $('ask-text').textContent = text;
+  $('ask-buttons').replaceChildren(el('button', { value: '-1' }, 'Cancel'), ...buttons.map((b, i) => el('button', { value: String(i), className: i ? '' : 'main' }, b)));
+  $('ask').returnValue = '-1';
+  $('ask').showModal();
+  return new Promise(done => { $('ask').onclose = () => done(Number($('ask').returnValue || -1)) });
+}
+
+// The controls
+
+for (const m of ['sq', 'cq']) $(m).onclick = async () => {
+  leave();
+  if (m === s.mixer) return;
+  if (s.online && await choose(`Switch to ${m.toUpperCase()}?`, `The Extender stops controlling the ${s.mixerName} now. The ${s.mixerName}'s mix stays as it is.`, ['Switch']) !== 0) return;
+  layer = 0;
+  await ask({ what: 'mixer', text: m });
+};
+async function use(address, name) {
+  const moving = address !== s.address;
+  if (moving && s.online && await choose('Change mixer?', `The Extender stops controlling ${s.address} now, and controls ${name || address} instead.`, ['Change']) !== 0) { $('address').value = s.address; return }
+  await set('address', { text: address });
+}
+$('connect').onclick = () => { $('address').blur(); use($('address').value.trim()) };
+$('address').onkeydown = e => { if (e.key === 'Enter') $('connect').click() };
+$('find').onclick = () => { searched = true; ask({ what: 'find' }) };
+$('midi').onchange = e => { e.target.blur(); set('midiChannel', { number: Number(e.target.value) }) };
+$('law').onchange = e => { e.target.blur(); set('faderLaw', { text: e.target.value }) };
+$('port').onchange = e => { e.target.blur(); set('extenderPort', { text: e.target.value }) };
+$('layer-name').onkeydown = e => { if (e.key === 'Enter') e.target.blur() };
+$('layer-name').onchange = e => set('layerName', { layer, text: e.target.value });
+$('names').onchange = e => set('readsNames', { on: e.target.checked });
+$('meters').onchange = e => set('showsMeters', { on: e.target.checked });
+$('soft-keys').onchange = e => set('softKeys', { on: e.target.checked });
+$('keep-lr').onchange = async e => {
+  const on = e.target.checked;
+  let number = 1;
+  if (!s.standardLayers) {
+    const n = await choose(on ? 'Switch to banks of 7 with Master LR on strip 8?' : 'Switch to banks of 8?',
+      'You have changed some layers. Deal all 8 out again in the standard way, or keep them as they are? Names, colours and SELECT buttons stay either way.',
+      ['Keep my layers', on ? 'Use banks of 7' : 'Use banks of 8']);
+    if (n < 0) { $('keep-lr').checked = s.keepLR; return }
+    number = n;
+  }
+  set('keepLR', { on, number });
+};
+$('restore').onclick = async () => {
+  if (await choose('Restore the standard layers?', `All 8 layers (in banks of ${s.keepLR ? 7 : 8}) and the SELECT buttons go back to how they started. Channel names and colours are kept.`, ['Restore']) === 0) set('restore');
+};
+$('reconnect').onclick = () => ask({ what: 'reconnect' });
+$('resend').onclick = () => ask({ what: 'resend' });
+async function readLog() {
+  try { const r = await fetch('/log'); if (r.ok) { $('log').textContent = await r.text(); $('log').scrollTop = $('log').scrollHeight } } catch { }
+}
+$('log-box').ontoggle = () => { if ($('log-box').open) readLog() };
+$('copy-log').onclick = e => copy($('log').textContent, e.currentTarget);
+ask();
+"""#
+
+static let icon = #"""
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#1c1f23"/><g fill="#3a3f47"><rect x="15" y="10" width="4" height="44" rx="2"/><rect x="30" y="10" width="4" height="44" rx="2"/><rect x="45" y="10" width="4" height="44" rx="2"/></g><rect x="9" y="30" width="16" height="9" rx="3" fill="#7cc7ff"/><rect x="24" y="17" width="16" height="9" rx="3" fill="#f1f3f5"/><rect x="39" y="38" width="16" height="9" rx="3" fill="#ff5a4f"/></svg>
+"""#
+}

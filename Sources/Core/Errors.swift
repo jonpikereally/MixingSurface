@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 
 /// Every failure a user can run into has a stable code, so it can be looked up
 /// on the error list (ERRORS.md) or pasted into an LLM. Add new codes here and
@@ -33,14 +33,27 @@ enum ErrorCode: String, CaseIterable {
     case midiFailed = "MS-301"
     case extenderNotFound = "MS-302"
     case extenderSendFailed = "MS-303"
+    // 4xx — the Raspberry Pi's settings page
+    case pageNotStarted = "MS-401"
+    case changeRefused = "MS-402"
+    case pageNoAnswer = "MS-403"
     // 5xx — saved data
     case layoutUnreadable = "MS-501"
     case layoutNotSaved = "MS-502"
+    case settingsUnreadable = "MS-503"
+    case settingsNotSaved = "MS-504"
+    case configurationNotSaved = "MS-505"
+    case configurationUnreadable = "MS-506"
     // 6xx — the installer script (release.sh)
     // 9xx — anything else
     case unexpected = "MS-999"
 
-    var summary: String {
+    /// What another platform says instead, where the Mac's words would be wrong there.
+    static var wording: [ErrorCode: (summary: String?, hint: String?)] = [:]
+    var summary: String { Self.wording[self]?.summary ?? macSummary }
+    var hint: String { Self.wording[self]?.hint ?? macHint }
+
+    private var macSummary: String {
         switch self {
         case .noUpdateSource: return "No update source is set."
         case .badUpdateSource: return "The update source isn't a web link or a file path."
@@ -68,13 +81,20 @@ enum ErrorCode: String, CaseIterable {
         case .midiFailed: return "Couldn't start CoreMIDI."
         case .extenderNotFound: return "The X-Touch Extender isn't connected to this Mac."
         case .extenderSendFailed: return "Sending a message to the X-Touch Extender failed."
+        case .pageNotStarted: return "The settings page couldn't start."
+        case .changeRefused: return "That change wasn't made."
+        case .pageNoAnswer: return "The settings page can't reach the Raspberry Pi."
         case .layoutUnreadable: return "The saved layout couldn't be read, so the standard layout is in use."
         case .layoutNotSaved: return "The layout couldn't be saved."
+        case .settingsUnreadable: return "The saved settings couldn't be read, so MixingSurface started without them."
+        case .settingsNotSaved: return "The settings couldn't be saved."
+        case .configurationNotSaved: return "The configuration couldn't be saved or deleted."
+        case .configurationUnreadable: return "The configuration couldn't be loaded, so nothing was changed."
         case .unexpected: return "Something unexpected went wrong."
         }
     }
 
-    var hint: String {
+    private var macHint: String {
         switch self {
         case .noUpdateSource, .badUpdateSource: return "Set one with “Update Source…” in the menu, or leave it empty to use the built-in source."
         case .updateSourceUnreachable: return "Check your internet connection and try again."
@@ -95,8 +115,15 @@ enum ErrorCode: String, CaseIterable {
         case .midiFailed: return "Quit and reopen MixingSurface. If it keeps happening, restart the Mac."
         case .extenderNotFound: return "Switch the Extender on, connect it by USB, and check it's in MC mode with the USB interface (hold SELECT on channel 1 while switching it on). If it has an unusual name, pick it under Extender Port in the menu."
         case .extenderSendFailed: return "Unplug the Extender's USB cable, plug it back in, and choose Reconnect."
+        case .pageNotStarted: return "Raspberry Pi only. The faders still work. Another program is probably using the page's port: restart the Raspberry Pi. MixingSurface tries again every 30 seconds."
+        case .changeRefused: return "Raspberry Pi only. The settings page was out of date, or another device changed the mixer at the same time. The page has been brought up to date, so try again."
+        case .pageNoAnswer: return "Raspberry Pi only. The faders may still work. Check that this phone or computer is on the Raspberry Pi's network, and that the Raspberry Pi is on. The page keeps trying."
         case .layoutUnreadable: return "The old file was kept, with “unreadable” in its name, in ~/Library/Application Support/MixingSurface. Set the layout up again in Settings…, or send that file to whoever helps you."
         case .layoutNotSaved: return "Check that the disk isn't full and that ~/Library/Application Support is writable, then change something in Settings… to save again."
+        case .settingsUnreadable: return "Raspberry Pi only. The old file was kept, with “unreadable” in its name, beside the new one. Choose the mixer again."
+        case .settingsNotSaved: return "Raspberry Pi only. Check that the memory card isn't full or write-protected, then change the setting again."
+        case .configurationNotSaved: return "What's set now is still in use. Check that the disk isn't full or write-protected, then try again."
+        case .configurationUnreadable: return "The file may be damaged, not a MixingSurface configuration, or made by a newer version. Update MixingSurface and try again, or choose another one."
         case .unexpected: return "Quit and reopen MixingSurface. If it keeps happening, copy the details and ask for help."
         }
     }
@@ -119,14 +146,13 @@ enum ErrorReporter {
 
     /// A plain diagnostic note in the same log (no user content).
     static func note(_ text: String) {
-        append("\(ISO8601DateFormatter().string(from: Date())) NOTE \(text)\n")
+        write("\(ISO8601DateFormatter().string(from: Date())) NOTE \(text)\n")
     }
 
-    static var logURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/MixingSurface.log")
-    }
+    static var logURL: URL { Platform.log }
 
-    private static func append(_ line: String) {
+    /// Where a line goes: the log file, unless the platform has something better.
+    static var write: (String) -> Void = { line in
         let url = logURL
         if let h = try? FileHandle(forWritingTo: url) {
             h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close()
@@ -136,55 +162,17 @@ enum ErrorReporter {
     }
 
     static func log(_ e: AppError) {
-        append("\(ISO8601DateFormatter().string(from: Date())) \(e.code.rawValue) \(e.code.summary) \(e.details)\n")
+        write("\(ISO8601DateFormatter().string(from: Date())) \(e.code.rawValue) \(e.code.summary) \(e.details)\n")
     }
-
 
     static func details(_ e: AppError) -> String {
         """
         MixingSurface error \(e.code.rawValue): \(e.code.summary)
         Details: \(e.details.isEmpty ? "(none)" : e.details)
         What to try: \(e.code.hint)
-        MixingSurface \(AppVersion.version) (built \(AppVersion.built)), macOS \(ProcessInfo.processInfo.operatingSystemVersionString)
+        MixingSurface \(AppVersion.version) (built \(AppVersion.built)), \(Platform.system) \(ProcessInfo.processInfo.operatingSystemVersionString)
         Error list: \(listPage)
         Plain-text list for AI assistants: \(listRaw)
         """
-    }
-
-    static func show(_ e: AppError) { present(e, title: e.code.summary) }
-
-    /// Shows the error with its code. `actions` become extra buttons; returns
-    /// the index of the action picked, or nil.
-    @discardableResult
-    static func present(_ e: AppError, title: String, actions: [String] = []) -> Int? {
-        NSApp.activate(ignoringOtherApps: true)
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = title
-        let lead = title == e.code.summary ? "" : e.code.summary + "\n\n"
-        alert.informativeText = "\(lead)\(e.details.isEmpty ? "" : e.details + "\n\n")\(e.code.hint)\n\nError code: \(e.code.rawValue)"
-        alert.addButton(withTitle: "OK")
-        for a in actions { alert.addButton(withTitle: a) }
-        alert.addButton(withTitle: "Copy Error Details")
-        alert.addButton(withTitle: "Open Error List")
-        alert.layout()
-        alert.window.contentView?.toolTip = hover
-        addTooltips(alert.window.contentView)
-        let r = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
-        if r == actions.count + 1 {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(details(e), forType: .string)
-        } else if r == actions.count + 2 {
-            if let url = URL(string: listPage) { NSWorkspace.shared.open(url) }
-        } else if r >= 1 && r <= actions.count {
-            return r - 1
-        }
-        return nil
-    }
-
-    private static func addTooltips(_ view: NSView?) {
-        guard let view else { return }
-        if view is NSTextField { view.toolTip = hover }
-        view.subviews.forEach(addTooltips)
     }
 }

@@ -7,7 +7,7 @@ import Foundation
 /// CQ source: Allen & Heath "CQ MIDI Protocol", firmware V1.2, Issue 4.
 /// Tests/cq_params.txt lists every number in its tables, and the tests compare
 /// the app with it.
-enum MixerModel: String, CaseIterable {
+enum MixerModel: String, CaseIterable, Codable {
     case sq, cq
 
     var name: String { self == .sq ? "SQ" : "CQ" }

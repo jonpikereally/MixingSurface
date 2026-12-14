@@ -2,64 +2,9 @@ import AppKit
 
 // MixingSurface: makes a Behringer X-Touch Extender control an Allen & Heath
 // SQ or CQ mixer, over the mixer's documented MIDI-over-network protocol.
-//
-//   MixingSurface --print-error-list   every error code, as ERRORS.md rows
-//   MixingSurface --find               the mixers on the network; changes nothing
-//   MixingSurface --ports              MIDI ports, and which one looks like the Extender
-//   MixingSurface --sq-probe <address>  check the mixer's own protocol; reads only (--cq-probe for a CQ)
-//   MixingSurface --sq-solo-test <address> <channel id>  switches one solo on and off again (--cq-solo-test for a CQ)
-//   MixingSurface --sq-control-test <address> <channel id> <control>...  moves each setting and puts it back (--cq-control-test for a CQ)
-//   MixingSurface --sq-select-test <address> <channel id>  selects one channel, as its Sel key would
-//   MixingSurface --sq-watch <address> [minutes]  prints what others change on the SQ; only listens
-//   MixingSurface --monitor            print what the Extender sends (Ctrl-C to stop)
+// The --commands it takes are in Core/Commands.swift.
 
-let arguments = CommandLine.arguments
-if arguments.contains("--print-error-list") {
-    for c in ErrorCode.allCases { print("| \(c.rawValue) | \(c.summary) | \(c.hint) |") }
-    exit(0)
-}
-if arguments.contains("--ports") {
-    let names = SurfaceMIDI.portNames(), pick = SurfaceMIDI.pick(names)
-    print(names.isEmpty ? "No MIDI ports." : names.map { $0 == pick ? "\($0)   <- would use this one" : $0 }.joined(separator: "\n"))
-    exit(0)
-}
-if arguments.contains("--find") {
-    let f = MixerFinder()
-    f.search()
-    while f.searching { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05)) }
-    for m in f.found { print("\(m.model.name)  \(m.title)") }
-    if let p = f.problem { print("\(p.localizedDescription) \(p.details)"); exit(1) }
-    if f.found.isEmpty { print("No mixers answered.") }
-    exit(0)
-}
-if arguments.contains("--monitor") { Monitor.run() }
-if let i = arguments.firstIndex(of: "--sq-solo-test") { SoloTest.run(.sq, Array(arguments.dropFirst(i + 1))) }
-if let i = arguments.firstIndex(of: "--cq-solo-test") { SoloTest.run(.cq, Array(arguments.dropFirst(i + 1))) }
-if let i = arguments.firstIndex(of: "--sq-select-test") { SelectTest.run(Array(arguments.dropFirst(i + 1))) }
-if let i = arguments.firstIndex(of: "--sq-watch") { Watch.run(Array(arguments.dropFirst(i + 1))) }
-if let i = arguments.firstIndex(of: "--sq-control-test") { ControlTest.run(.sq, Array(arguments.dropFirst(i + 1))) }
-if let i = arguments.firstIndex(of: "--cq-control-test") { ControlTest.run(.cq, Array(arguments.dropFirst(i + 1))) }
-if let i = arguments.firstIndex(of: "--sq-probe") { Probe.run(.sq, Array(arguments.dropFirst(i + 1))) }
-if let i = arguments.firstIndex(of: "--cq-probe") { Probe.run(.cq, Array(arguments.dropFirst(i + 1))) }
-
-enum Monitor {
-    static func run() -> Never {
-        let s = SurfaceMIDI()
-        var parser = MIDIParser()
-        s.onConnectionChange = { print(s.portName.map { "Listening to \($0)" } ?? "Extender not connected") }
-        s.onBytes = { b in
-            parser.feed(b) { m in
-                let h = m.map { String(format: "%02X", $0) }.joined(separator: " ")
-                print(h, MCU.decode(m).map { "  \($0)" } ?? "  (not used)")
-            }
-        }
-        setvbuf(stdout, nil, _IOLBF, 0)
-        do { try s.start() } catch { print(error.localizedDescription); exit(1) }
-        if !s.isConnected { print("No X-Touch found. Ports: \(SurfaceMIDI.portNames())") }
-        RunLoop.main.run()
-        exit(0)
-    }
-}
+Commands.run(CommandLine.arguments)
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let bridge = Bridge()
@@ -71,6 +16,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let p = MixerPicker(bridge: bridge)
         p.onPick = { [weak self] in self?.settings?.refresh(); self?.virtualSurface?.refresh(); self?.refreshTitle() }
         return p
+    }()
+    private lazy var configurations: ConfigurationsMenu = {
+        let c = ConfigurationsMenu(Configurations(bridge), bridge: bridge)
+        c.beforeUse = { [weak self] in self?.settings?.window?.makeFirstResponder(nil) }      // keep what's being typed
+        c.onUse = { [weak self] in self?.settings?.refresh(); self?.virtualSurface?.refresh(); self?.refreshTitle() }
+        return c
     }()
     private var appliedPresence: AppPresence?
     private var settings: SettingsWindow?
@@ -98,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         bridge.onSurfacePaint = { [weak self] views in self?.virtualSurface?.refresh(views) }
         bridge.onMeterStep = { [weak self] strip, step in self?.virtualSurface?.meterStep(strip: strip, step: step) }
         bridge.start()
+        configurations.refresh()
         Updater.shared.onChange = { [weak self] in self?.refreshTitle() }
         Updater.shared.startAutomaticChecks()
         reportFailedUpdateIfAny()
@@ -204,6 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        if menu !== appMenu { configurations.refresh() }        // ready by the time its own menu opens
         func info(_ t: String) { let i = NSMenuItem(title: t, action: nil, keyEquivalent: ""); i.isEnabled = false; menu.addItem(i) }
         @discardableResult
         func add(_ t: String, _ a: Selector?, to m: NSMenu? = nil, tag: Int = 0, on: Bool = false, tip: String? = nil, key: String = "") -> NSMenuItem {
@@ -248,6 +201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             for p in SurfaceMIDI.portNames() { add(p, #selector(pickPort(_:)), to: ports, on: bridge.extenderPort == p).representedObject = p }
             add("Format", nil, tip: "Which kind of mixer to control").submenu = formats
             add("Mixer", nil, tip: "Mixers of that format on this network").submenu = picker.menu()
+            add("Configurations", nil, tip: "Save everything that's set now under a name, or load one you saved").submenu = configurations.menu()
             add("Layer (REC Buttons)", nil).submenu = layers
             add("Faders Control (SELECT Buttons)", nil).submenu = sends
             add("Mixing Surface", #selector(openVirtualSurface), on: bridge.virtualSurfaceOpen)
@@ -322,7 +276,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshTitle()
     }
     @objc func openSettings() {
-        if settings == nil { settings = SettingsWindow(bridge: bridge, picker: picker); settings?.window?.center() }
+        if settings == nil { settings = SettingsWindow(bridge: bridge, picker: picker, configurations: configurations); settings?.window?.center() }
         settings?.refresh()
         NSApp.activate(ignoringOtherApps: true)
         settings?.showWindow(nil)

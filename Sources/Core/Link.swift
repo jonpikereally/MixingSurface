@@ -1,5 +1,4 @@
 import Foundation
-import Network
 
 /// Waiting messages, oldest first. A message with a key replaces a waiting one
 /// with the same key, so a fast fader move sends its newest level only.
@@ -31,8 +30,7 @@ final class MixerLink {
     private(set) var state = State.off
     private(set) var host = ""
     private var portNumber = MixerLink.port
-    private var connection: NWConnection?
-    private let queue = DispatchQueue(label: "mixer-link")
+    private var connection: TCPStream?
     private var outbox = Outbox()
     private var flushing = false
     private var retry: DispatchWorkItem?
@@ -42,7 +40,7 @@ final class MixerLink {
     /// Connections in a row that the mixer closed within three seconds.
     private var quickDrops = 0
 
-    static func isAddress(_ s: String) -> Bool { IPv4Address(s) != nil }
+    static func isAddress(_ s: String) -> Bool { Net.number(s) != nil }
 
     func start(host: String, port: UInt16 = MixerLink.port) {
         stop()
@@ -71,7 +69,6 @@ final class MixerLink {
         let wasUp = state == .up
         if let c = connection {
             connection = nil
-            c.stateUpdateHandler = nil
             c.cancel()
         }
         outbox.clear()
@@ -88,53 +85,40 @@ final class MixerLink {
 
     private func connect() {
         retry = nil
-        guard let port = NWEndpoint.Port(rawValue: portNumber) else { return }
-        let tcp = NWProtocolTCP.Options()
-        tcp.noDelay = true                  // a fader can't wait for a full packet
-        tcp.connectionTimeout = 4
-        tcp.enableKeepalive = true
-        tcp.keepaliveIdle = 5
-        let c = NWConnection(host: NWEndpoint.Host(host), port: port, using: NWParameters(tls: nil, tcp: tcp))
+        let c = TCPStream(host: host, port: portNumber, keepAlive: true)
         connection = c
         state = .connecting
-        c.stateUpdateHandler = { [weak self, weak c] s in
-            DispatchQueue.main.async {
-                guard let self, let c, c === self.connection else { return }
-                self.changed(s, c)
-            }
+        c.onReady = { [weak self, weak c] in
+            guard let self, let c, c === self.connection else { return }
+            self.giveUp?.cancel(); self.giveUp = nil
+            self.state = .up
+            self.upAt = ProcessInfo.processInfo.systemUptime
+            self.onUp()
         }
-        c.start(queue: queue)
-        // .waiting can last for ever (mixer off, cable out), so don't rely on it ending.
+        c.onBytes = { [weak self, weak c] in
+            guard let self, let c, c === self.connection else { return }
+            self.onBytes($0)
+        }
+        c.onEnd = { [weak self, weak c] end in
+            guard let self, let c, c === self.connection else { return }
+            if self.state == .up { self.lost(end.why) } else { self.failed(end) }
+        }
+        c.start()
+        // Connecting can last for ever (mixer off, cable out), so don't rely on it ending.
         let w = DispatchWorkItem { [weak self, weak c] in
             guard let self, let c, c === self.connection, self.state != .up else { return }
-            self.failed(c, "no answer within 5 seconds")
+            self.failed(TCPStream.End(why: "no answer within 5 seconds", denied: c.isDenied))
         }
         giveUp = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: w)
     }
 
-    private func changed(_ s: NWConnection.State, _ c: NWConnection) {
-        switch s {
-        case .ready:
-            giveUp?.cancel(); giveUp = nil
-            state = .up
-            upAt = ProcessInfo.processInfo.systemUptime
-            receive(c)
-            onUp()
-        case .waiting(let e): failed(c, e.localizedDescription)
-        case .failed(let e):
-            if state == .up { lost(e.localizedDescription) } else { failed(c, e.localizedDescription) }
-        default: break
-        }
-    }
-
-    private func failed(_ c: NWConnection, _ why: String) {
-        let denied = c.currentPath?.unsatisfiedReason == .localNetworkDenied
+    private func failed(_ end: TCPStream.End) {
         drop()
         failures += 1
         // One failed try is normal while the mixer boots.
-        if denied { onProblem(AppError(.localNetworkDenied, why)) }
-        else if failures >= 2 { onProblem(AppError(.mixerUnreachable, "\(host):\(portNumber): \(why)")) }
+        if end.denied { onProblem(AppError(.localNetworkDenied, end.why)) }
+        else if failures >= 2 { onProblem(AppError(.mixerUnreachable, "\(host):\(portNumber): \(end.why)")) }
         again(in: min(Double(failures), 5))
     }
 
@@ -149,18 +133,6 @@ final class MixerLink {
         } else { again(in: 1) }
     }
 
-    private func receive(_ c: NWConnection) {
-        c.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self, weak c] data, _, done, error in
-            DispatchQueue.main.async {
-                guard let self, let c, c === self.connection else { return }
-                if let data, !data.isEmpty { self.onBytes([UInt8](data)) }
-                guard c === self.connection else { return }
-                if done || error != nil { self.lost(error?.localizedDescription ?? "the mixer closed the connection") }
-                else { self.receive(c) }
-            }
-        }
-    }
-
     func send(_ bytes: [UInt8], key: String? = nil) {
         guard state == .up else { return }
         outbox.add(bytes, key: key)
@@ -172,8 +144,7 @@ final class MixerLink {
     private func flush() {
         flushing = false
         guard state == .up, let c = connection, !outbox.isEmpty else { return }
-        let data = Data(outbox.take(64).flatMap { $0 })
-        c.send(content: data, completion: .contentProcessed { _ in })   // a failure also ends the connection
+        c.send(outbox.take(64).flatMap { $0 })          // a failure also ends the connection
         if !outbox.isEmpty {
             flushing = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak self] in self?.flush() }

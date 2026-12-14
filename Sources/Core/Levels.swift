@@ -1,7 +1,7 @@
 import Foundation
 
 /// The mixer's "NRPN Fader Law" setting (on the SQ, Utility → General → MIDI).
-enum FaderLaw: String { case linear, audio }
+enum FaderLaw: String, Codable { case linear, audio }
 
 /// Conversions between the mixers' 14-bit level numbers, dB, and fader position.
 /// Fader position is a 14-bit number using the SQ's own audio taper, so 0 dB

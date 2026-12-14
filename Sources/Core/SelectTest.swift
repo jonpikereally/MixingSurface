@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 
 /// `MixingSurface --sq-select-test <address> <channel id>`, such as `ip3`.
 ///
@@ -41,7 +46,7 @@ enum SelectTest {
 
     private static func wait(_ s: TimeInterval, _ done: () -> Bool) {
         let end = Date().addingTimeInterval(s)
-        while Date() < end, !done() { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02)) }
+        while Date() < end, !done() { _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02)) }
     }
 
     private static func fail(_ e: AppError?) -> Never {

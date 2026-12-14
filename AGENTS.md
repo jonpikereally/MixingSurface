@@ -2,9 +2,9 @@
 
 ## 1. What this is
 
-Menu bar app: Behringer X-Touch Extender (USB, Mackie mode) controls an Allen & Heath SQ or CQ, one at a time (bought for an SQ-Rack and a CQ-18T). Swift + AppKit, `swiftc`, no packages. If it stops, the mix stays as it is and the mixer's own screen still works.
+A Behringer X-Touch Extender (USB, Mackie mode) controls an Allen & Heath SQ or CQ, one at a time (bought for an SQ-Rack and a CQ-18T). **One project, two programs that share the mixer logic:** a Mac menu bar app (AppKit), and a program for a Raspberry Pi with no screen (section 11). Swift, `swiftc`, no packages. If it stops, the mix stays as it is and the mixer's own screen still works.
 
-**Status 2026-12-13: v0.13, built and tested against pretend mixers. Its own-protocol messages have been tried one at a time on a real SQ-5 and CQ-18T (section 9), and the app has connected to a real CQ-18T, but nobody has worked through section 6, and there's no Extender yet (on order). Not for a gig until section 6 passes.**
+**Status 2026-12-14: v0.14, built and tested against pretend mixers. Its own-protocol messages have been tried one at a time on a real SQ-5 and CQ-18T (section 9), and the app has connected to a real CQ-18T, but nobody has worked through section 6, and there's no Extender yet (on order). The Raspberry Pi program passes the same tests on a Mac but has never run on a Pi. Not for a gig until section 6 passes.**
 
 ## 2. Where it runs
 
@@ -13,8 +13,9 @@ Menu bar app: Behringer X-Touch Extender (USB, Mackie mode) controls an Allen & 
 | Production | Mac app, Apple silicon, macOS 13+, bundle `com.jonpike.mixingsurface` |
 | Repo | github.com/jonpikereally/MixingSurface (public) |
 | Source of truth | This folder |
-| Settings | UserDefaults `readsNames` and `showsMeters` (both on by default), `mixer` (sq or cq), `mixerAddress`, `midiChannel`, `faderLaw`, `extenderPort`, `appPresence` (`menuBar`, `dock` or `both`); the CQ's end in `-cq`. Layers in `~/Library/Application Support/MixingSurface/`: `layout.json` and `layout-cq.json` |
+| Settings | UserDefaults `readsNames` and `showsMeters` (both on by default), `mixer` (sq or cq), `mixerAddress`, `midiChannel`, `faderLaw`, `extenderPort`, `appPresence` (`menuBar`, `dock` or `both`); the CQ's end in `-cq`. Layers in `~/Library/Application Support/MixingSurface/`: `layout.json` and `layout-cq.json`. Saved configurations in `Configurations/` there, one file each; `configuration` is the name of the one in use |
 | Log | `~/Library/Logs/MixingSurface.log` |
+| On a Raspberry Pi | 64-bit Linux, a systemd service; settings and log in section 11. The source is public since v0.14; there's no download to install |
 
 ## 3. Requirements
 
@@ -22,13 +23,15 @@ Xcode Command Line Tools and python3. Builds and tests run in Claude Code's sand
 
 ## 4. Build, test, release
 
-`./test.sh` (offline checks, then TCP against `Tests/fake_mixer.py` as an SQ in both tapers and as a CQ, then the mixers' own protocol against `Tests/fake_sq_native.py` and `Tests/fake_cq_native.py` (which fail the run if the app sends anything it shouldn't), then the network search against `Tests/fake_find.py`, then the whole bridge with each; needs ports 51325 and 51326 free).
+`./test.sh` (offline checks, then TCP against `Tests/fake_mixer.py` as an SQ in both tapers and as a CQ, then the mixers' own protocol against `Tests/fake_sq_native.py` and `Tests/fake_cq_native.py` (which fail the run if the app sends anything it shouldn't), then the network search against `Tests/fake_find.py`, then the whole bridge with each; needs ports 51325 and 51326 free; `--pi` uses 52361 for the settings page too).
 
-**Never run `./build.sh` or `./release.sh` in this folder.** Both replace `MixingSurface.app` here, and that may be the copy in use. Copy the project to `$TMPDIR` and build, test and release there, then copy back the source, `VERSION` and `updates/`, never the app. It's updated from GitHub, in the app.
+**Never run `./build.sh`, `./release.sh` or `./test.sh` in this folder** (they refuse to). They'd replace `MixingSurface.app` here, and that may be the copy in use. Copy the project to `$TMPDIR` and build, test and release there, then copy back the source, `VERSION` and `updates/`, never the app. It's updated from GitHub, in the app.
 
-`./build.sh` makes `MixingSurface.app` next to it.
+`./test.sh --pi` runs all of that again on the Raspberry Pi's sockets and program, built for this Mac, then the Pi's own checks (`Tests/pi/`): MIDI hot-plug, settings, the settings page, saving and loading configurations, starting and stopping. `Tests/page.py` uses the running page as a browser would, then tries to misuse it. **Run both after changing anything in `Sources/Core`.** Two runs on one Mac take turns (`Tests/turn.py`); before that, they broke each other's results.
 
-Don't publish every small step (asked for on 2026-12-13): build and test here, and release when asked or when there's a real update to install.
+`./build.sh` makes `MixingSurface.app` beside it. `./build-pi.sh` makes the Raspberry Pi program (section 11); a Mac release doesn't need it.
+
+Don't publish every small step (asked for on 2026-12-13): build and test in the copy, and release when asked or when there's a real update to install.
 
 `./release.sh` writes `updates/`. The updater reads `updates/latest.json` from `main` in the public repo, so a push to `main` is a release. This folder has no `.git`: clone the repo somewhere temporary, copy the files across, commit and push from there.
 
@@ -36,7 +39,15 @@ Don't install builds on the owner's laptop. Push them; the app updates itself.
 
 ## 5. How it works
 
-| File | Job |
+The code is in three folders, with no packages or modules between them. The Mac app is `Sources/Core` + `Sources/Mac`; the Raspberry Pi program is `Sources/Core` + `Sources/Pi`. `TCPStream`, `SurfaceMIDI` and `Platform` exist once in `Mac` and once in `Pi`, with the same names and the same functions: change both together. Nothing in `Core` may import AppKit, Network or CoreMIDI.
+
+- **New work goes in `Core`** unless it's a window, a menu or the updater, so that both programs get it.
+- A `Core` file that uses C calls such as `exit` or `setvbuf` needs the `#if canImport(Glibc)` lines from the top of `Probe.swift`. A Mac build doesn't notice when they're missing; only `./build-pi.sh` does.
+- A new setting is read and written through `settings` in `Bridge`, not `UserDefaults`, and added to `FileSettings.change`, to the settings page (`SettingsPage` and `WebPage`), and to `Configuration` unless it belongs to the computer. Their explanations are shared, in `SettingsWords.swift`.
+- **Saving never happens on the main thread.** Use `SafeFile.later`; a slow memory card would otherwise hold up the faders.
+- A new error code whose hint mentions the Mac, a menu or Settings needs Pi words in `Pi/Platform.swift` (a test checks).
+
+| File (in `Core` unless it says otherwise) | Job |
 |---|---|
 | `Params.swift` | SQ NRPN numbers. All 2,024 were compared with the PDF; none differed. |
 | `Mixer.swift` | What each mixer family has, and every way the CQ differs. `Tests/cq_params.txt` holds all the CQ document's numbers, and the tests compare against it. |
@@ -44,15 +55,20 @@ Don't install builds on the owner's laptop. Push them; the app updates itself.
 | `MIDIParser.swift` | Byte stream to messages; NRPN read and write |
 | `Surface.swift` | Mackie messages; `SurfacePainter` sends only changes |
 | `Controller.swift` | All the logic, with no I/O, so tests can drive it |
-| `Finder.swift` | Finds mixers on the network by name (`MixerFinder`), and the Mixer menu that lists them (`MixerPicker`) |
+| `Finder.swift` | Finds mixers on the network by name (`MixerFinder`). The Mixer menu that lists them is `Mac/MixerPicker.swift` |
 | `Link.swift` | TCP to the mixer, port 51325, reconnecting |
 | `Native.swift` | The mixers' own protocol, TCP 51326 (section 9): connecting, snapshots, meters. `NativeRequest` is the full list of what it can send. |
 | `MixerControl.swift` | Every EQ, gate, compressor, high-pass and graphic EQ setting: its range, its words, and where each mixer keeps it |
 | `ControlTest.swift`, `SoloTest.swift`, `SelectTest.swift` | `--sq-select-test` (selects an input, as its Sel key would), `--sq-control-test`, `--cq-control-test`, `--sq-solo-test`, `--cq-solo-test`: move one setting or solo on a real mixer and put it back |
 | `Watch.swift`, `tools/cq_watch.py` | `--sq-watch` and the CQ listener: print what a mixer announces while someone moves things in MixPad |
 | `Probe.swift` | `--sq-probe`, `--cq-probe`: checks that protocol on a real mixer, reading only, and saves what it sent |
-| `SurfaceMIDI.swift` | CoreMIDI port for the Extender |
-| `VirtualSurfaceWindow.swift` | On-screen X-Touch Extender window (drives the same `Controller` events and `StripView` / meters as the hardware) |
+| `Commands.swift` | The `--` commands that both programs take |
+| `Configuration.swift` | Everything that's set, for both kinds of mixer, as one file; the folder of saved ones (`Configurations`). Loading first keeps an unsaved setup as “Before last load”. `Bridge.use` puts one into effect, and leaves the connection alone if the mixer is the same. The menu is `Mac/ConfigurationsMenu.swift` |
+| `Net.swift`, `SafeFile.swift`, `Shared.swift` | Socket calls that differ between macOS and Linux; saving that survives a power cut; small shared things |
+| `Mac/` and `Pi/TCPStream.swift` | One TCP connection: Apple's Network framework, or plain sockets |
+| `Mac/` and `Pi/SurfaceMIDI.swift` | The Extender's port: CoreMIDI, or the kernel's `/dev/snd/midiC*D*` files |
+| `Mac/VirtualSurfaceWindow.swift` | On-screen X-Touch Extender window (drives the same `Controller` events and `StripView` / meters as the hardware) |
+| `Pi/WebServer.swift`, `Pi/SettingsPage.swift`, `Pi/WebPage.swift` | The settings page (section 11): a small web server on its own queue; what the page shows and may change; the page itself |
 | `Bridge.swift` | Joins them; error reporting |
 
 Protocol sources:
@@ -108,12 +124,28 @@ Next: one control at a time, checked against MixPad: what isn't known on the CQ 
 
 ## 10. Without a laptop (waiting for the Extender)
 
-The goal is the Extender on an iPad, or straight on the network. **Decided 2026-12-13:** when the Extender arrives, build the iPad app and test the Ethernet connection. Until then, work only on the Mac app.
+The goal is the Extender on an iPad, or straight on the network. **Decided 2026-12-13:** when the Extender arrives, build the iPad app and test the Ethernet connection. The Raspberry Pi program (section 11) doesn't have to wait for it.
 
 When it arrives: first section 6 over USB on the Mac, then the same over Ethernet (RTP-MIDI in Audio MIDI Setup), then the iPad app.
 
-- **iPad:** checked against the iOS 27.2 SDK. Everything that talks to the mixer and the Extender (`Bridge`, `Controller`, `Link`, `Native`, `SurfaceMIDI` and the rest) compiles unchanged. `Errors.swift`, `SettingsWindow.swift`, `VirtualSurfaceWindow.swift`, `Updater.swift` and `main.swift` are Mac-only and need iPad versions. Not tried on a real iPad.
+- **iPad:** checked against the iOS 27.2 SDK. Everything that talks to the mixer and the Extender (`Bridge`, `Controller`, `Link`, `Native`, `SurfaceMIDI` and the rest) compiles unchanged. The files in `Sources/Mac` other than `SurfaceMIDI`, `TCPStream` and `Platform` are Mac-only and need iPad versions. Not tried on a real iPad.
 - Behringer calls the Extender class-compliant over USB, for macOS and Windows; nothing found that confirms iPadOS.
 - iPadOS pauses apps that aren't on screen, so plan for running side by side with MixPad.
 - Installing from Xcode with a free Apple account lasts 7 days; a paid developer account (US$99 a year) makes it a year. The self-updater can't work on an iPad.
 - **Network:** the Extender's Ethernet port carries RTP-MIDI, meant for DAWs. The SQ and CQ don't understand it, so something still has to translate. Users report it working with Logic, but with sessions that need reconnecting after sleep. Try USB first.
+
+## 11. Raspberry Pi (started 2026-12-13, not run on a Pi yet)
+
+The same mixer logic without a computer: a Raspberry Pi beside the Extender, started by systemd.
+
+- **Works in tests on a Mac:** connecting, names, meters, solo, settings, the settings page, configurations, MIDI hot-plug, saving, stopping cleanly. It compiles and links for 64-bit ARM Linux. **Never run on a Pi.** The read-only system must leave `/var/lib/mixingsurface` writable, or nothing set on the page survives a restart.
+- **Build for the Pi:** `./build-pi.sh` writes `build/mixingsurface`, one file with nothing to install beside it (about 68 MB). It needs swift.org's own toolchain and the Static Linux SDK of exactly the same version (6.4.3 worked); Xcode's Swift can't do it. Neither has to be installed, only unpacked. It calls `swiftc` directly because SwiftPM can't write its caches in Claude Code's sandbox.
+- **Trap:** `pkgutil --check-signature` says "invalid signature" about everything inside Claude Code's sandbox. Check the toolchain in a normal terminal.
+- **Settings:** `config.json` in `/var/lib/mixingsurface` (or `$MS_FOLDER`), with the Mac's names for things. `mixingsurface --set mixer=sq mixerAddress=192.168.1.60 midiChannel=1`, then restart the service. Layers are beside it in the Mac's format, so the Mac's `layout.json` can be copied across.
+- **Errors** go to the journal. `Platform.useOwnWords()` replaces hints that talk about a Mac; a new code that can happen on the Pi needs words there too.
+- **Settings page:** `http://mixingsurface.local` once the Pi has that name; port 80, or 8080 when the system won't allow 80 (`MS_WEB=address:port` overrides it). It shows what's connected and every problem with its code, and has everything the Mac's Settings window has, plus saved configurations, the Extender port, Reconnect, Resend and the log. It can't change anything on the mixer. Configurations download and upload as the same files the Mac uses.
+  - **The systemd unit needs** `AmbientCapabilities=CAP_NET_BIND_SERVICE` for port 80 without running as root.
+  - **No password:** anyone on that network can already reach the mixer's own ports. It does refuse other websites: the Host must be a local name or an address, a change must be JSON from its own page, and nothing is loaded from outside.
+  - It has its own queue and limits (24 connections, 64 KB, 10 s each), so nothing sent to it can hold up the faders. All pages together cost the main thread at most five looks a second, plus one for each change.
+  - `Pi/WebPage.swift` holds ordinary HTML, CSS and JavaScript in raw strings. Copy the JavaScript out and run `node --check` on it after editing, because Swift won't notice a mistake in it.
+- **Next:** the service file and the read-only system, then power-cut tests.

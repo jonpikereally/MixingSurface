@@ -1,6 +1,7 @@
 MixingSurface.app/
-Sources/MixingSurface/Version.swift
+Sources/Core/Version.swift
 MixingSurface-probe-*.txt
 MixingSurface-watch-*.txt
 MixingSurface-watch-*.bin
 *.pcap
+build/

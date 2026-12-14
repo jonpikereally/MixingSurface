@@ -2,18 +2,36 @@
 # Compiles the app's own code with Tests/main.swift and runs it: offline
 # checks, then over TCP against a pretend SQ in both fader tapers, and
 # a pretend CQ.
+#
+#   ./test.sh          the Mac app
+#   ./test.sh --pi     the same checks on the Raspberry Pi's sockets and its
+#                      command-line program, built for this Mac, then the
+#                      Pi's own: MIDI files, settings, starting and stopping
 set -e
+setopt extendedglob
 cd "$(dirname "$0")"
+# The app in a synced folder may be the one in use, so it's never rebuilt there.
+if [[ "$PWD" == */CloudStorage/* ]]; then echo "Not in this folder: copy the project to \$TMPDIR first (AGENTS.md, section 4)."; exit 1; fi
 CACHE="${TMPDIR:-/tmp}/ms-modcache"
 mkdir -p "$CACHE"
-[[ -f Sources/MixingSurface/Version.swift ]] || ./build.sh >/dev/null
-swiftc -target arm64-apple-macos13 -module-cache-path "$CACHE" -o "$CACHE/ms-tests" \
-  Tests/main.swift $(ls Sources/MixingSurface/*.swift | grep -v -e main.swift)
-if [[ "$1" == "--dump" ]]; then "$CACHE/ms-tests" --dump $2; exit; fi
 # A failed test mustn't leave a pretend mixer running.
 # (zsh's $(jobs -p) is empty in here, so they're listed by hand.)
 typeset -a FAKES
-trap 'kill $FAKES 2>/dev/null || true' EXIT
+trap 'kill $FAKES $TURN 2>/dev/null || true' EXIT
+python3 -I Tests/turn.py > "$CACHE/turn-$$" & TURN=$!
+until grep -q go "$CACHE/turn-$$"; do sleep 0.2; done
+rm -f "$CACHE/turn-$$"
+[[ -f Sources/Core/Version.swift ]] || ./build.sh >/dev/null
+BUILD=(swiftc -target arm64-apple-macos13 -module-cache-path "$CACHE")
+APP=MixingSurface.app/Contents/MacOS/MixingSurface SOCKETS=Mac
+if [[ "$1" == "--pi" ]]; then
+  SOCKETS=Pi APP="$CACHE/mixingsurface-pi"
+  "${BUILD[@]}" -o "$APP" Sources/{Core,Pi}/*.swift
+  "${BUILD[@]}" -o "$CACHE/pi-tests" Tests/pi/main.swift Sources/Core/*.swift Sources/Pi/^main.swift
+  "$CACHE/pi-tests" || exit 1
+fi
+"${BUILD[@]}" -o "$CACHE/ms-tests" Tests/main.swift Sources/Core/*.swift Sources/Mac/^(main|TCPStream).swift Sources/$SOCKETS/TCPStream.swift
+if [[ "$1" == "--dump" ]]; then "$CACHE/ms-tests" --dump $2; exit; fi
 talk() {     # talk <name> <port> <what the test gets> -- <what the pretend mixer gets>
   local NAME=$1 PORT=$2 PIPE="$CACHE/fake-$1.in" LOG="$CACHE/fake-$1.log"; shift 2
   local -a TEST; while [[ $1 != -- ]]; do TEST+=("$1"); shift; done; shift
@@ -57,27 +75,27 @@ talk bridge-sq 51325 --bridge PIPE -- linear
 # The probe, on the real app: everything matches, then one thing doesn't.
 probe() {
   MS_PROBE_STAY=1 MS_PROBE_FOLDER="$CACHE" MS_PROBE_NATIVE_PORT=$1 MS_PROBE_MIDI_PORT=52341 \
-    MixingSurface.app/Contents/MacOS/MixingSurface --sq-probe 127.0.0.1 > "$CACHE/probe.txt" || true
+    "$APP" --sq-probe 127.0.0.1 > "$CACHE/probe.txt" || true
   grep -q "$2" "$CACHE/probe.txt" || { cat "$CACHE/probe.txt"; echo "FAIL: probe should say '$2'"; exit 1; }
 }
 python3 -I Tests/fake_mixer.py 52341 linear --log "$CACHE/fake-probe.log" < /dev/null > /dev/null & MIDI=$!; FAKES+=($MIDI)
 python3 -I Tests/fake_sq_native.py 52342 --wrong --log "$CACHE/native-wrong.log" & WRONG=$!; FAKES+=($WRONG)
 sleep 0.5
 probe 51326 "65 of 65 match"; echo "probe: ok"
-MS_PROBE_NATIVE_PORT=52342 MixingSurface.app/Contents/MacOS/MixingSurface --sq-solo-test 127.0.0.1 ip45 > "$CACHE/solo.txt" || { cat "$CACHE/solo.txt"; echo "FAIL: solo test"; exit 1; }
+MS_PROBE_NATIVE_PORT=52342 "$APP" --sq-solo-test 127.0.0.1 ip45 > "$CACHE/solo.txt" || { cat "$CACHE/solo.txt"; echo "FAIL: solo test"; exit 1; }
 [[ "$(grep SOLO "$CACHE/native-wrong.log" | tr '\n' ' ')" == "SOLO 2C 1 SOLO 2C 0 " ]] || { echo "FAIL: the solo test should send one on and one off"; exit 1; }
 [[ "$(grep SOLO "$CACHE/native-bridge.log" | tr '\n' ' ')" == "SOLO 00 1 SOLO 00 0 SOLO 01 1 SOLO 01 0 " ]] || { echo "FAIL: the app sent other solos"; exit 1; }
 echo "solo: ok"
 [[ "$(grep SELECT "$CACHE/native-bridge.log" | tr '\n' ' ')" == "SELECT 01 SELECT 04 SELECT 00 SELECT 68 SELECT 58 " ]] || { echo "FAIL: the app selected other channels: $(grep SELECT "$CACHE/native-bridge.log" | tr '\n' ' ')"; exit 1; }
-MS_PROBE_NATIVE_PORT=52342 MixingSurface.app/Contents/MacOS/MixingSurface --sq-select-test 127.0.0.1 ip3 > "$CACHE/select.txt" || { cat "$CACHE/select.txt"; echo "FAIL: select test"; exit 1; }
+MS_PROBE_NATIVE_PORT=52342 "$APP" --sq-select-test 127.0.0.1 ip3 > "$CACHE/select.txt" || { cat "$CACHE/select.txt"; echo "FAIL: select test"; exit 1; }
 [[ "$(grep SELECT "$CACHE/native-wrong.log" | tr '\n' ' ')" == "SELECT 02 " ]] || { echo "FAIL: the select test should send one"; exit 1; }
 echo "select: ok"
 sets() { grep "^SET " "$CACHE/native-$1.log" | cut -d' ' -f2- | tr '\n' ' '; }
 [[ "$(sets bridge)" == "COMP 00 1 HPF-FREQ 00 26006 LM-GAIN 00 32256 GATE 00 1 RATIO 00 22 GEQ-1 68 31232 GEQ 58 0 " ]] || { echo "FAIL: the app sent other settings: $(sets bridge)"; exit 1; }
-control() { MS_PROBE_NATIVE_PORT=$1 MixingSurface.app/Contents/MacOS/MixingSurface --sq-control-test 127.0.0.1 ip45 "${@:2}" > "$CACHE/control.txt"; }
+control() { MS_PROBE_NATIVE_PORT=$1 "$APP" --sq-control-test 127.0.0.1 ip45 "${@:2}" > "$CACHE/control.txt"; }
 control 52342 --look || { echo "FAIL: control test, looking"; exit 1; }
 [[ -z "$(sets wrong)" ]] || { echo "FAIL: --look changed something"; exit 1; }
-auxes() { MS_PROBE_NATIVE_PORT=52342 MixingSurface.app/Contents/MacOS/MixingSurface --sq-control-test 127.0.0.1 "$@" > "$CACHE/control.txt"; }
+auxes() { MS_PROBE_NATIVE_PORT=52342 "$APP" --sq-control-test 127.0.0.1 "$@" > "$CACHE/control.txt"; }
 for BAD in "aux1 comp" "aux1 compThreshold=32768" "lr gate" "ip45 geq" "lr lfShape=5" "fxr1 eq"; do
   if auxes ${=BAD}; then echo "FAIL: the control test should refuse $BAD"; exit 1; fi
 done
@@ -105,7 +123,6 @@ python3 -I Tests/fake_mixer.py 52351 audio --cq --log "$CACHE/fake-cq-probe.log"
 python3 -I Tests/fake_cq_native.py 52352 --log "$CACHE/native-cq-tools.log" & FAKES+=($!)
 sleep 0.5
 export MS_PROBE_STAY=1 MS_PROBE_FOLDER="$CACHE" MS_PROBE_NATIVE_PORT=52352 MS_PROBE_MIDI_PORT=52351
-APP=MixingSurface.app/Contents/MacOS/MixingSurface
 "$APP" --cq-probe 127.0.0.1 > "$CACHE/probe.txt" && grep -q "31 of 31 match" "$CACHE/probe.txt" || { cat "$CACHE/probe.txt"; echo "FAIL: the CQ probe"; exit 1; }
 "$APP" --cq-control-test 127.0.0.1 ip8 --look > "$CACHE/control.txt" || { cat "$CACHE/control.txt"; echo "FAIL: the CQ control test, looking"; exit 1; }
 for BAD in "aux1 comp" "usb gate" "lr gate" "ip8 hpfSlope" "lr geq" "ip8 compRatio=41" "ip17 comp"; do
@@ -120,4 +137,27 @@ if "$APP" --cq-solo-test 127.0.0.1 dca1 > "$CACHE/solo.txt"; then echo "FAIL: th
 [[ "$(grep SOLO "$CACHE/native-cq-tools.log" | tr '\n' ' ')" == "SOLO 07 1 SOLO 07 0 " ]] || { echo "FAIL: the CQ solo test should toggle once on and once off"; exit 1; }
 if grep -h "WRITE\|SILENT" "$CACHE"/native-cq-*.log; then echo "FAIL: the app sent the CQ something it shouldn't"; exit 1; fi
 echo "CQ tools: ok"
+if [[ $SOCKETS == Pi ]]; then
+  # The service itself: connects, changes nothing, refuses a second copy, stops when told.
+  export MS_FOLDER="$CACHE/pi-data" MS_WEB=127.0.0.1:52361; rm -rf "$MS_FOLDER"
+  if "$APP" --set mixer=sq mixerAddress=mixer > /dev/null; then echo "FAIL: a bad address should be refused"; exit 1; fi
+  [[ ! -e "$MS_FOLDER/config.json" ]] || { echo "FAIL: a refused setting was saved"; exit 1; }
+  "$APP" --set mixer=sq mixerAddress=127.0.0.1 showsMeters=off > /dev/null
+  kill ${FAKES[@]} 2>/dev/null || true; sleep 0.5
+  python3 -I Tests/fake_mixer.py 51325 linear --log "$CACHE/fake-service.log" < /dev/null > /dev/null & FAKES+=($!)
+  python3 -I Tests/fake_sq_native.py 51326 --log "$CACHE/native-service.log" & FAKES+=($!)
+  sleep 0.5
+  "$APP" > "$CACHE/service.txt" & SERVICE=$!; FAKES+=($SERVICE)
+  sleep 6
+  if "$APP" > "$CACHE/second.txt"; then echo "FAIL: a second copy should stop"; exit 1; fi
+  grep -q "already running" "$CACHE/second.txt" || { cat "$CACHE/second.txt"; echo "FAIL: the second copy should say why"; exit 1; }
+  python3 -I Tests/page.py 52361 || { cat "$CACHE/service.txt"; exit 1; }
+  kill -TERM $SERVICE; wait $SERVICE || { cat "$CACHE/service.txt"; echo "FAIL: the service should stop cleanly"; exit 1; }
+  grep -q '"mixerAddress" : "127.0.0.1"' "$MS_FOLDER/config.json" && grep -q '<b>Kick' "$MS_FOLDER/layout.json" || { echo "FAIL: what the page changed should be saved"; exit 1; }
+  for LINE in "Settings page: http" "SQ connected" "MS-302 The X-Touch Extender isn't connected to the Raspberry Pi" "MixingSurface stopped"; do
+    grep -q "$LINE" "$CACHE/service.txt" || { cat "$CACHE/service.txt"; echo "FAIL: the service's log should have '$LINE'"; exit 1; }
+  done
+  if grep -hE "^(SET|SOLO|WRITE|BAD|UNKNOWN|OTHER)" "$CACHE/fake-service.log" "$CACHE/native-service.log"; then echo "FAIL: the service changed something on the mixer by starting, or from the settings page"; exit 1; fi
+  echo "service: ok"
+fi
 echo "All tests passed."

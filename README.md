@@ -6,7 +6,7 @@ Extender ⇄ USB ⇄ Mac ⇄ network ⇄ mixer
 
 Needs an Apple silicon Mac with macOS 13 or later, and a mixer on SQ firmware 1.5.0 or CQ firmware 1.2.0, or later.
 
-> **Early version.** It passes its tests against a pretend mixer, but hasn't been run with a real mixer or a real Extender yet. Don't rely on it for a show.
+> **Early version.** It passes its tests against pretend mixers and has been tried with a real SQ-5 and CQ-18T, but not with a real Extender yet. Don't rely on it for a show.
 
 ## Set up
 
@@ -35,6 +35,17 @@ If macOS asks about the local network, allow it.
 Each of the 8 layers has 8 strips: any input, group, FX return, LR, aux, FX send, matrix or DCA on an SQ; any input, ST, USB, BT, FX, output or DCA on a CQ. By default, **Always keep Master LR on strip 8 (banks of 7)** is on in Settings, locking fader 8 to Master LR across every layer (`Ip 1–7`, `Ip 8–14`, …); turn it off for 8-channel banks (`Ip 1–8`, `Ip 9–16`, …) with all 8 strips free.
 
 **MixPad can follow SELECT.** In SQ MixPad, turn on **Follow SQ Channel Select** (Setup > MixPad).
+
+## Configurations
+
+Save everything that's set under a name, such as the venue or the band, and go back to it later: **Configurations** in the menu, or the button at the bottom of Settings.
+
+- **Save Configuration…** keeps the mixer, its address and options, and the layers, names and colours for both SQ and CQ. It never includes levels or anything else that's on the mixer.
+- **Choosing one loads it.** Nothing on the mixer changes. If it's for the same mixer, the faders carry on without reconnecting; if it's for another one, the app asks first while a mixer is connected.
+- **Anything you hadn't saved is kept** as "Before last load", so you can go back.
+- Each one is a file. **Show in Finder** is where to copy, rename or delete them, and **Load from File…** takes one from another Mac.
+
+Where the app shows, the Extender's port and the update source belong to your Mac, so they aren't in it.
 
 ## Opening one channel (inputs, auxes or outputs, and LR)
 
@@ -116,5 +127,9 @@ The message format comes from the notes in [allen-heath-sq-tools](https://github
 ```
 
 `Tests/fake_mixer.py` is a pretend SQ, or a CQ with `--cq`. Run it, set the address to 127.0.0.1, and you can try an Extender with no mixer.
+
+## Raspberry Pi (not ready to use)
+
+`Sources/Pi` is the same mixer logic for a Raspberry Pi with no screen, so the Extender can work without a computer, with a settings page you open from a phone. It passes the same tests on a Mac (`./test.sh --pi`), but has never run on a Raspberry Pi, and there's nothing to download for one yet.
 
 Errors are listed in [ERRORS.md](ERRORS.md). Not affiliated with Allen & Heath or Behringer.

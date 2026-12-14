@@ -1,16 +1,6 @@
 import CoreMIDI
 import Foundation
 
-extension Timer {
-    /// Repeating timer that keeps running while a menu or an alert is open.
-    static func common(_ interval: TimeInterval, _ tick: @escaping () -> Void) -> Timer {
-        let t = Timer(timeInterval: interval, repeats: true) { _ in tick() }
-        t.tolerance = interval / 4
-        RunLoop.main.add(t, forMode: .common)
-        return t
-    }
-}
-
 /// Runs `work` from the main run loop instead of a main-queue block. An alert
 /// shown inside a DispatchQueue.main block holds up every other one, which
 /// here would freeze the faders until it was closed.
@@ -92,14 +82,6 @@ final class SurfaceMIDI {
     static func portNames() -> [String] {
         let outs = Set(endpoints(sources: false).map(name))
         return Array(Set(endpoints(sources: true).map(name)).intersection(outs)).sorted()
-    }
-
-    /// Picks the Extender from the port names. An X-Touch main unit also has
-    /// "X-Touch" in its name, so one that says Ext wins.
-    static func pick(_ names: [String]) -> String? {
-        let plain = { (s: String) in s.lowercased().filter { $0.isLetter || $0.isNumber } }
-        let touches = names.filter { plain($0).contains("xtouch") }
-        return touches.first { plain($0).contains("ext") } ?? touches.first
     }
 
     func rescan() {

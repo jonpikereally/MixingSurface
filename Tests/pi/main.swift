@@ -1,0 +1,241 @@
+import Foundation
+
+// The Raspberry Pi's own parts, run on a Mac by `./test.sh --pi`. A pair of
+// connected sockets stands in for the Extender's MIDI file.
+
+var failures = 0
+func check(_ ok: Bool, _ what: String) { if !ok { failures += 1; print("FAIL: \(what)") } }
+func same<T: Equatable>(_ a: T, _ b: T, _ what: String) { check(a == b, "\(what): \(a), expected \(b)") }
+func wait(_ s: TimeInterval, until done: () -> Bool = { false }) {
+    let end = Date().addingTimeInterval(s)
+    while Date() < end, !done() { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
+}
+Platform.useOwnWords()
+var logged = ""
+ErrorReporter.write = { logged += $0 }
+
+// MARK: Finding the port
+let cards = """
+ 0 [vc4hdmi0       ]: vc4-hdmi - vc4-hdmi-0
+                      vc4-hdmi-0
+ 1 [XTouch         ]: USB-Audio - X-Touch
+                      Behringer X-Touch at usb-0000:01:00.0-1.1, full speed
+ 2 [XTouchExt      ]: USB-Audio - X-Touch-Ext
+                      Behringer X-Touch-Ext at usb-0000:01:00.0-1.2, full speed
+
+"""
+let listed = SurfaceMIDI.list(cards: cards, devices: ["controlC0", "midiC2D0", "midiC1D1", "midiC1D0", "seq", "midiCxD0", "pcmC0D0p", "midiC10D0"])
+same(listed, [.init(name: "X-Touch", path: "/dev/snd/midiC1D0"), .init(name: "X-Touch 2", path: "/dev/snd/midiC1D1"),
+              .init(name: "X-Touch-Ext", path: "/dev/snd/midiC2D0"), .init(name: "MIDI 10", path: "/dev/snd/midiC10D0")], "ports: named after their cards")
+same(SurfaceMIDI.pick(listed.map(\.name)), "X-Touch-Ext", "ports: the Extender is picked over the X-Touch")
+same(SurfaceMIDI.list(cards: "--- no soundcards ---\n", devices: []), [], "ports: none")
+
+// MARK: The port itself
+final class PretendExtender {
+    private(set) var mine: Int32 = -1
+    var heard: [UInt8] = []
+    /// Gives the app its end.
+    func plugIn() -> Int32 {
+        var pair: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { return -1 }
+        mine = pair[0]
+        Net.dontBlock(pair[0]); Net.dontBlock(pair[1])
+        var small: Int32 = 2048                 // about what a USB MIDI port holds
+        setsockopt(pair[1], SOL_SOCKET, SO_SNDBUF, &small, 4); setsockopt(pair[0], SOL_SOCKET, SO_RCVBUF, &small, 4)
+        return pair[1]
+    }
+    func pullOut() { if mine >= 0 { close(mine) }; mine = -1 }
+    func say(_ b: [UInt8]) { _ = write(mine, b, b.count) }
+    func listen() {
+        var b = [UInt8](repeating: 0, count: 65536)
+        while mine >= 0 { let n = read(mine, &b, b.count); if n > 0 { heard += b[..<n] } else { return } }
+    }
+}
+let extender = PretendExtender()
+var plugged = false, refuse = false, opened = 0
+SurfaceMIDI.lookEvery = 0.05
+SurfaceMIDI.ports = { plugged ? [.init(name: "X-Touch-Ext", path: "/dev/snd/midiC1D0")] : [] }
+SurfaceMIDI.openPort = { _ in if refuse { errno = EACCES; return -1 }; opened += 1; return extender.plugIn() }
+signal(SIGPIPE, SIG_IGN)
+
+do {
+    let s = SurfaceMIDI()
+    var changes = 0, got: [UInt8] = [], problems: [AppError] = []
+    s.onConnectionChange = { changes += 1 }; s.onBytes = { got += $0 }; s.onSendError = { problems.append($0) }
+    do { try s.start() } catch { check(false, "midi: starts with nothing plugged in") }
+    wait(0.2); check(!s.isConnected && changes == 0, "midi: nothing there")
+    s.send([0x90, 0, 0], key: "x")              // goes nowhere
+    plugged = true; wait(1) { s.isConnected }
+    check(s.isConnected && s.portName == "X-Touch-Ext" && changes == 1, "midi: found when it's plugged in")
+    extender.say([0xE0, 0x10, 0x20]); wait(1) { got.count == 3 }
+    same(got, [0xE0, 0x10, 0x20], "midi: what it sends arrives")
+    for v in 0..<100 { s.send([0xE0, UInt8(v), 0x40], key: "fader0") }
+    wait(0.3); extender.listen()
+    same(Array(extender.heard.suffix(3)), [0xE0, 99, 0x40], "midi: the newest level gets there")
+    check(extender.heard.count <= 6, "midi: the ones in between don't")
+    // More than it can hold: nothing is lost or cut in half, and nothing waits for it.
+    extender.heard = []
+    let began = Date()
+    for n in 0..<400 { s.sendNow([0xF0] + Array(repeating: UInt8(n % 100), count: 48) + [0xF7]) }
+    check(Date().timeIntervalSince(began) < 0.5, "midi: a full port doesn't hold up the faders")
+    check(s.isSending, "midi: the rest is waiting")
+    wait(5) { extender.listen(); return extender.heard.count >= 400 * 50 }
+    same(extender.heard.count, 400 * 50, "midi: all of it arrives in the end")
+    check((0..<400).allSatisfy { extender.heard.count >= ($0 + 1) * 50 && extender.heard[$0 * 50] == 0xF0 && extender.heard[$0 * 50 + 1] == UInt8($0 % 100) && extender.heard[$0 * 50 + 49] == 0xF7 }, "midi: in order, in one piece")
+    wait(0.1); check(!s.isSending, "midi: and then nothing is waiting")
+    plugged = false; extender.pullOut(); wait(1) { !s.isConnected }
+    check(!s.isConnected && changes == 2 && s.portName == nil, "midi: pulled out")
+    plugged = true; wait(1) { s.isConnected }
+    check(s.isConnected && changes == 3, "midi: and back")
+    let before = opened; extender.pullOut(); wait(1) { opened > before && s.isConnected }
+    check(s.isConnected, "midi: back even when it was too quick to see it gone")
+    s.exactName = "Something else"; check(!s.isConnected, "midi: another port was asked for")
+    s.exactName = nil; check(s.isConnected, "midi: found by itself again")
+    s.reconnect(); check(s.isConnected, "midi: reconnect")
+    refuse = true; s.reconnect(); wait(0.5)
+    check(!s.isConnected && problems.map(\.code) == [.midiFailed], "midi: not being allowed is MS-301, once")
+    refuse = false; wait(1) { s.isConnected }; check(s.isConnected, "midi: works once it's allowed")
+    plugged = false; extender.pullOut(); wait(0.3)
+    s.onConnectionChange = {}
+}
+
+// MARK: Settings
+let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? "/tmp").appendingPathComponent("ms-pi-\(getpid())")
+setenv("MS_FOLDER", folder.path, 1)
+do {
+    let file = folder.appendingPathComponent("config.json")
+    let a = FileSettings()
+    same(a.text, "", "settings: none yet")
+    same(a.change(["mixer=cq", "mixerAddress=10.0.0.5", "faderLaw=audio", "readsNames=off", "midiChannel=3"]), nil, "settings: a good line")
+    SafeFile.finish()
+    let b = FileSettings(), bridge = Bridge(b)
+    check(bridge.mixer == .cq && bridge.mixerAddress == "10.0.0.5" && bridge.faderLaw == .audio && !bridge.readsNames && bridge.showsMeters, "settings: the bridge reads them back")
+    check(b.object(forKey: "mixerAddress") == nil && b.string(forKey: "mixerAddress-cq") == "10.0.0.5", "settings: under the same names as on the Mac")
+    for bad in ["mixer=x32", "mixerAddress=10.0.0", "midiChannel=17", "faderLaw=log", "showsMeters=maybe", "volume=11", "mixer"] {
+        check(b.change(["midiChannel=9", bad]) != nil, "settings: \(bad) is refused")
+    }
+    SafeFile.finish()
+    same(FileSettings().integer(forKey: "midiChannel"), 3, "settings: a refused line changes nothing")
+    same(b.change(["midiChannel=4", "midiChannel=5"]), nil, "settings: twice in one line"); same(b.integer(forKey: "midiChannel"), 5, "settings: the last one counts")
+    same(b.change(["faderLaw=automatic"]), nil, "settings: automatic"); check(bridge.faderLaw == nil, "settings: clears the fader law")
+    SafeFile.finish(); try Data("{\"mixer\": ".utf8).write(to: file); logged = ""
+    let c = FileSettings()
+    check(c.text == "" && logged.contains("MS-503"), "settings: a damaged file is MS-503")
+    check(FileManager.default.fileExists(atPath: folder.appendingPathComponent("config.unreadable.json").path), "settings: and is kept")
+    var problem: ErrorCode?
+    let d = FileSettings(URL(fileURLWithPath: "/dev/null/config.json")); d.onProblem = { problem = $0.code }
+    d.set("sq", forKey: "mixer"); wait(2) { problem != nil }; same(problem, .settingsNotSaved, "settings: nowhere to save is MS-504")
+} catch { check(false, "settings: \(error)") }
+
+// MARK: The whole thing with an Extender and no mixer
+do {
+    let store = FileSettings(); _ = store.change(["mixer=sq"])
+    let b = Bridge(store)
+    b.start()
+    check(b.problems[.noAddress] != nil && b.problems[.noAddress]?.code.hint.contains("settings page") == true, "bridge: says where to set the address")
+    plugged = true; extender.heard = []; wait(1) { b.controller.surfaceOnline }
+    wait(1); extender.listen()
+    check(b.controller.surfaceOnline && extender.heard.contains(0xF0), "bridge: draws on the Extender")
+    extender.heard = []; b.stop(); wait(0.5) { !b.surface.isSending }; extender.listen()
+    check(extender.heard.contains(0xF0), "bridge: the displays go dark when it stops")
+    var parser = MIDIParser(), moved = false
+    parser.feed(extender.heard) { if $0[0] & 0xF0 == 0xE0 { moved = true } }
+    check(!moved, "bridge: and the faders don't move")
+}
+// MARK: The settings page: what it may change, and what it refuses
+do {
+    let store = FileSettings()
+    store.set(["mixer": "sq", "mixerAddress": "", "midiChannel": nil])
+    let b = Bridge(store); b.start()
+    let page = SettingsPage(b)
+    func make(_ c: SettingsPage.Change) -> ErrorCode? {
+        var answer: AppError?, answered = false
+        page.change(c) { answer = $0; answered = true }
+        wait(3) { answered }; check(answered, "page: \(c.what) is answered")
+        return answer?.code
+    }
+    func sq(_ what: String, _ set: (inout SettingsPage.Change) -> Void = { _ in }) -> ErrorCode? {
+        var c = SettingsPage.Change(what: what, mixer: "sq"); set(&c); return make(c)
+    }
+    same(sq("strip") { $0.layer = 0; $0.strip = 2; $0.channel = "ip9"; $0.name = "Kick\n drum"; $0.colour = 1; $0.bus = "aux3" }, nil, "page: a strip")
+    same(b.layout.layers[0].strips[2], "ip9", "page: its channel"); same(b.layout.buses[2], "aux3", "page: its bus")
+    same(b.layout.labels["ip9"], .init(name: "Kick drum", colour: 1), "page: its name, on one line, and colour")
+    same(sq("strip") { $0.layer = 0; $0.strip = 7; $0.name = "Mains" }, nil, "page: strip 8 can be named"); same(b.layout.labels["lr"]?.name, "Mains", "page: and it's LR's name")
+    same(sq("layerName") { $0.layer = 1; $0.text = String(repeating: "x", count: 500) }, nil, "page: a long name"); same(b.layout.layers[1].name.count, 40, "page: is cut")
+    let before = b.configuration
+    for (why, bad) in [("another mixer", .init(what: "strip", mixer: "cq", layer: 0, strip: 0, channel: "ip2")), ("no mixer", .init(what: "restore")),
+                       ("no such channel", .init(what: "strip", mixer: "sq", layer: 0, strip: 0, channel: "ip99", name: "No")), ("no such bus", .init(what: "strip", mixer: "sq", layer: 0, strip: 0, bus: "aux99")),
+                       ("strip 8 is kept", .init(what: "strip", mixer: "sq", layer: 0, strip: 7, channel: "ip2")), ("no such colour", .init(what: "strip", mixer: "sq", layer: 0, strip: 0, name: "No", colour: 8)),
+                       ("no such strip", .init(what: "strip", mixer: "sq", layer: 0, strip: 8, channel: "ip2")), ("no such layer", .init(what: "strip", mixer: "sq", layer: -1, strip: 0, channel: "ip2")),
+                       ("no such layer", .init(what: "layerName", mixer: "sq", text: "x", layer: 8)), ("MIDI channel", .init(what: "midiChannel", mixer: "sq", number: 17)), ("fader law", .init(what: "faderLaw", mixer: "sq", text: "log")),
+                       ("on or off", .init(what: "softKeys", mixer: "sq")), ("mixer", .init(what: "mixer", text: "x32")), ("a port that isn't there", .init(what: "extenderPort", text: "Nope")),
+                       ("nothing it knows", .init(what: "volume", mixer: "sq", number: 11)), ("a configuration that isn't there", .init(what: "removeConfiguration", name: "../config"))] as [(String, SettingsPage.Change)] {
+        same(make(bad), .changeRefused, "page: refused, \(why)")
+    }
+    same(sq("address") { $0.text = "10.0.0" }, .badAddress, "page: a bad address is MS-204")
+    same(b.configuration, before, "page: and none of that changed anything")
+    same(sq("midiChannel") { $0.number = 16 }, nil, "page: MIDI channel"); same(b.midiChannel, 16, "page: MIDI channel 16")
+    same(sq("faderLaw") { $0.text = "audio" }, nil, "page: fader law"); same(b.faderLaw, .audio, "page: audio taper")
+    same(sq("faderLaw") { $0.text = "automatic" }, nil, "page: fader law back"); same(b.faderLaw, nil, "page: automatic")
+    same(sq("showsMeters") { $0.on = false }, nil, "page: meters"); check(!b.showsMeters, "page: meters off")
+    same(sq("softKeys") { $0.on = true }, nil, "page: SoftKeys"); check(b.layout.soloPressesSoftKeys, "page: SoftKeys on")
+    same(sq("keepLR") { $0.on = false; $0.number = 0 }, nil, "page: strip 8 free"); check(!b.layout.keepLROnStrip8 && b.layout.layers[0].strips[2] == "ip9", "page: my layers stay")
+    same(sq("keepLR") { $0.on = true; $0.number = 1 }, nil, "page: strip 8 kept"); check(b.layout.keepLROnStrip8 && b.layout.hasStandardLayers(for: .sq), "page: dealt out again")
+    same(b.layout.labels["ip9"]?.name, "Kick drum", "page: names stay")
+
+    // Configurations: save, change, load, and nothing lost on the way.
+    let c = page.saved
+    same(sq("address") { $0.text = "127.0.0.1" }, nil, "page: address")
+    same(make(.init(what: "saveConfiguration", name: " Wed/ding ")), nil, "configurations: saved"); same(c.list.map(\.name), ["Wed-ding"], "configurations: under a name a file can have")
+    same(c.current, "Wed-ding", "configurations: it's the one in use"); check(!c.isChanged, "configurations: not changed yet")
+    same(make(.init(what: "saveConfiguration", name: " /. ")) == nil, true, "configurations: any name with something left"); same(make(.init(what: "removeConfiguration", name: "-.")), nil, "configurations: deleted")
+    same(make(.init(what: "saveConfiguration", name: "...")), .configurationNotSaved, "configurations: no name is MS-505")
+    same(make(.init(what: "loadConfiguration", name: "Wed-ding")), nil, "configurations: loading what's already there"); same(c.list.map(\.name), ["Wed-ding"], "configurations: keeps nothing extra")
+    let wedding = b.configuration
+    same(sq("strip") { $0.layer = 3; $0.strip = 1; $0.channel = "dca2" }, nil, "page: another strip"); check(c.isChanged, "configurations: changed since")
+    same(make(.init(what: "mixer", text: "cq")), nil, "page: the CQ"); same(b.mixer, .cq, "page: switched")
+    same(make(.init(what: "address", mixer: "cq", text: "127.0.0.2")), nil, "page: its address")
+    let church = b.configuration
+    check(church.sq.address == "127.0.0.1" && church.cq.address == "127.0.0.2" && church.sq.layout.layers[3].strips[1] == "dca2", "configurations: both mixers are in it")
+    same(make(.init(what: "loadConfiguration", name: "Wed-ding")), nil, "configurations: loaded"); same(b.configuration, wedding, "configurations: everything is back")
+    check(b.mixer == .sq && b.controller.layout == wedding.sq.layout && b.controller.midiChannel == 16, "configurations: and in use")
+    same(c.list.last?.name, Configurations.before, "configurations: what wasn't saved was kept")
+    same(make(.init(what: "loadConfiguration", name: Configurations.before)), nil, "configurations: going back"); same(b.configuration, church, "configurations: to exactly that")
+    same(c.current, nil, "configurations: which has no name")
+    same(make(.init(what: "loadConfiguration", name: "Nope")), .configurationUnreadable, "configurations: one that isn't there is MS-506"); same(b.configuration, church, "configurations: and changes nothing")
+    let file = String(decoding: try wedding.data, as: UTF8.self)
+    same(make(.init(what: "openConfiguration", text: file, name: "Wed-ding")), nil, "configurations: the same file again"); same(c.list.count, 2, "configurations: isn't kept twice"); same(b.configuration, wedding, "configurations: opened")
+    same(make(.init(what: "openConfiguration", text: String(decoding: try church.data, as: UTF8.self), name: "Wed-ding")), nil, "configurations: another file with that name"); same(c.current, "Wed-ding 2", "configurations: gets its own")
+    for bad in ["", "{}", "[]", "{\"format\": 2}", file.replacingOccurrences(of: "\"sq\"", with: "\"qu\""), file.replacingOccurrences(of: ": 16", with: ": 99")] {
+        same(make(.init(what: "openConfiguration", text: bad, name: "Bad")), .configurationUnreadable, "configurations: \(bad.prefix(20)) is refused")
+    }
+    check(!c.has("Bad") && b.configuration == church, "configurations: and not kept")
+    SafeFile.finish()
+    let again = Bridge(FileSettings()), later = Configurations(again); later.refresh(); wait(2) { !later.list.isEmpty }
+    same(again.configuration, church, "configurations: still there after a restart"); same(later.current, "Wed-ding 2", "configurations: and which one it is"); check(!later.isChanged, "configurations: unchanged")
+    try? FileManager.default.removeItem(at: Configurations.file("Wed-ding 2", c.folder)); c.refresh(); wait(2) { c.current == nil }
+    same(c.current, nil, "configurations: a deleted one isn't in use")
+    let state = try JSONEncoder().encode(page.state()); check(state.count < 60000, "page: \(state.count) bytes")
+    let began = Date(); for _ in 0..<100 { _ = page.state() }
+    print(String(format: "  the page's look at the settings: %.2f ms", Date().timeIntervalSince(began) * 10))
+    b.stop()
+
+    // The network side of it.
+    for (host, ours) in [("mixingsurface.local", true), ("mixingsurface.local:8080", true), ("192.168.1.9", true), ("raspberrypi", true), ("localhost:80", true), ("mixer.lan", true),
+                         ("evil.example", false), ("evil.example:80", false), ("192.168.1.9.evil.example", false), ("local.evil", false), ("", false), (":80", false)] { same(SettingsPage.isOurs(host: host), ours, "page: host “\(host)”") }
+    func read(_ s: String) -> String {
+        switch WebServer.read(Array(s.utf8)) { case .more: return "more"; case .refused(let r): return "\(r.status)"; case .request(let r): return "\(r.method) \(r.path) \(r.body.count)" }
+    }
+    for (asked, want) in [("GET / HTTP/1.1\r\nHost: a\r\n\r\n", "GET / 0"), ("GET /state?x=1 HTTP/1.1\r\n\r\n", "GET /state 0"), ("GET / HTTP/1.1\r\nHost: a\r\n", "more"), ("", "more"),
+                          ("POST /change HTTP/1.1\r\nContent-Length: 4\r\n\r\nabcd", "POST /change 4"), ("POST /change HTTP/1.1\r\nContent-Length: 4\r\n\r\nabc", "more"),
+                          ("POST / HTTP/1.1\r\nContent-Length: 65537\r\n\r\n", "413"), ("POST / HTTP/1.1\r\nContent-Length: -1\r\n\r\n", "400"), ("POST / HTTP/1.1\r\nContent-Length: 99999999999999999999\r\n\r\n", "400"),
+                          ("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n", "411"), ("GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n", "400"), ("GET http://a/ HTTP/1.1\r\n\r\n", "400"),
+                          ("hello\r\n\r\n", "400"), ("GET / HTTP/1.1\r\nnonsense\r\n\r\n", "400"), (String(repeating: "x", count: 9000), "431"), ("\r\n\r\n", "400")] { same(read(asked), want, "web: \(asked.prefix(40))") }
+} catch { check(false, "page: \(error)") }
+
+let hints = ErrorCode.allCases.filter { !$0.rawValue.hasPrefix("MS-1") && $0 != .localNetworkDenied }
+for c in hints { for w in ["this Mac", "the Mac", "in the menu", "~/Library", "Settings…", "macOS", "CoreMIDI"] where (c.summary + c.hint).contains(w) { check(false, "\(c.rawValue) talks about “\(w)” on a Raspberry Pi") } }
+try? FileManager.default.removeItem(at: folder)
+if failures > 0 { print(logged) }
+print("Raspberry Pi parts: \(failures == 0 ? "ok" : "\(failures) FAILED")")
+exit(failures == 0 ? 0 : 1)

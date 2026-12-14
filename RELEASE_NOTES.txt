@@ -1,4 +1,3 @@
-• SELECT now selects the channel on an SQ, as its own Sel key would. Hold SELECT for half a second to put that bus's sends on the faders; hold it again for the main mix. On a CQ, SELECT works as before.
-• The selected channel's SELECT button stays lit, also when it's picked on the mixer. The bus whose sends are on the faders blinks.
-• Opening a channel selects it on the SQ too, and SELECT moves an open channel's knobs to another strip.
-• SQ MixPad can follow along: turn on Follow SQ Channel Select under Setup > MixPad.
+• Save and load configurations: everything that's set (mixer, address, options, and the layers, names and colours for SQ and CQ) under a name you choose. Open Configurations in the menu, or use the button at the bottom of Settings.
+• Loading one never sends a level, and keeps the connection if it's for the same mixer. If you had unsaved changes, they're kept as "Before last load".
+• A configuration is an ordinary file: choose Show in Finder to copy, rename or delete it, and Load from File… to open one from another Mac.

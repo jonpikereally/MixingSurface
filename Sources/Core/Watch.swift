@@ -1,20 +1,25 @@
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 
 /// `MixingSurface --sq-watch <address> [minutes]`
 ///
 /// Never changes the mixer. Prints every change made in MixPad, another app or on the
 /// mixer: the message the mixer passes on, and what moved in its snapshot.
 /// A run of messages for one control becomes one line with all its values.
-/// The same lines go to a file in ~/Library/Logs (channel names can be in it).
+/// The same lines go to a file in ~/Library/Logs on a Mac (channel names can be in it).
 enum Watch {
     static func run(_ args: [String]) -> Never {
         setvbuf(stdout, nil, _IOLBF, 0)
         guard let host = args.first else { print("Usage: MixingSurface --sq-watch <SQ address> [minutes, 30 if left out]"); exit(2) }
         let minutes = args.dropFirst().first.flatMap(Double.init) ?? 30
         let port = ProcessInfo.processInfo.environment["MS_PROBE_NATIVE_PORT"].flatMap(UInt16.init) ?? NativeReader.port
-        let folder = ProcessInfo.processInfo.environment["MS_PROBE_FOLDER"] ?? NSHomeDirectory() + "/Library/Logs"
+        let folder = ProcessInfo.processInfo.environment["MS_PROBE_FOLDER"] ?? Platform.log.deletingLastPathComponent().path
         let path = "\(folder)/MixingSurface-watch-\(Int(Date().timeIntervalSince1970)).txt"
-        FileManager.default.createFile(atPath: path, contents: nil)
+        _ = FileManager.default.createFile(atPath: path, contents: nil)
         let file = FileHandle(forWritingAtPath: path)
         let began = Date()
         func say(_ s: String) {
@@ -84,7 +89,7 @@ enum Watch {
         }
         reader.start()
         while ended == nil, Date().timeIntervalSince(began) < minutes * 60 {
-            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.1))
+            _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.1))
             flush(Date())
         }
         flush(.distantFuture)

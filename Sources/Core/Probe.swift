@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 
 /// `MixingSurface --sq-probe <address> [MIDI channel]`, or `--cq-probe <address>`
 ///
@@ -41,7 +46,7 @@ enum Probe {
         print("Meter packets: " + (meters.sorted { $0.key < $1.key }.map { "\($0.value) of \($0.key) bytes" }.joined(separator: ", ").nonEmpty ?? "none"))
         let name = "MixingSurface-probe-\(Int(Date().timeIntervalSince1970)).txt"
         let folder = ProcessInfo.processInfo.environment["MS_PROBE_FOLDER"].map { URL(fileURLWithPath: $0) }
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs")
+            ?? Platform.log.deletingLastPathComponent()
         let file = folder.appendingPathComponent(name)
         do { try log.write(to: file, atomically: false, encoding: .utf8); print("Saved what the mixer sent: \(file.path)") }
         catch { print("Couldn't save what the mixer sent: \(error.localizedDescription)") }
@@ -64,7 +69,7 @@ enum Probe {
 
     private static func wait(_ s: TimeInterval, _ done: () -> Bool) {
         let end = Date().addingTimeInterval(s)
-        while Date() < end, !done() { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02)) }
+        while Date() < end, !done() { _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02)) }
     }
 
     private static func compare(_ s: MixerSnapshot, _ m: MixerModel, host: String, port: UInt16, channel given: Int?) -> Bool {

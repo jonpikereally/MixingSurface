@@ -1,6 +1,6 @@
 # MixingSurface error codes
 
-**Getting help from an AI assistant:** in MixingSurface, click the ⚠️ Problem row (or the error alert), press **Copy Error Details**, and paste that into the assistant together with a link to this page.
+**Getting help from an AI assistant:** in MixingSurface, click the ⚠️ Problem row (or the error alert), press **Copy Error Details**, and paste that into the assistant together with a link to this page. On a Raspberry Pi, the same button is under the problem on the settings page.
 
 Every error the app, its installer or its updater shows has a code. Codes are never reused.
 
@@ -32,8 +32,15 @@ Every error the app, its installer or its updater shows has a code. Codes are ne
 | MS-301 | Couldn't start CoreMIDI. | Quit and reopen MixingSurface. If it keeps happening, restart the Mac. |
 | MS-302 | The X-Touch Extender isn't connected to this Mac. | Switch the Extender on, connect it by USB, and check it's in MC mode with the USB interface (hold SELECT on channel 1 while switching it on). If it has an unusual name, pick it under Extender Port in the menu. |
 | MS-303 | Sending a message to the X-Touch Extender failed. | Unplug the Extender's USB cable, plug it back in, and choose Reconnect. |
+| MS-401 | The settings page couldn't start. | Raspberry Pi only. The faders still work. Another program is probably using the page's port: restart the Raspberry Pi. MixingSurface tries again every 30 seconds. |
+| MS-402 | That change wasn't made. | Raspberry Pi only. The settings page was out of date, or another device changed the mixer at the same time. The page has been brought up to date, so try again. |
+| MS-403 | The settings page can't reach the Raspberry Pi. | Raspberry Pi only. The faders may still work. Check that this phone or computer is on the Raspberry Pi's network, and that the Raspberry Pi is on. The page keeps trying. |
 | MS-501 | The saved layout couldn't be read, so the standard layout is in use. | The old file was kept, with “unreadable” in its name, in ~/Library/Application Support/MixingSurface. Set the layout up again in Settings…, or send that file to whoever helps you. |
 | MS-502 | The layout couldn't be saved. | Check that the disk isn't full and that ~/Library/Application Support is writable, then change something in Settings… to save again. |
+| MS-503 | The saved settings couldn't be read, so MixingSurface started without them. | Raspberry Pi only. The old file was kept, with “unreadable” in its name, beside the new one. Choose the mixer again. |
+| MS-504 | The settings couldn't be saved. | Raspberry Pi only. Check that the memory card isn't full or write-protected, then change the setting again. |
+| MS-505 | The configuration couldn't be saved or deleted. | What's set now is still in use. Check that the disk isn't full or write-protected, then try again. |
+| MS-506 | The configuration couldn't be loaded, so nothing was changed. | The file may be damaged, not a MixingSurface configuration, or made by a newer version. Update MixingSurface and try again, or choose another one. |
 | MS-999 | Something unexpected went wrong. | Quit and reopen MixingSurface. If it keeps happening, copy the details and ask for help. |
 | MS-601 | The installer couldn't copy the app into ~/Applications. | Check ~/Applications exists and isn't locked, then run the installer again. |
 | MS-602 | The installer couldn't sign the app for this Mac. | Run the installer again; if it repeats, run `xattr -cr ~/Applications/MixingSurface.app` first. |

@@ -1,5 +1,9 @@
 import Foundation
-import Network
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 
 /// The mixers' own control protocol (TCP 51326), which the MixPad apps use.
 /// Allen & Heath doesn't document it. The message layout here follows the
@@ -351,8 +355,7 @@ final class NativeReader {
     private(set) var handshake: NativeHandshake
     private let done: (Result<MixerSnapshot, AppError>) -> Void
     private let host: String, portNumber: UInt16, model: MixerModel
-    private var connection: NWConnection?
-    private let queue = DispatchQueue(label: "native-reader")
+    private var connection: TCPStream?
     private var framer: NativeFramer
     private var udp: Int32 = -1
     private var mixerUDP: UInt16?               // where a CQ listens for `.alive`
@@ -369,24 +372,18 @@ final class NativeReader {
     }
 
     func start() {
-        guard IPv4Address(host) != nil, let p = NWEndpoint.Port(rawValue: portNumber) else { return finish(.failure(AppError(.badAddress, host))) }
+        guard Net.number(host) != nil else { return finish(.failure(AppError(.badAddress, host))) }
         let meters = openUDP()
-        let tcp = NWProtocolTCP.Options()
-        tcp.noDelay = true
-        tcp.connectionTimeout = 4
-        let c = NWConnection(host: NWEndpoint.Host(host), port: p, using: NWParameters(tls: nil, tcp: tcp))
+        let c = TCPStream(host: host, port: portNumber, keepAlive: false)
         connection = c
-        c.stateUpdateHandler = { [weak self] s in
-            DispatchQueue.main.async {
-                guard let self, !self.finished else { return }
-                switch s {
-                case .ready: self.send(.meterPort(meters)); self.receive(c)
-                case .waiting(let e), .failed(let e): self.ended(e.localizedDescription)
-                default: break
-                }
-            }
+        c.onReady = { [weak self] in self?.send(.meterPort(meters)) }
+        c.onBytes = { [weak self] in
+            guard let self, !self.finished else { return }
+            self.framer.feed($0) { self.heard($0) }
+            if !self.finished, self.framer.broken { self.fail("the mixer sent something this app doesn't know") }
         }
-        c.start(queue: queue)
+        c.onEnd = { [weak self] in if let self, !self.finished { self.ended($0.why) } }
+        c.start()
         after(Self.patience) { if $0.result == nil { $0.fail("no full answer within \(Int(Self.patience)) seconds (reached step \($0.handshake))") } }
     }
 
@@ -422,20 +419,7 @@ final class NativeReader {
     }
 
     private func send(_ r: NativeRequest) {
-        connection?.send(content: Data(r.bytes), completion: .contentProcessed { _ in })
-    }
-
-    private func receive(_ c: NWConnection) {
-        c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, ended, error in
-            DispatchQueue.main.async {
-                guard let self, !self.finished else { return }
-                if let data { self.framer.feed([UInt8](data)) { self.heard($0) } }
-                guard !self.finished else { return }
-                if self.framer.broken { self.fail("the mixer sent something this app doesn't know") }
-                else if ended || error != nil { self.ended(error?.localizedDescription ?? "the mixer closed the connection") }
-                else { self.receive(c) }
-            }
-        }
+        connection?.send(r.bytes)
     }
 
     private func heard(_ f: NativeFrame) {
@@ -469,15 +453,8 @@ final class NativeReader {
     }
 
     private func sayAlive() {
-        guard udp >= 0, let mixerUDP else { return }
-        var to = sockaddr_in()
-        to.sin_family = sa_family_t(AF_INET)
-        to.sin_port = mixerUDP.bigEndian
-        guard inet_pton(AF_INET, host, &to.sin_addr) == 1 else { return }
-        let m = NativeRequest.alive.bytes
-        _ = withUnsafePointer(to: &to) { p in
-            p.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(udp, m, m.count, MSG_DONTWAIT, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
-        }
+        guard udp >= 0, let mixerUDP, let a = Net.number(host) else { return }
+        Net.send(NativeRequest.alive.bytes, from: udp, to: Net.address(a, mixerUDP))
     }
 
     /// The other end hung up, or never answered. A CQ that's taken sometimes
@@ -498,9 +475,8 @@ final class NativeReader {
 
     private func close() {
         timers.forEach { $0.invalidate() }; timers = []
-        connection?.stateUpdateHandler = nil
         connection?.cancel(); connection = nil
-        if let udpSource { udpSource.cancel() } else if udp >= 0 { Darwin.close(udp) }      // its cancel handler closes the socket
+        if let udpSource { udpSource.cancel() } else if udp >= 0 { Net.close(udp) }      // its cancel handler closes the socket
         udpSource = nil; udp = -1
     }
     deinit { close() }
@@ -508,24 +484,23 @@ final class NativeReader {
     /// The conversation starts with a port for meters, so there has to be one.
     /// When only names are wanted nothing reads it, and it's closed after a moment.
     private func openUDP() -> UInt16 {
-        let s = socket(AF_INET, SOCK_DGRAM, 0)
+        let s = Net.socket(stream: false)
         guard s >= 0 else { return 0 }
-        var a = sockaddr_in()
-        a.sin_family = sa_family_t(AF_INET)
+        var a = Net.address(0, 0)
         var size = socklen_t(MemoryLayout<sockaddr_in>.size)
         let ok = withUnsafeMutablePointer(to: &a) { p in
             p.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(s, $0, size) == 0 && getsockname(s, $0, &size) == 0 }
         }
-        guard ok else { Darwin.close(s); return 0 }
+        guard ok else { Net.close(s); return 0 }
         udp = s
         guard stay > 0 || keeps else { return UInt16(bigEndian: a.sin_port) }
         let source = DispatchSource.makeReadSource(fileDescriptor: s, queue: .main)
         source.setEventHandler { [weak self] in
             var buf = [UInt8](repeating: 0, count: 2048)
-            let n = recv(s, &buf, buf.count, MSG_DONTWAIT)
+            let n = recv(s, &buf, buf.count, Int32(MSG_DONTWAIT))
             if n > 0 { self?.onMeter(Array(buf.prefix(n))) }
         }
-        source.setCancelHandler { Darwin.close(s) }
+        source.setCancelHandler { Net.close(s) }
         source.resume()
         udpSource = source
         return UInt16(bigEndian: a.sin_port)

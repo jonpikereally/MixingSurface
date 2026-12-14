@@ -1,20 +1,5 @@
 import Foundation
 
-/// Where the app appears on macOS.
-enum AppPresence: String, CaseIterable {
-    case menuBar, dock, both
-
-    var title: String {
-        switch self {
-        case .menuBar: return "Menu Bar Only"
-        case .dock: return "Dock Only"
-        case .both: return "Dock and Menu Bar"
-        }
-    }
-    var showsInDock: Bool { self == .dock || self == .both }
-    var showsInMenuBar: Bool { self == .menuBar || self == .both }
-}
-
 /// Joins the parts: settings, the network link, the Extender's MIDI port and
 /// the controller. Everything here runs on the main thread.
 final class Bridge {
@@ -28,7 +13,7 @@ final class Bridge {
     private var hasSurface: Bool { surface.isConnected || virtualSurfaceOpen }
     private(set) var problems: [ErrorCode: AppError] = [:]
 
-    private let defaults = UserDefaults.standard
+    let settings: SettingsStore
     private var ticker: Timer?
     private var surfaceMissingSince: TimeInterval?
     private var silentRestarts = 0
@@ -38,65 +23,60 @@ final class Bridge {
     private var keeping = false
     private var clock: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
+    init(_ settings: SettingsStore = UserDefaults.standard) { self.settings = settings }
+
     static let silentAfter: TimeInterval = 5
     static let missingAfter: TimeInterval = 4
 
     /// Which mixer the Extender controls. Each keeps its own address, fader
     /// law, layers and names.
     var mixer: MixerModel {
-        get { defaults.string(forKey: "mixer").flatMap(MixerModel.init(rawValue:)) ?? .sq }
+        get { settings.string(forKey: "mixer").flatMap(MixerModel.init(rawValue:)) ?? .sq }
         set {
             guard newValue != mixer else { return }
             link.stop()                     // first, so nothing reaches the wrong mixer
-            defaults.set(newValue.rawValue, forKey: "mixer")
+            settings.set(newValue.rawValue, forKey: "mixer")
             useMixer()
             connectMixer()
         }
     }
-    private func key(_ k: String) -> String { mixer == .sq ? k : k + "-" + mixer.rawValue }
+    private func key(_ k: String, _ m: MixerModel? = nil) -> String { (m ?? mixer) == .sq ? k : k + "-" + (m ?? mixer).rawValue }
 
     var mixerAddress: String {
-        get { defaults.string(forKey: key("mixerAddress")) ?? "" }
+        get { settings.string(forKey: key("mixerAddress")) ?? "" }
         set {
             let v = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
             guard v != mixerAddress else { return }
-            defaults.set(v, forKey: key("mixerAddress"))
+            settings.set(v, forKey: key("mixerAddress"))
             connectMixer()
         }
     }
     var midiChannel: Int {
-        get { if let c = mixer.fixedMIDIChannel { return c }; let c = defaults.integer(forKey: "midiChannel"); return (1...16).contains(c) ? c : 1 }
+        get { mixer.fixedMIDIChannel ?? chosenChannel }
         set {
             guard mixer.fixedMIDIChannel == nil, newValue != midiChannel else { return }
-            defaults.set(newValue, forKey: "midiChannel")
+            settings.set(newValue, forKey: "midiChannel")
             controller.midiChannel = midiChannel
             link.restart(after: 0.1)
         }
     }
+    private var chosenChannel: Int { let c = settings.integer(forKey: "midiChannel"); return (1...16).contains(c) ? c : 1 }
     /// Nil is automatic.
     var faderLaw: FaderLaw? {
-        get { defaults.string(forKey: key("faderLaw")).flatMap(FaderLaw.init(rawValue:)) }
-        set { defaults.set(newValue?.rawValue, forKey: key("faderLaw")); controller.lawChoice = newValue }
+        get { settings.string(forKey: key("faderLaw")).flatMap(FaderLaw.init(rawValue:)) }
+        set { settings.set(newValue?.rawValue, forKey: key("faderLaw")); controller.lawChoice = newValue }
     }
     var extenderPort: String? {
-        get { defaults.string(forKey: "extenderPort") }
-        set { defaults.set(newValue, forKey: "extenderPort"); surface.exactName = newValue }
-    }
-    var appPresence: AppPresence {
-        get { defaults.string(forKey: "appPresence").flatMap(AppPresence.init(rawValue:)) ?? .menuBar }
-        set {
-            guard newValue != appPresence else { return }
-            defaults.set(newValue.rawValue, forKey: "appPresence")
-            onChange()
-        }
+        get { settings.string(forKey: "extenderPort") }
+        set { settings.set(newValue, forKey: "extenderPort"); surface.exactName = newValue }
     }
     /// Names (and colours on an SQ), over the mixer's own undocumented protocol.
     /// On a CQ it decides about meters and opening channels too, because staying connected
     /// keeps CQ MixPad on a computer out.
     var readsNames: Bool {
-        get { defaults.object(forKey: key("readsNames")) as? Bool ?? true }
+        get { settings.object(forKey: key("readsNames")) as? Bool ?? true }
         set {
-            defaults.set(newValue, forKey: key("readsNames"))
+            settings.set(newValue, forKey: key("readsNames"))
             stopNames()
             controller.mixerLabels = [:]
             if controller.mixerOnline { readNames() }
@@ -107,8 +87,8 @@ final class Bridge {
     /// Levels on the Extender's meters. While it's plugged in this keeps one of
     /// the mixer's app connections open.
     var showsMeters: Bool {
-        get { defaults.object(forKey: key("showsMeters")) as? Bool ?? true }
-        set { defaults.set(newValue, forKey: key("showsMeters")); onChange() }        // the next tick acts on it
+        get { settings.object(forKey: key("showsMeters")) as? Bool ?? true }
+        set { settings.set(newValue, forKey: key("showsMeters")); onChange() }        // the next tick acts on it
     }
     /// Meters, solo and opening a channel need the connection to stay open.
     private var listens: Bool { (mixer == .sq || readsNames) && controller.surfaceOnline }
@@ -181,9 +161,59 @@ final class Bridge {
         set {
             guard newValue != controller.layout else { return }
             controller.layout = newValue
-            do { try LayoutStore.save(newValue, mixer); clear(.layoutNotSaved); clear(.layoutUnreadable) }
-            catch { report(AppError(wrapping: error, as: .layoutNotSaved)) }
+            save(newValue, mixer)
         }
+    }
+    /// Each mixer's layout, once it has been read.
+    private var layouts: [MixerModel: Layout] = [:]
+    private func layout(of m: MixerModel) -> Layout {
+        if let l = layouts[m] { return l }
+        var l = Layout.standard(m)
+        SafeFile.finish()
+        do { l = try LayoutStore.load(m) }
+        catch { LayoutStore.setAside(m); report(AppError(wrapping: error, as: .layoutUnreadable)) }
+        layouts[m] = l
+        return l
+    }
+    private func save(_ l: Layout, _ m: MixerModel) {
+        layouts[m] = l
+        SafeFile.later({ try LayoutStore.save(l, m) }) { [weak self] r in
+            guard let self else { return }
+            if case .failure(let e) = r { self.report(AppError(wrapping: e, as: .layoutNotSaved)) }
+            else if self.mixer == m { self.clear(.layoutNotSaved); self.clear(.layoutUnreadable) }
+        }
+    }
+
+    /// Everything that's set now, for both kinds of mixer.
+    var configuration: Configuration {
+        func setup(_ m: MixerModel) -> Configuration.Setup {
+            .init(address: settings.string(forKey: key("mixerAddress", m)) ?? "",
+                  faderLaw: settings.string(forKey: key("faderLaw", m)).flatMap(FaderLaw.init(rawValue:)),
+                  readsNames: settings.object(forKey: key("readsNames", m)) as? Bool ?? true,
+                  showsMeters: settings.object(forKey: key("showsMeters", m)) as? Bool ?? true, layout: layout(of: m))
+        }
+        return Configuration(mixer: mixer, midiChannel: chosenChannel, sq: setup(.sq), cq: setup(.cq)).tidied
+    }
+    /// All of it at once. With the same mixer, the connection and the faders carry on.
+    func use(_ c: Configuration) {
+        let old = configuration
+        guard c != old else { return }
+        let moves = c.mixer != old.mixer || c.setup(c.mixer).address != mixerAddress || c.mixer == .sq && c.midiChannel != old.midiChannel
+        if moves { link.stop() }                // first, so nothing reaches the wrong mixer
+        var new: [String: Any?] = ["mixer": c.mixer.rawValue, "midiChannel": c.midiChannel]
+        for m in MixerModel.allCases {
+            let s = c.setup(m)
+            new[key("mixerAddress", m)] = s.address
+            new[key("faderLaw", m)] = .some(s.faderLaw?.rawValue)
+            new[key("readsNames", m)] = s.readsNames
+            new[key("showsMeters", m)] = s.showsMeters
+            if s.layout != old.setup(m).layout { save(s.layout, m) }
+        }
+        settings.set(new)
+        if moves { useMixer(); connectMixer(); return }
+        controller.layout = layout(of: mixer)
+        controller.lawChoice = faderLaw
+        if readsNames != old.setup(mixer).readsNames { readsNames = c.setup(mixer).readsNames } else { onChange() }
     }
 
     func start() {
@@ -244,9 +274,7 @@ final class Bridge {
     private func useMixer() {
         stopNames()
         clear(.layoutUnreadable); clear(.layoutNotSaved)
-        var l = Layout.standard(mixer)
-        do { l = try LayoutStore.load(mixer) }
-        catch { LayoutStore.setAside(mixer); report(AppError(wrapping: error, as: .layoutUnreadable)) }
+        let l = layout(of: mixer)
         controller.midiChannel = midiChannel
         controller.lawChoice = faderLaw
         controller.use(mixer, layout: l)
@@ -304,14 +332,15 @@ final class Bridge {
         for m in Controller.blank() where !(m.first.map { $0 & 0xF0 == 0xE0 } ?? true) { surface.sendNow(m) }
         stopNames()
         link.stop()
+        SafeFile.finish()
     }
 
-    private func report(_ e: AppError) {
-        if problems[e.code] == nil { ErrorReporter.log(e) }     // once, not on every retry
+    func report(_ e: AppError, logged: Bool = false) {
+        if problems[e.code] == nil, !logged { ErrorReporter.log(e) }        // once, not on every retry
         problems[e.code] = e
         onChange()
     }
-    private func clear(_ c: ErrorCode) { if problems.removeValue(forKey: c) != nil { onChange() } }
+    func clear(_ c: ErrorCode) { if problems.removeValue(forKey: c) != nil { onChange() } }
 }
 
 extension String {
