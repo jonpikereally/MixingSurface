@@ -5,12 +5,13 @@ import Foundation
 final class Bridge {
     let controller = Controller()
     let link = MixerLink()
-    let surface = SurfaceMIDI()
+    let surface = SurfaceMIDI(), network = NetworkExtender()
     var onChange: () -> Void = {}
     var onSurfacePaint: ([StripView]) -> Void = { _ in }
     var onMeterStep: (Int, Int) -> Void = { _, _ in }
     var virtualSurfaceOpen = false { didSet { if virtualSurfaceOpen != oldValue { surfaceChanged() } } }
-    private var hasSurface: Bool { surface.isConnected || virtualSurfaceOpen }
+    private var hasExtender: Bool { extenderOnNetwork ? network.isConnected : surface.isConnected }
+    private var hasSurface: Bool { hasExtender || virtualSurfaceOpen }
     private(set) var problems: [ErrorCode: AppError] = [:]
 
     let settings: SettingsStore
@@ -69,6 +70,35 @@ final class Bridge {
     var extenderPort: String? {
         get { settings.string(forKey: "extenderPort") }
         set { settings.set(newValue, forKey: "extenderPort"); surface.exactName = newValue }
+    }
+    /// The Extender is at `extenderAddress` on the network, instead of on a MIDI port.
+    var extenderOnNetwork: Bool {
+        get { settings.object(forKey: "extenderOnNetwork") as? Bool ?? false }
+        set { guard newValue != extenderOnNetwork else { return }; settings.set(newValue, forKey: "extenderOnNetwork"); useExtender() }
+    }
+    var extenderAddress: String {
+        get { settings.string(forKey: "extenderAddress") ?? "" }
+        set {
+            let v = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard v != extenderAddress else { return }
+            settings.set(v, forKey: "extenderAddress")
+            if extenderOnNetwork { useExtender() }
+        }
+    }
+    /// How the Extender is connected now, or nil.
+    var extenderName: String? { extenderOnNetwork ? (network.isConnected ? "Network (\(extenderAddress))" : nil) : surface.portName }
+
+    /// After choosing another place for it.
+    private func useExtender() {
+        for c in [ErrorCode.extenderNotFound, .extenderSendFailed, .extenderBadAddress, .extenderNoAnswer] { clear(c) }
+        if controller.surfaceOnline { controller.surfaceDisconnected() }
+        joinNetwork()
+        surfaceChanged()
+    }
+    private func joinNetwork() {
+        if !extenderOnNetwork { network.stop() }
+        else if let p = NetworkExtender.Place(extenderAddress) { network.start(p) }
+        else { network.stop(); report(AppError(.extenderBadAddress, extenderAddress.nonEmpty ?? "empty")) }
     }
     /// Names (and colours on an SQ), over the mixer's own undocumented protocol.
     /// On a CQ it decides about meters and opening channels too, because staying connected
@@ -229,7 +259,7 @@ final class Bridge {
         controller.toMixer = { [weak self] in self?.link.send($0, key: $1) }
         controller.toSurface = { [weak self] bytes, key in
             guard let self else { return }
-            self.surface.send(bytes, key: key)
+            if self.extenderOnNetwork { self.network.send(bytes, key: key) } else { self.surface.send(bytes, key: key) }
             if bytes.count == 2, bytes[0] == 0xD0 {
                 self.onMeterStep(Int(bytes[1] >> 4), Int(bytes[1] & 0x0F))
             }
@@ -268,12 +298,16 @@ final class Bridge {
         link.onBytes = { [weak self] in self?.controller.mixerSent($0) }
         link.onProblem = { [weak self] in self?.report($0) }
 
-        surface.onBytes = { [weak self] in self?.controller.surfaceSent($0) }
-        surface.onSendError = { [weak self] in self?.report($0) }
-        surface.onConnectionChange = { [weak self] in self?.surfaceChanged() }
+        // A port that's plugged in stays open, but counts only when the Extender isn't on the network.
+        surface.onBytes = { [weak self] in if let self, !self.extenderOnNetwork { self.controller.surfaceSent($0) } }
+        surface.onSendError = { [weak self] in if let self, !self.extenderOnNetwork { self.report($0) } }
+        surface.onConnectionChange = { [weak self] in if let self, !self.extenderOnNetwork { self.surfaceChanged() } }
+        network.onBytes = { [weak self] in self?.controller.surfaceSent($0) }
+        network.onConnectionChange = { [weak self] in if let self, self.extenderOnNetwork { self.surfaceChanged() } }
         surface.exactName = extenderPort
         surfaceMissingSince = clock
         do { try surface.start() } catch { report(AppError(wrapping: error, as: .midiFailed)) }
+        joinNetwork()
         connectMixer()
         ticker = Timer.common(0.05) { [weak self] in self?.tick() }
     }
@@ -299,7 +333,7 @@ final class Bridge {
     private func surfaceChanged() {
         if hasSurface {
             surfaceMissingSince = nil
-            clear(.extenderNotFound); clear(.extenderSendFailed)
+            clear(.extenderNotFound); clear(.extenderSendFailed); if hasExtender { clear(.extenderNoAnswer) }
             if !controller.surfaceOnline { controller.surfaceConnected() }
             else { controller.repaintAll() }
             if controller.mixerOnline, listens != keeping || (listens && names == nil) { namesFailed = 0; readNames() }
@@ -323,13 +357,16 @@ final class Bridge {
                 clear(.mixerSilent); clear(.mixerBusy)
             }
         }
-        if let since = surfaceMissingSince, clock - since > Self.missingAfter, problems[.extenderNotFound] == nil, problems[.midiFailed] == nil {
+        guard let since = surfaceMissingSince, clock - since > Self.missingAfter else { return }
+        if extenderOnNetwork {
+            if problems[.extenderNoAnswer] == nil, problems[.extenderBadAddress] == nil { report(AppError(.extenderNoAnswer, "\(extenderAddress): \(network.why)")) }
+        } else if problems[.extenderNotFound] == nil, problems[.midiFailed] == nil {
             report(AppError(.extenderNotFound, "MIDI ports: " + (SurfaceMIDI.portNames().joined(separator: ", ").nonEmpty ?? "none")))
         }
     }
 
     func reconnect() {
-        surface.reconnect()
+        if extenderOnNetwork { network.reconnect() } else { surface.reconnect() }
         connectMixer()
     }
 
@@ -337,7 +374,8 @@ final class Bridge {
     func stop() {
         ticker?.invalidate(); ticker = nil
         controller.surfaceDisconnected()            // lets go of any held SoftKey
-        for m in Controller.blank() where !(m.first.map { $0 & 0xF0 == 0xE0 } ?? true) { surface.sendNow(m) }
+        let dark = Controller.blank().filter { !($0.first.map { $0 & 0xF0 == 0xE0 } ?? true) }
+        if extenderOnNetwork { network.stop(after: dark) } else { for m in dark { surface.sendNow(m) } }
         stopNames()
         link.stop()
         SafeFile.finish()

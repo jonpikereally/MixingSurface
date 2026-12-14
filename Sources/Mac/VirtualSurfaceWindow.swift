@@ -5,6 +5,9 @@ import AppKit
 /// `Controller.handle(_:)` events and displays the exact same `StripView` state
 /// and meter steps as the MIDI surface.
 final class VirtualSurfaceWindow: NSWindowController, NSWindowDelegate {
+    /// What the window and its menu items are called.
+    static let name = "Virtual Extender Surface"
+
     private let bridge: Bridge
     private let onOpenSettings: () -> Void
     private var strips: [StripControlView] = []
@@ -27,7 +30,7 @@ final class VirtualSurfaceWindow: NSWindowController, NSWindowDelegate {
         let w = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                          styleMask: [.titled, .closable, .miniaturizable],
                          backing: .buffered, defer: false)
-        w.title = "MixingSurface"
+        w.title = Self.name
         w.isReleasedWhenClosed = false
         w.appearance = NSAppearance(named: .darkAqua)
         w.backgroundColor = NSColor(srgbRed: 0.10, green: 0.11, blue: 0.13, alpha: 1)
@@ -140,7 +143,7 @@ final class VirtualSurfaceWindow: NSWindowController, NSWindowDelegate {
     func refresh(_ views: [StripView]? = nil) {
         let c = bridge.controller
         let current = views ?? c.views()
-        window?.title = "MixingSurface — \(c.model.name)"
+        window?.title = "\(Self.name) — \(c.model.name)"
 
         let online = c.mixerOnline
         statusDot.layer?.backgroundColor = (online

@@ -131,6 +131,19 @@ same(MCU.text(2, row: 1, "Café"), hex("F0 00 00 66 15 12 46 43 61 66 65 20 20 2
 same(MCU.text(0, row: 0, "Saxophone").count, 15, "long names are cut to 7")
 same(SurfaceMIDI.pick(["IAC", "X-Touch INT", "X-Touch-Ext"]), "X-Touch-Ext", "picks the Extender")
 same(SurfaceMIDI.pick(["IAC", "Morningstar MC6"]), nil, "nothing to pick")
+for (t, want) in [("192.168.1.70", "ok"), (" 192.168.1.70 ", "ok"), ("192.168.1.70:5006", "ok"), ("", "no"), ("here", "no"), ("192.168.1", "no"), ("192.168.1.70:", "no"), ("192.168.1.70:0", "no"), ("192.168.1.70:65535", "no"), ("192.168.1.70:5:6", "no"), ("0.0.0.0", "no")] {
+    same(NetworkExtender.Place(t) == nil ? "no" : "ok", want, "Extender's address “\(t)”")
+}
+same(NetworkExtender.Place("192.168.1.70")?.port, 5004, "the Extender's usual port")
+same(NetworkExtender.packet([[0x90, 1, 127], [0xD0, 5]], sequence: 258, time: 3, from: 4), hex("80 61 01 02 00 00 00 03 00 00 00 04 06 90 01 7F 00 D0 05"), "a packet for the Extender")
+do {    // whatever arrives, it must not crash or give out half a message
+    var rng = SystemRandomNumberGenerator(), odd = 0
+    for _ in 0..<40_000 {
+        let p = [UInt8.random(in: 0x80...0xBF, using: &rng), 0x61] + (0..<Int.random(in: 10...60, using: &rng)).map { _ in UInt8.random(in: 0...255, using: &rng) }
+        for m in NetworkExtender.messages(in: p) where m.isEmpty || m[0] >= 0x80 && m[0] < 0xF0 && m.count != (0xC0..<0xE0 ~= m[0] ? 2 : 3) { odd += 1 }
+    }
+    same(odd, 0, "odd packets")
+}
 
 // MARK: Controller, with a clock and a mixer made of closures
 final class Rig {
@@ -1188,6 +1201,88 @@ if let i = CommandLine.arguments.firstIndex(of: "--bridge"), CommandLine.argumen
     b.stop()
     print("bridge: \(failures == 0 ? "ok" : "FAILED")")
     exit(failures == 0 ? 0 : 1)
+}
+
+// MARK: The Extender over the network, with the pretend one
+final class MemorySettings: SettingsStore {
+    var v: [String: Any] = [:]
+    func string(forKey key: String) -> String? { v[key] as? String }
+    func integer(forKey key: String) -> Int { v[key] as? Int ?? 0 }
+    func object(forKey key: String) -> Any? { v[key] }
+    func set(_ value: Any?, forKey key: String) { v[key] = value }
+    func set(_ new: [String: Any?]) { for (k, x) in new { v[k] = x } }
+}
+if let i = CommandLine.arguments.firstIndex(of: "--extender"), CommandLine.arguments.count > i + 3 {
+    let port = CommandLine.arguments[i + 1], fifo = FileHandle(forWritingAtPath: CommandLine.arguments[i + 2]), log = CommandLine.arguments[i + 3]
+    func tell(_ s: String) { fifo?.write(Data((s + "\n").utf8)) }
+    func lines(_ start: String) -> [String] { ((try? String(contentsOfFile: log, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init).filter { $0.hasPrefix(start) } }
+    func wait(_ seconds: Double, _ done: () -> Bool = { false }) {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end, !done() { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
+    }
+    let before = failures
+    NetworkExtender.askEvery = 0.2; NetworkExtender.checkEvery = 0.2; NetworkExtender.lostAfter = 0.8
+    guard let place = NetworkExtender.Place("127.0.0.1:\(port)") else { print("FAIL: place"); exit(1) }
+    let n = NetworkExtender()
+    var got: [UInt8] = [], changes: [Bool] = []
+    n.onBytes = { got += $0 }; n.onConnectionChange = { changes.append(n.isConnected) }
+    n.send([0x90, 1, 2], key: "x")                              // before it's connected: nothing to send it to
+    n.start(place)
+    wait(3) { n.isConnected }
+    check(n.isConnected && changes == [true], "network: joins the Extender")
+    let text = MCU.text(0, row: 0, "Vox")
+    n.sendNow([MCU.fader(3, 12544), text, MCU.led(1, true)]); n.sendNow([MCU.meter(2, 5)])
+    wait(1) { lines("MIDI").count == 4 }
+    same(lines("MIDI"), [MCU.fader(3, 12544), text, MCU.led(1, true), MCU.meter(2, 5)].map { "MIDI " + $0.map { String(format: "%02x", $0) }.joined(separator: " ") }, "network: several messages in a packet arrive whole, in order")
+    for k in 0..<8 { for r in 0..<2 { n.send(MCU.text(k, row: r, "Strip \(k)"), key: "t\(k)\(r)") } }
+    wait(1) { lines("MIDI").count == 20 }
+    same(lines("MIDI").count, 20, "network: all the displays arrive")
+    tell("touch 2"); tell("fader 2 9000"); tell("lift 2"); tell("fader 2 9000")       // its numbers wrap past 65535 in here
+    wait(1) { got.count == 12 }
+    same(got, [0x90, 106, 127] + MCU.fader(2, 9000) + [0x90, 106, 0] + MCU.fader(2, 9000), "network: touch, fader and lift arrive")
+    got = []; tell("twice"); wait(0.3); same(got, [], "network: the same packet twice counts once")
+    tell("many"); wait(1) { got.count == 24 }
+    same(got, [0xE2, 0, 1, 0xE2, 0, 2, 0x90, 106, 127, 0x90, 106, 0, 0xF0, 0, 0, 0x66, 0x15, 1, 0xF7, 0xB0, 17, 65], "network: running status, delays, SysEx, and the journal is left out")
+    got = []; tell("touch 5"); tell("lose"); tell("lift 5"); tell("fader 1 64")
+    wait(1) { got.count == 9 }
+    same(got, [0x90, 109, 127, 0x80, 109, 0] + MCU.fader(1, 64), "network: a lost lift doesn't leave the fader touched")
+    check(!lines("RECEIPT").isEmpty && lines("CLOCK").count > 1, "network: keeps checking, and says what arrived")
+    changes = []; tell("off"); wait(3) { !n.isConnected }
+    check(!n.isConnected && changes == [false] && n.why == "it stopped answering", "network: notices that it's gone (\(n.why))")
+    n.send(MCU.led(1, true), key: "x"); wait(0.5); tell("on"); wait(3) { n.isConnected }
+    same(changes, [false, true], "network: joins again by itself")
+    got = []; tell("fader 0 128"); wait(1) { !got.isEmpty }; same(got, MCU.fader(0, 128), "network: and hears it again")
+    tell("bye"); wait(1) { !n.isConnected }; check(!n.isConnected, "network: the Extender can end it")
+    wait(4) { n.isConnected }; check(n.isConnected, "network: then it's asked again")
+    tell("refuse"); n.reconnect(); wait(1) { n.why.hasPrefix("it refused") }
+    check(!n.isConnected && n.why.hasPrefix("it refused"), "network: a refusal is told apart from silence")
+    tell("accept"); wait(5) { n.isConnected }; check(n.isConnected, "network: asks again after a refusal")
+    let byes = lines("GOODBYE").count; n.stop(); wait(1) { lines("GOODBYE").count > byes }
+    check(!n.isConnected && lines("GOODBYE").count == byes + 1, "network: says goodbye"); wait(0.6)
+
+    // The whole app, with no mixer: the Extender's displays still have to come and go.
+    let store = MemorySettings(); store.v = ["extenderAddress": "127.0.0.1:\(port)", "extenderOnNetwork": true]
+    let b = Bridge(store); b.start()
+    wait(3) { b.controller.surfaceOnline }
+    check(b.controller.surfaceOnline && b.extenderName == "Network (127.0.0.1:\(port))", "network: the app uses it (\(b.extenderName ?? "no"))")
+    var mark = lines("MIDI").count; func texts() -> Int { lines("MIDI").dropFirst(mark).filter { $0.hasPrefix("MIDI f0 00 00 66 15 12") }.count }
+    wait(0.5); tell("off"); wait(3) { !b.controller.surfaceOnline }
+    check(!b.controller.surfaceOnline && b.extenderName == nil, "network: the app knows it's gone")
+    wait(6) { b.problems[.extenderNoAnswer] != nil }
+    check(b.problems[.extenderNoAnswer] != nil && b.problems[.extenderNotFound] == nil, "network: and says so, as MS-305")
+    mark = lines("MIDI").count; tell("on"); wait(3) { texts() >= 16 }
+    check(texts() >= 16 && b.problems[.extenderNoAnswer] == nil, "network: every display is drawn again when it's back (\(texts()))")
+    b.extenderAddress = "here"; wait(0.2)
+    check(b.problems[.extenderBadAddress] != nil && !b.controller.surfaceOnline, "network: an address that isn't one is MS-304")
+    b.extenderAddress = "127.0.0.1:\(port)"; wait(3) { b.controller.surfaceOnline }
+    check(b.controller.surfaceOnline && b.problems[.extenderBadAddress] == nil, "network: and the right one clears it")
+    let goodbyes = lines("GOODBYE").count; b.extenderOnNetwork = false; wait(0.5)
+    check(b.extenderName == b.surface.portName && lines("GOODBYE").count == goodbyes + 1 && b.extenderAddress.hasSuffix(port), "network: back to USB, and the address is kept")
+    b.extenderOnNetwork = true; wait(3) { b.controller.surfaceOnline }; wait(0.3)
+    mark = lines("MIDI").count; b.stop(); wait(0.5)
+    check(texts() >= 16 && lines("MIDI").dropFirst(mark).allSatisfy { !$0.hasPrefix("MIDI e") }, "network: quitting clears the displays and leaves the faders (\(texts()), \(lines("MIDI").dropFirst(mark).count))")
+    print("network Extender: \(failures == before ? "ok" : "FAILED")")
+    exit(failures == before ? 0 : 1)
 }
 
 // MARK: Over TCP, with the pretend mixer

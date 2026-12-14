@@ -2,7 +2,7 @@
 
 A Mac menu bar app that turns a Behringer X-Touch Extender into a fader surface for an Allen & Heath **SQ** (SQ-5, SQ-6, SQ-7, SQ-Rack) or **CQ** (CQ-12T, CQ-18T, CQ-20B).
 
-Extender ⇄ USB ⇄ Mac ⇄ network ⇄ mixer
+Extender ⇄ USB or network ⇄ Mac ⇄ network ⇄ mixer
 
 Needs an Apple silicon Mac with macOS 13 or later, and a mixer on SQ firmware 1.5.0 or CQ firmware 1.2.0, or later.
 
@@ -10,7 +10,7 @@ Needs an Apple silicon Mac with macOS 13 or later, and a mixer on SQ firmware 1.
 
 ## Set up
 
-1. **Extender (optional):** hold SELECT on channel 1 while switching it on. Set it to **MC** mode and the **USB** interface, then connect it to the Mac by USB. Without an Extender plugged in, choose **Mixing Surface** (`⌘1`) from the menu bar (or Dock / Window menu) to open an on-screen 8-strip virtual Extender that runs through the same controls, meters and safety rules. You can choose whether the app lives in the **Menu Bar Only**, **Dock Only**, or **Dock and Menu Bar** in Settings (or under **Show App In**).
+1. **Extender (optional):** hold SELECT on channel 1 while switching it on. Set it to **MC** mode and the **USB** interface, then connect it to the Mac by USB. Or connect it by Ethernet (below). Without an Extender, choose **Virtual Extender Surface** (`⌘1`) from the menu bar (or Dock / Window menu) to open an on-screen 8-strip virtual Extender that runs through the same controls, meters and safety rules. You can choose whether the app lives in the **Menu Bar Only**, **Dock Only**, or **Dock and Menu Bar** in Settings (or under **Show App In**).
 2. **Network:** put the Mac on the same network as the mixer. Use a cable if you can.
 3. **App:** open the app's menu bar item (it says SQ or CQ). Choose SQ or CQ under **Format**, then your mixer under **Mixer**: opening that searches the network and lists the mixers by name. If yours isn't there, choose **Enter Address…** and type its IP address. Settings… has the same choices.
 4. **SQ only:** set the MIDI channel to match the mixer's, under Utility → General → MIDI. A CQ always uses channel 1.
@@ -18,6 +18,18 @@ Needs an Apple silicon Mac with macOS 13 or later, and a mixer on SQ firmware 1.
 The app controls one mixer at a time. Switch under Format in the menu; SQ and CQ each keep their own address, layers and names.
 
 If macOS asks about the local network, allow it.
+
+### The Extender over the network
+
+Instead of USB, the Extender can be anywhere on the Mac's network, by cable from its REMOTE port. The app connects to it directly, so you don't need to set anything up in Audio MIDI Setup.
+
+1. Hold SELECT on channel 1 while switching the Extender on. Knob 1: **MC**. Knob 2: **Network**. With knob 3 on **Mode**, turn knob 4 to **SLAVE**. With knob 3 on **DHCP**, turn knob 4 to **ON**. Press SELECT 1 to save.
+2. Wait until the address on its displays stops changing.
+3. In Settings…, under **Extender**, set Location to **Network** and type that address.
+
+If it's switched off or unplugged, the app notices within about 5 seconds, and connects again and redraws everything when it's back. If the Extender is already connected to a session in macOS's MIDI Network Setup, disconnect it there first.
+
+A router can give the Extender another address later. If it stops connecting, compare the address on its displays with the one in Settings, or give it a fixed one in your router.
 
 ## What the controls do
 

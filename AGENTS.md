@@ -4,7 +4,7 @@
 
 A Behringer X-Touch Extender (USB, Mackie mode) controls an Allen & Heath SQ or CQ, one at a time (bought for an SQ-Rack and a CQ-18T). **One project, two programs that share the mixer logic:** a Mac menu bar app (AppKit), and a program for a Raspberry Pi with no screen (section 11). Swift, `swiftc`, no packages. If it stops, the mix stays as it is and the mixer's own screen still works.
 
-**Status 2026-12-14: v0.15, built and tested against pretend mixers. Its own-protocol messages have been tried one at a time on a real SQ-5 and CQ-18T (section 9). The app has connected to a real CQ-18T, and v0.14 has run with a real Extender and SQ-5, which showed that faders sprang back (section 7; fixed in v0.15, not yet tried on the Extender). Nobody has worked through the rest of section 6. The Raspberry Pi program passes the same tests on a Mac but has never run on a Pi. Not for a gig until section 6 passes.**
+**Status 2026-12-14: v0.16, built and tested against pretend mixers. Its own-protocol messages have been tried one at a time on a real SQ-5 and CQ-18T (section 9). The app has connected to a real CQ-18T, and v0.14 has run with a real Extender and SQ-5, which showed that faders sprang back (section 7; fixed in v0.15, which works on the real Extender). v0.16 can reach the Extender over the network by itself (section 10); that part joined the real one, but the whole app hasn't run that way with a mixer. Nobody has worked through the rest of section 6. The Raspberry Pi program passes the same tests on a Mac but has never run on a Pi. Not for a gig until section 6 passes.**
 
 ## 2. Where it runs
 
@@ -23,7 +23,7 @@ Xcode Command Line Tools and python3. Builds and tests run in Claude Code's sand
 
 ## 4. Build, test, release
 
-`./test.sh` (offline checks, then TCP against `Tests/fake_mixer.py` as an SQ in both tapers and as a CQ, then the mixers' own protocol against `Tests/fake_sq_native.py` and `Tests/fake_cq_native.py` (which fail the run if the app sends anything it shouldn't), then the network search against `Tests/fake_find.py`, then the whole bridge with each; needs ports 51325 and 51326 free; `--pi` uses 52361 for the settings page too).
+`./test.sh` (offline checks, then TCP against `Tests/fake_mixer.py` as an SQ in both tapers and as a CQ, then the mixers' own protocol against `Tests/fake_sq_native.py` and `Tests/fake_cq_native.py` (which fail the run if the app sends anything it shouldn't), then an Extender on the network against `Tests/fake_extender.py`, the network search against `Tests/fake_find.py`, then the whole bridge with each; needs ports 51325 and 51326 free; `--pi` uses 52361 for the settings page too).
 
 **Never run `./build.sh`, `./release.sh` or `./test.sh` in this folder** (they refuse to). They'd replace `MixingSurface.app` here, and that may be the copy in use. Copy the project to `$TMPDIR` and build, test and release there, then copy back the source, `VERSION` and `updates/`, never the app. It's updated from GitHub, in the app.
 
@@ -66,6 +66,7 @@ The code is in three folders, with no packages or modules between them. The Mac 
 | `Configuration.swift` | Everything that's set, for both kinds of mixer, as one file; the folder of saved ones (`Configurations`). Loading first keeps an unsaved setup as “Before last load”. `Bridge.use` puts one into effect, and leaves the connection alone if the mixer is the same. The menu is `Mac/ConfigurationsMenu.swift` |
 | `Net.swift`, `SafeFile.swift`, `Shared.swift` | Socket calls that differ between macOS and Linux; saving that survives a power cut; small shared things |
 | `Mac/` and `Pi/TCPStream.swift` | One TCP connection: Apple's Network framework, or plain sockets |
+| `NetworkExtender.swift` | The Extender over Ethernet: RTP-MIDI in plain UDP, for both programs. Invites the Extender, checks on it every 1.5 s, gives up after 5 s of silence and invites it again (section 10) |
 | `Mac/` and `Pi/SurfaceMIDI.swift` | The Extender's port: CoreMIDI, or the kernel's `/dev/snd/midiC*D*` files |
 | `Mac/VirtualSurfaceWindow.swift` | On-screen X-Touch Extender window (drives the same `Controller` events and `StripView` / meters as the hardware) |
 | `Pi/WebServer.swift`, `Pi/SettingsPage.swift`, `Pi/WebPage.swift` | The settings page (section 11): a small web server on its own queue; what the page shows and may change; the page itself |
@@ -95,7 +96,7 @@ PA and headphones **off or down**. In order:
 ## 7. Not confirmed
 
 - Extender in MC mode: the 72 (hex) colour message, the knobs and the SOLO buttons. From general Mackie/X-Touch knowledge, not a Behringer document. **Confirmed on a real Extender (firmware 1.22, 2026-12-14, `--monitor`):** the port is `X-Touch-Ext X-TOUCH_INT` and is found by itself, also after it was away; device ID 15 (hex); touch notes 104–111 (strips 1, 2, 7, 8 tried); REC, MUTE and SELECT notes; faders send 0 to 16380. After starting it repeats `F0 00 00 66 15 01 …` (Mackie's "who are you") and `… 14 V1.22` a few times. The app doesn't answer and nothing seems to need it.
-- **The Extender drives a fader back to the last position it was *told*, a moment after the finger lifts.** A move by hand doesn't count until it's sent back. v0.14 only told it about moves that came from the mixer, so faders returned to old places, and the next touch sent that level (seen on 2026-12-14: off, then 0 dB). `SurfacePainter.told` and the test "the Extender drives a fader back" cover it. **The fix hasn't been tried on the real Extender yet.**
+- **The Extender drives a fader back to the last position it was *told*, a moment after the finger lifts.** A move by hand doesn't count until it's sent back. v0.14 only told it about moves that came from the mixer, so faders returned to old places, and the next touch sent that level (seen on 2026-12-14: off, then 0 dB). `SurfacePainter.told` and the test "the Extender drives a fader back" cover it. v0.15 was tried on the real Extender the same day and works.
 - An SQ seems to take one network MIDI connection at a time, like a CQ: while the app was connected to an SQ-5, a second connection to port 51325 was reset each time (MS-206). So quit the app before `--sq-probe`, or it can't compare with MIDI.
 - The CQ document says it announces changes made on the unit or in its app. Whether the SQ does too, and whether either echoes what it's sent. The app copes either way.
 - Whether CQ firmware after 1.2 changed anything from Issue 4. No later document turned up.
@@ -124,7 +125,7 @@ The documented MIDI protocol stops at levels, mutes, pans, sends, scenes and Sof
 
 Next: one control at a time, checked against MixPad: what isn't known on the CQ yet, then preamp gain last. Add each to `MixerControl` and try it with `--sq-control-test` or `--cq-control-test`. Ask before trying any of them on a real mixer. Keep MIDI for the faders until the private link has proved itself. Ask before anything that switches 48V or jumps preamp gain.
 
-## 10. Without a laptop (waiting for the Extender)
+## 10. Without a laptop
 
 The goal is the Extender on an iPad, or straight on the network. **Decided 2026-12-13:** when the Extender arrives, build the iPad app and test the Ethernet connection. The Raspberry Pi program (section 11) doesn't have to wait for it.
 
@@ -134,7 +135,21 @@ When it arrives: first section 6 over USB on the Mac, then the same over Etherne
 - Behringer calls the Extender class-compliant over USB, for macOS and Windows; nothing found that confirms iPadOS.
 - iPadOS pauses apps that aren't on screen, so plan for running side by side with MixPad.
 - Installing from Xcode with a free Apple account lasts 7 days; a paid developer account (US$99 a year) makes it a year. The self-updater can't work on an iPad.
-- **Network:** the Extender's Ethernet port carries RTP-MIDI, meant for DAWs. The SQ and CQ don't understand it, so something still has to translate. Users report it working with Logic, but with sessions that need reconnecting after sleep. Try USB first.
+- **Network:** the Extender's Ethernet port carries RTP-MIDI, meant for DAWs. The SQ and CQ don't understand it, so something still has to translate. Users report it working with Logic, but with sessions that need reconnecting after sleep. USB works (v0.15), and **so does the network, on a Mac, since 2026-12-14** (v0.15, no change to the app). How it was set up:
+  - Extender: hold SELECT 1 while switching on; encoder 2 to Network, encoder 3 to "Mode", encoder 4 from MASTER to SLAVE (MASTER comes first in the manual's diagram, with 192.168.1.101 as the address it calls; display 5 says "SlvPort" in MASTER and "Port" in SLAVE), encoder 3 to "DHCP", encoder 4 to ON, SELECT 1 to save. Slave: the Mac connects to the Extender's address, port 5004.
+  - Mac: Audio MIDI Setup > MIDI Studio > Configure Network Driver, a new session of type RTP (not Network MIDI 2.0). With "X-Touch" in its name, `SurfaceMIDI.pick` should find the port without Settings; a USB port named X-Touch-Ext wins over it.
+  - The Extender shows "IP: ... wait..." until a session is connected; the message goes away when it is. So that screen means it's on the network but nothing has joined.
+  - What went wrong first: The Extender answered ping, but no invitation on UDP 5000 to 5011 (the same test did get an answer from the Mac's own session), and it didn't call the Mac on 5004 or 5005 in 25 seconds. macOS said "didn't respond to the connection request". The Extender's role hadn't been changed, so it was most likely still MASTER, which calls out and answers nobody. **Switched to SLAVE, it accepted an invitation at once** (it calls itself "X-TOUCH-"). The Mac's session then connected: the Extender is listed as a peer and its "wait..." message went away. Once Extender Port was set to that session, it worked. The app doesn't follow when the Extender joins a different session from the one chosen under Extender Port. The Mac's session was on port 5006, had no peers, and had "Who may connect to me" on No one, which matters only in MASTER role.
+  - `defaults -currentHost read com.apple.MIDI` shows the session's `port`, `join-policy` (0 = No one) and `peers`.
+  - The session's port exists whether or not the Extender is there, so the app can't see it leave or come back, and won't redraw by itself (worked out from the code; switching the Extender off and on, and the Mac sleeping, haven't been tried. macOS saved the Extender under `persistent-peers`, so it may rejoin by itself). "Resend Everything to the Extender" does. If that's a nuisance, redraw when its `F0 00 00 66 15 01` greeting arrives.
+
+- **The app connects to the Extender by itself** (v0.16): Settings > Extender > Location > Network, or Extender Port in the menu. It needs no session in macOS. Asked for because after unplugging the Extender it had to be connected again by hand in MIDI Network Setup every time.
+  - Why not through macOS: `MIDINetworkSession.default()` comes back empty on macOS 26.6 (disabled, port 0) even with sessions running, and the property that holds them (`apple.midirtp.session`) isn't documented.
+  - `extenderOnNetwork` and `extenderAddress` are the settings. A MIDI port that's plugged in stays open but is ignored while the first is on.
+  - It sends no recovery journal and skips the one that arrives. When a packet goes missing it lets go of everything that was held, so a fader can't stay "touched".
+  - The goodbye goes to another port than the MIDI and can overtake it, so quitting waits about 60 ms between clearing the displays and saying goodbye.
+  - **Tried on the real Extender on 2026-12-14** with this class alone, not the whole app: it joined in 0.01 s, the displays showed what was sent (several messages in a packet, no journal), and faders, touch, knobs, knob presses and one each of REC, SOLO, MUTE and SELECT all arrived. Switched off and on again, it was noticed after about 5 s and joined again 11 s later by itself. Not tried: a whole session with the mixer, the motors, the Mac sleeping, and macOS's own session connected at the same time (it was disconnected first).
+  - The Raspberry Pi program can do it too, but its settings page and `--set` don't offer it yet.
 
 ## 11. Raspberry Pi (started 2026-12-13, not run on a Pi yet)
 

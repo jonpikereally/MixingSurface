@@ -83,19 +83,21 @@ https://github.com/jonpikereally/MixingSurface
 
 INSTALL
 1. Double-click "Install MixingSurface.command".
-   If macOS blocks it: right-click it, choose Open, then Open again.
+   If macOS blocks it: open System Settings > Privacy & Security, scroll down
+   and click Open Anyway. (Before macOS 15: right-click it and choose Open.)
 2. Look for "SQ" or "CQ" in the menu bar.
 
 SET UP
 1. Hold SELECT on the Extender's channel 1 while switching it on. Set it to
-   MC mode and the USB interface, then connect it to the Mac by USB.
+   MC mode and the USB interface, then connect it to the Mac by USB. To use
+   its Ethernet port instead, see the README on GitHub.
 2. Put the Mac on the same network as the mixer.
 3. In the app's menu, choose SQ or CQ under Format, then your mixer under
    Mixer. If it isn't listed, choose Enter Address. On an SQ, the MIDI channel
    in Settings must match too (Utility > General > MIDI).
 
 PRIVACY
-The app talks only to the mixer you choose and to the Extender over USB. When
+The app talks only to the mixer you choose and to your Extender. When
 you open the Mixer menu it asks your own network which mixers are there. No
 accounts, no analytics. The only thing it fetches from the
 internet is a small version file from the GitHub repo above, to see whether

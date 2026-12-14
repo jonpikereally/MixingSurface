@@ -65,6 +65,13 @@ native cq 52334 ok
 native cq 52335 MS-208 --size 42900
 native cq 52336 MS-209 --taken
 native cq 52337 MS-209 --reset
+PIPE="$CACHE/fake-extender.in"; rm -f "$PIPE" "$CACHE/extender.log"; mkfifo "$PIPE"
+python3 -I Tests/fake_extender.py 52350 --log "$CACHE/extender.log" < "$PIPE" & EXTENDER=$!; FAKES+=($EXTENDER)
+exec 3> "$PIPE"
+sleep 0.5
+"$CACHE/ms-tests" --extender 52350 "$PIPE" "$CACHE/extender.log" || exit 1
+exec 3>&-; kill $EXTENDER 2>/dev/null || true
+if grep BAD "$CACHE/extender.log"; then echo "FAIL: the pretend Extender got something it doesn't know"; exit 1; fi
 python3 -I Tests/fake_find.py 52338 --log "$CACHE/find.log" & FIND=$!; FAKES+=($FIND)
 sleep 0.5
 "$CACHE/ms-tests" --find 52338 || exit 1

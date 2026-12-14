@@ -45,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.applyPresence()
             self?.refreshTitle()
             self?.virtualSurface?.refresh()
+            if let s = self?.settings, s.window?.isVisible == true { s.refreshExtender() }
         }
         bridge.onSurfacePaint = { [weak self] views in self?.virtualSurface?.refresh(views) }
         bridge.onMeterStep = { [weak self] strip, step in self?.virtualSurface?.meterStep(strip: strip, step: step) }
@@ -80,7 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         status.isEnabled = false
         menu.addItem(status)
         menu.addItem(.separator())
-        let surface = NSMenuItem(title: "Mixing Surface", action: #selector(openVirtualSurface), keyEquivalent: "")
+        let surface = NSMenuItem(title: VirtualSurfaceWindow.name, action: #selector(openVirtualSurface), keyEquivalent: "")
         surface.target = self; surface.state = bridge.virtualSurfaceOpen ? .on : .off
         menu.addItem(surface)
         let prefs = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: "")
@@ -134,7 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let editHolder = NSMenuItem(); editHolder.submenu = edit; main.addItem(editHolder)
 
         let win = NSMenu(title: "Window")
-        let surfItem = NSMenuItem(title: "Mixing Surface", action: #selector(openVirtualSurface), keyEquivalent: "1")
+        let surfItem = NSMenuItem(title: VirtualSurfaceWindow.name, action: #selector(openVirtualSurface), keyEquivalent: "1")
         surfItem.target = self; win.addItem(surfItem)
         let setItem = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: "")
         setItem.target = self; win.addItem(setItem)
@@ -177,7 +178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                  : bridge.mixerAddress.isEmpty ? "\(bridge.mixer.name): no address set" : "\(bridge.mixer.name): not connected (\(bridge.mixerAddress))")
             if c.mixerOnline { info("    \(c.law == .linear ? "Linear" : "Audio") taper\(bridge.faderLaw == nil ? " (automatic)" : "") · MIDI channel \(bridge.midiChannel)") }
             let ext: String
-            switch (bridge.surface.portName, bridge.virtualSurfaceOpen) {
+            switch (bridge.extenderName, bridge.virtualSurfaceOpen) {
             case (let p?, true): ext = "\(p) + Virtual Surface"
             case (let p?, false): ext = p
             case (nil, true): ext = "Virtual Surface"
@@ -197,15 +198,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             for (n, l) in c.layout.layers.enumerated() { add("\(n + 1): \(l.name)", #selector(pickLayer(_:)), to: layers, tag: n, on: n == c.layer) }
             add("Main Mix (LR)", #selector(pickBus(_:)), to: sends, tag: -1, on: c.bus == nil)
             for n in 0..<MCU.strips { if let b = c.layout.bus(n, on: c.model) { add("Sends to \(c.name(b.master))", #selector(pickBus(_:)), to: sends, tag: n, on: c.bus == b) } }
-            add("Find Automatically", #selector(pickPort(_:)), to: ports, on: bridge.extenderPort == nil)
+            add("Find Automatically", #selector(pickPort(_:)), to: ports, on: !bridge.extenderOnNetwork && bridge.extenderPort == nil)
+            add("Network\(bridge.extenderAddress.nonEmpty.map { " (\($0))" } ?? "…")", #selector(pickNetwork), to: ports, on: bridge.extenderOnNetwork, tip: "An Extender on the network, at the address in Settings")
             ports.addItem(.separator())
-            for p in SurfaceMIDI.portNames() { add(p, #selector(pickPort(_:)), to: ports, on: bridge.extenderPort == p).representedObject = p }
+            for p in SurfaceMIDI.portNames() { add(p, #selector(pickPort(_:)), to: ports, on: !bridge.extenderOnNetwork && bridge.extenderPort == p).representedObject = p }
             add("Format", nil, tip: "Which kind of mixer to control").submenu = formats
             add("Mixer", nil, tip: "Mixers of that format on this network").submenu = picker.menu()
             add("Configurations", nil, tip: "Save everything that's set now under a name, or load one you saved").submenu = configurations.menu()
             add("Layer (REC Buttons)", nil).submenu = layers
             add("Faders Control (SELECT Buttons)", nil).submenu = sends
-            add("Mixing Surface", #selector(openVirtualSurface), on: bridge.virtualSurfaceOpen)
+            add(VirtualSurfaceWindow.name, #selector(openVirtualSurface), on: bridge.virtualSurfaceOpen)
             if menu === statusMenu {
                 add("Settings…", #selector(openSettings), key: ",")
                 add("Show App In", nil).submenu = presenceSubmenu()
@@ -260,7 +262,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func pickLayer(_ s: NSMenuItem) { bridge.controller.show(layer: s.tag) }
     @objc private func pickBus(_ s: NSMenuItem) { bridge.controller.show(bus: bridge.controller.layout.bus(s.tag, on: bridge.controller.model)) }
-    @objc private func pickPort(_ s: NSMenuItem) { bridge.extenderPort = s.representedObject as? String }
+    @objc private func pickPort(_ s: NSMenuItem) {
+        bridge.extenderPort = s.representedObject as? String
+        bridge.extenderOnNetwork = false
+        settings?.refreshExtender()
+    }
+    /// Straight to the Extender on the network, or to Settings for its address.
+    @objc private func pickNetwork() {
+        bridge.extenderOnNetwork = true
+        if bridge.extenderAddress.isEmpty { openSettings(); settings?.askExtenderAddress() } else { settings?.refreshExtender() }
+    }
     @objc private func pickPresence(_ s: NSMenuItem) {
         guard let raw = s.representedObject as? String, let p = AppPresence(rawValue: raw) else { return }
         bridge.appPresence = p

@@ -1,11 +1,12 @@
 import AppKit
 
-/// Settings: the mixer's address, what each strip controls on each layer, and
+/// Settings: the mixer's address, where the Extender is, what each strip controls on each layer, and
 /// what the SELECT and SOLO buttons do. Changes apply and save as they're made.
 final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDelegate {
     private let bridge: Bridge, picker: MixerPicker, configurations: ConfigurationsMenu
     private let mixer = NSPopUpButton(), mixerNote = NSTextField(labelWithString: ""), namesNote = NSTextField(labelWithString: "")
     private let address = NSTextField(), channel = NSPopUpButton(), law = NSPopUpButton()
+    private let extender = NSPopUpButton(), extenderAddress = NSTextField(), extenderNote = NSTextField(labelWithString: "")
     private let layerPicker = NSPopUpButton(), layerName = NSTextField()
     private let keepLR = NSButton(checkboxWithTitle: Layout.keepLRTitle, target: nil, action: nil)
     private let keepLRNote = NSTextField(labelWithString: "")
@@ -27,7 +28,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         super.init(window: w)
         w.delegate = self
         w.contentView = build()
-        w.setContentSize(w.contentView?.fittingSize ?? NSSize(width: 600, height: 600))
+        fit()
         refresh()
     }
     required init?(coder: NSCoder) { nil }
@@ -59,10 +60,32 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         channel.addItems(withTitles: (1...16).map(String.init))
         law.addItems(withTitles: ["Automatic", "Linear Taper", "Audio Taper"])
         for p in [channel, law] { p.target = self; p.action = #selector(mixerSettingChanged) }
-        stack.addArrangedSubview(label("Mixer", bold: true))
-        let grid1 = NSGridView(views: [[label("Format"), mixer], [label("IP address"), NSStackView(views: [address, find])], [label("MIDI channel"), channel], [label("NRPN fader law"), law]])
-        grid1.rowSpacing = 6; grid1.column(at: 0).xPlacement = .trailing; grid1.rowAlignment = .firstBaseline
-        stack.addArrangedSubview(grid1)
+        extender.target = self; extender.action = #selector(extenderPicked)
+        extender.widthAnchor.constraint(equalToConstant: 156).isActive = true
+        extenderAddress.placeholderString = "192.168.1.70"
+        extenderAddress.delegate = self
+        extenderAddress.widthAnchor.constraint(equalToConstant: 150).isActive = true
+        makeSmall(extenderNote)
+        extenderNote.preferredMaxLayoutWidth = 226
+        // One grid, so both halves line up.
+        let top = NSGridView(views: [
+            [label("Mixer", bold: true), NSGridCell.emptyContentView, label("Extender", bold: true), NSGridCell.emptyContentView],
+            [label("Format"), mixer, label("Location"), extender],
+            [label("IP address"), NSStackView(views: [address, find]), label("IP address"), extenderAddress],
+            [label("MIDI channel"), channel, extenderNote, NSGridCell.emptyContentView],
+            [label("NRPN fader law"), law, NSGridCell.emptyContentView, NSGridCell.emptyContentView]])
+        top.rowSpacing = 6; top.rowAlignment = .firstBaseline
+        for c in [0, 2] {
+            top.column(at: c).xPlacement = .trailing
+            top.mergeCells(inHorizontalRange: NSRange(location: c, length: 2), verticalRange: NSRange(location: 0, length: 1))
+            top.cell(atColumnIndex: c, rowIndex: 0).xPlacement = .leading
+        }
+        top.row(at: 0).bottomPadding = 4
+        top.column(at: 2).leadingPadding = 16
+        top.mergeCells(inHorizontalRange: NSRange(location: 2, length: 2), verticalRange: NSRange(location: 3, length: 2))
+        let note = top.cell(atColumnIndex: 2, rowIndex: 3)
+        note.xPlacement = .leading; note.yPlacement = .top; note.rowAlignment = .none
+        stack.addArrangedSubview(top)
         makeSmall(mixerNote)
         stack.addArrangedSubview(mixerNote)
 
@@ -167,7 +190,58 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         meters.isEnabled = bridge.mixer == .sq || bridge.readsNames
         softKeys.state = bridge.layout.soloPressesSoftKeys ? .on : .off
         presence.selectItem(at: AppPresence.allCases.firstIndex(of: bridge.appPresence) ?? 0)
-        if mixerChanged, let v = window?.contentView { v.layoutSubtreeIfNeeded(); window?.setContentSize(v.fittingSize) }     // the notes differ in length
+        extenderAddress.stringValue = bridge.extenderAddress
+        refreshExtender()
+        if mixerChanged { fit() }                   // the notes differ in length
+    }
+    private func fit() {
+        guard let v = window?.contentView else { return }
+        v.layoutSubtreeIfNeeded()
+        window?.setContentSize(NSSize(width: v.fittingSize.width + 20, height: v.fittingSize.height))       // a stack leaves out its right margin
+    }
+
+    private var extenderChoices: [String] = []
+
+    /// Where the Extender is, and whether it's there. Called whenever that may
+    /// have changed, so it leaves an address being typed alone.
+    func refreshExtender() {
+        let ports = SurfaceMIDI.portNames(), missing = bridge.extenderPort.map { ports.contains($0) ? [] : [$0] } ?? []
+        let choices = ports + missing
+        if choices != extenderChoices || extender.numberOfItems == 0 {
+            extenderChoices = choices
+            extender.removeAllItems()
+            extender.addItem(withTitle: "USB (Automatic)")
+            extender.addItem(withTitle: "Network"); extender.lastItem?.tag = 1
+            extender.menu?.addItem(.separator())
+            for p in choices {
+                let i = NSMenuItem(title: p, action: nil, keyEquivalent: "")
+                i.representedObject = p
+                extender.menu?.addItem(i)
+            }
+        }
+        if bridge.extenderOnNetwork { extender.selectItem(withTag: 1) }
+        else { extender.selectItem(at: max(bridge.extenderPort.map { extender.indexOfItem(withRepresentedObject: $0) } ?? 0, 0)) }
+        extenderAddress.isEnabled = bridge.extenderOnNetwork
+        let here = bridge.extenderName != nil
+        extenderNote.stringValue = here ? "● Connected"
+            : bridge.extenderOnNetwork ? (NetworkExtender.Place(bridge.extenderAddress) == nil ? "Type the address the Extender shows on its displays. Set it to MC, Network and SLAVE."
+                                          : "○ Not connected. Check the address on the Extender's displays, and that it's set to SLAVE.")
+            : "○ Not connected. Connect it by USB, or choose Network."
+        extenderNote.textColor = here ? .systemGreen : .secondaryLabelColor
+    }
+    func askExtenderAddress() { refreshExtender(); window?.makeFirstResponder(extenderAddress) }
+
+    @objc private func extenderPicked() {
+        guard let i = extender.selectedItem else { return }
+        window?.makeFirstResponder(nil)
+        if i.tag == 1 {
+            bridge.extenderOnNetwork = true
+            if bridge.extenderAddress.isEmpty { return askExtenderAddress() }
+        } else {
+            bridge.extenderPort = i.representedObject as? String
+            bridge.extenderOnNetwork = false
+        }
+        refreshExtender()
     }
 
     private func fillLayerPicker() {
@@ -289,6 +363,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     func controlTextDidEndEditing(_ note: Notification) {
         guard let f = note.object as? NSTextField else { return }
         if f === address { bridge.mixerAddress = f.stringValue }
+        else if f === extenderAddress { bridge.extenderAddress = f.stringValue; refreshExtender() }
         else if f === layerName {
             guard f.stringValue != bridge.layout.layers[layer].name else { return }
             bridge.layout.layers[layer].name = f.stringValue
