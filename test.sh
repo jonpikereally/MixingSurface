@@ -23,6 +23,8 @@ until grep -q go "$CACHE/turn-$$"; do sleep 0.2; done
 rm -f "$CACHE/turn-$$"
 [[ -f Sources/Core/Version.swift ]] || ./build.sh >/dev/null
 BUILD=(swiftc -target arm64-apple-macos13 -module-cache-path "$CACHE")
+# The tests keep their own files, never the app's real settings and layouts.
+export MS_FOLDER="$CACHE/mac-data"; rm -rf "$MS_FOLDER"
 APP=MixingSurface.app/Contents/MacOS/MixingSurface SOCKETS=Mac
 if [[ "$1" == "--pi" ]]; then
   SOCKETS=Pi APP="$CACHE/mixingsurface-pi"
@@ -77,7 +79,7 @@ sleep 0.5
 "$CACHE/ms-tests" --find 52338 || exit 1
 kill $FIND 2>/dev/null || true
 if grep BAD "$CACHE/find.log"; then echo "FAIL: the search asked something else"; exit 1; fi
-python3 -I Tests/fake_sq_native.py 51326 --log "$CACHE/native-bridge.log" & NATIVE=$!; FAKES+=($NATIVE)
+python3 -I Tests/fake_sq_native.py 51326 --layer-key --log "$CACHE/native-bridge.log" & NATIVE=$!; FAKES+=($NATIVE)
 talk bridge-sq 51325 --bridge PIPE -- linear
 # The probe, on the real app: everything matches, then one thing doesn't.
 probe() {

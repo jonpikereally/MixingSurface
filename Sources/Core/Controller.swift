@@ -134,6 +134,71 @@ final class Controller {
         return c
     }
 
+    /// As much of one of the mixer's own layers as fits the Extender.
+    struct Part: Equatable { let layer, number: Int, strips: Layout.Layer }
+    /// The SQ's layers A to F by strip, once it has sent them.
+    private(set) var mixerLayers: [[String]] = []
+    /// The layer key last pressed on it. It doesn't say until one is.
+    private var mixerLayer: Int?
+    /// Empty while the app's own layers are in use.
+    private var parts: [Part] = []
+    var followsMixer: Bool { !parts.isEmpty }
+    /// What `layer` counts through: the app's own layers, or the mixer's in parts.
+    private(set) var layers: [Layout.Layer] = Layout.standard(.sq).layers
+    /// 1 to 8, or the mixer's letter.
+    func layerHead(_ n: Int) -> String { followsMixer && parts.indices.contains(n) ? Self.letter(parts[n].layer) : "\(n + 1)" }
+    func layerTitle(_ n: Int) -> String { layers.indices.contains(n) ? "\(layerHead(n)): \(layers[n].name)" : "" }
+    private static func letter(_ l: Int) -> String { String(UnicodeScalar(UInt8(65 + l))) }
+    func channel(layer n: Int, strip: Int) -> Channel? { layout.channel(layer: n, strip: strip, on: model, of: layers) }
+
+    func layersHeard(_ heard: [[String]]) {
+        guard heard != mixerLayers else { return }
+        mixerLayers = heard
+        if layout.followsMixer { dealLayers(); jobsChanged() }
+    }
+    func layerKeyHeard(_ n: Int) {
+        mixerLayer = n
+        guard followsMixer, parts[layer].layer != n, let i = parts.firstIndex(where: { $0.layer == n }) else { return }
+        show(layer: i)
+    }
+
+    /// Works out `layers` again, and stays on the same one if it's still there.
+    private func dealLayers() {
+        let was = parts.indices.contains(layer) ? parts[layer] : nil, n = layout.keepLROnStrip8 ? MCU.strips - 1 : MCU.strips
+        parts = !layout.followsMixer ? [] : mixerLayers.enumerated().flatMap { l, strips -> [Part] in
+            let used = (strips.lastIndex { !$0.isEmpty } ?? -1) + 1
+            return stride(from: 0, to: max(used, 1), by: n).map { first in
+                let some = strips[first..<min(first + n, used)], last = first + some.count
+                let name = used == 0 ? "empty" : some.count == 1 ? "strip \(last)" : "strips \(first + 1)-\(last)"
+                return Part(layer: l, number: first / n, strips: .init(name: name, strips: some + Array(repeating: "", count: MCU.strips - some.count)))
+            }
+        }
+        layers = parts.isEmpty ? layout.layers : parts.map(\.strips)
+        if !parts.isEmpty {
+            layer = parts.firstIndex { $0.layer == was?.layer && $0.number == was?.number }
+                ?? parts.firstIndex { $0.layer == was?.layer ?? mixerLayer ?? 0 } ?? 0
+        } else if was != nil { layer = 0 }
+    }
+
+    /// REC 1-8 pick a layer. With the mixer's layers 1-6 are A to F, and 7 and 8 go back and on along one.
+    private static let back = 6, on = 7
+    private func layerFor(rec i: Int) -> Int? {
+        guard followsMixer else { return layers.indices.contains(i) ? i : nil }
+        guard i == Self.back || i == Self.on else { return parts.firstIndex { $0.layer == i } }
+        let n = layer + (i == Self.on ? 1 : -1)
+        return parts.indices.contains(n) && parts[n].layer == parts[layer].layer ? n : nil
+    }
+    private func recLit(_ i: Int) -> Bool {
+        guard followsMixer else { return i == layer }
+        return i == Self.back || i == Self.on ? layerFor(rec: i) != nil : i == parts[layer].layer
+    }
+    /// For the button on the screen.
+    func recTag(_ i: Int) -> String { !followsMixer ? "L\(i + 1)" : i == Self.back ? "◀" : i == Self.on ? "▶" : Self.letter(i) }
+    func recHint(_ i: Int) -> String {
+        guard followsMixer else { return "Layer \(layerTitle(i))" }
+        return i == Self.back ? "Back along this layer" : i == Self.on ? "On along this layer" : "SQ layer \(Self.letter(i))"
+    }
+
     /// Change it with `use(_:layout:)`.
     private(set) var model = MixerModel.sq
     var layout: Layout = .standard(.sq) { didSet { if layout != oldValue { layoutChanged() } } }
@@ -188,7 +253,7 @@ final class Controller {
     }
 
     func target(_ strip: Int) -> Target? {
-        guard let c = layout.channel(layer: layer, strip: strip, on: model).map(whole) else { return nil }
+        guard let c = channel(layer: layer, strip: strip).map(whole) else { return nil }
         // In sends mode the LR strip becomes the bus's own master.
         let (what, to) = c == .lr && bus != nil ? (bus?.master ?? c, nil) : (c, bus)
         guard let level = model.level(what, to: to) else { return nil }
@@ -212,9 +277,10 @@ final class Controller {
         mixerDisconnected()
         model = m
         bus = nil; layer = 0; flash = nil
+        mixerLayers = []; mixerLayer = nil
         mixerLabels = [:]; mixerAuxes = nil; rightHalves = []; solos = []; soloHeld = [:]; settings = [:]; settingHeld = [:]
         law = .audio
-        if l != layout { layout = l } else { jobsChanged() }
+        if l != layout { layout = l } else { layoutChanged() }
         updateLaw()
         paint()
     }
@@ -394,7 +460,7 @@ final class Controller {
                 turnPan(i, p, model.panCentre)
             }
         case .rec(let i, let down):
-            if down { show(layer: i) }
+            if down, let n = layerFor(rec: i) { show(layer: n) }
         case .select(let i, let down):
             if !model.selects {
                 if down { toggleSends(i) }
@@ -441,7 +507,7 @@ final class Controller {
 
     private func toggleSends(_ i: Int) {
         guard let b = layout.bus(i, on: model) else {
-            if model.selects { say("No sends on SELECT \(i + 1): see Settings"); paint() }
+            if model.selects { say("SELECT \(i + 1) has no sends set"); paint() }
             return
         }
         show(bus: bus == b ? nil : b)
@@ -455,15 +521,15 @@ final class Controller {
 
     private func open(_ i: Int) {
         guard let c = target(i)?.channel else { return }
-        guard !MixerControl.list(for: c, on: model).isEmpty else { return say("\(model == .sq ? "Inputs, auxes" : "Inputs 1-16, outputs") and LR can be opened, not \(name(c))") }
-        guard settings[c.id] != nil else { return say("The \(model.name) isn't answering for \(name(c))") }
+        guard !MixerControl.list(for: c, on: model).isEmpty else { return say("Only \(model == .sq ? "inputs, auxes" : "inputs 1-16, outputs") and LR open") }
+        guard settings[c.id] != nil else { return say("No answer from the \(model.name) for \(name(c))") }
         open(c)
         _ = toSelect(c)                                 // if it can't, it's open here all the same
     }
 
     private func open(_ c: Channel) {
         opened = c; page = 0; notes = [:]; bandPart = [:]; justTurned = [:]; knobDown = [:]
-        say("\(name(c)): knob 1 turns for more, presses to go back")
+        say("\(name(c))\nopen. Knob 1: turn = pages, press = back")
     }
 
     private func openedPress(_ i: Int, _ down: Bool) {
@@ -498,7 +564,7 @@ final class Controller {
         let pages = pages, t = now(), new = min(max(page + clicks.signum(), 0), pages.count - 1)
         guard new != page, t - pageTurned > 0.3 else { return }
         page = new; pageTurned = t; justTurned = [:]; knobDown = [:]
-        say("Page \(new + 1) of \(pages.count): \(pages[new].title)")
+        say("Page \(new + 1) of \(pages.count):\n\(pages[new].title)")
         paint()
     }
 
@@ -520,10 +586,10 @@ final class Controller {
 
     private func change(_ s: MixerControl, to v: Int) {
         guard let c = opened else { return }
-        guard !s.locked(on: c) else { say("Aux compressors are locked: often in-ear limiters"); return paint() }
+        guard !s.locked(on: c) else { say("Aux comp locked: may limit in-ears"); return paint() }
         if toSet(s, c, v) { settingHeard(s, c, v) } else { couldNot(s, c) }
     }
-    private func couldNot(_ s: MixerControl, _ c: Channel) { say("Couldn't set \(s.name) for \(name(c))"); paint() }
+    private func couldNot(_ s: MixerControl, _ c: Channel) { say("Can't set \(s.name) for \(name(c))"); paint() }
 
     /// We or another app changed something.
     func settingHeard(_ s: MixerControl, _ c: Channel, _ v: Int) {
@@ -635,9 +701,9 @@ final class Controller {
     // MARK: - Layers and buses
 
     func show(layer n: Int) {
-        guard layout.layers.indices.contains(n) else { return }
+        guard layers.indices.contains(n) else { return }
         layer = n
-        say("Layer \(n + 1): \(layout.layers[n].name)")
+        say("Layer \(layerHead(n))\n\(layers[n].name)")
         jobsChanged()
     }
 
@@ -649,6 +715,7 @@ final class Controller {
 
     private func layoutChanged() {
         if let b = bus, !layout.buses.contains(b.id) { bus = nil }
+        dealLayers()
         jobsChanged()
     }
 
@@ -667,20 +734,53 @@ final class Controller {
 
     private func liftTouched() { for i in 0..<MCU.strips where touched[i] { mustLift[i] = true } }
 
-    private func say(_ text: String) { flash = (text, now() + 1.2) }
+    /// Longer ones stay longer, up to about 3 seconds for all 8 displays.
+    private func say(_ text: String) { flash = (text, now() + max(1.2, 0.35 * Double(Self.cells(text).count))) }
+
+    /// A message along the 8 displays' lower lines, 7 letters each. A word is never
+    /// split between two displays unless it's longer than one, and "\n" starts the next.
+    static func cells(_ text: String, width: Int = 7) -> [String] {
+        var out: [String] = []
+        for chunk in text.split(separator: "\n") {
+            var line = ""
+            for word in chunk.split(separator: " ") {
+                var w = String(word)
+                if line.isEmpty, w.count <= width { line = w; continue }
+                if !line.isEmpty, line.count + 1 + w.count <= width { line += " " + w; continue }
+                if !line.isEmpty { out.append(line); line = "" }
+                while w.count > width {                     // at a hyphen, or in halves rather than leaving two letters over
+                    if let d = w.prefix(width).lastIndex(of: "-"), d > w.startIndex {
+                        let cut = w.distance(from: w.startIndex, to: d) + 1
+                        out.append(String(w.prefix(cut))); w = String(w.dropFirst(cut))
+                    } else {
+                        let cut = w.count <= 2 * width - 2 ? (w.count + 1) / 2 : width - 1
+                        out.append(w.prefix(cut) + "-"); w = String(w.dropFirst(cut))
+                    }
+                }
+                line = w
+            }
+            if !line.isEmpty { out.append(line) }
+        }
+        return out
+    }
+    /// What each display shows: whole words if they fit, else as many letters as fit.
+    static func message(_ text: String) -> [String] {
+        let fits = [cells(text), cells(text.replacingOccurrences(of: "\n", with: " "))].first { $0.count <= MCU.strips }
+        if let fits { return (0..<MCU.strips).map { $0 < fits.count ? fits[$0].padding(toLength: 7, withPad: " ", startingAt: 0) : String(repeating: " ", count: 7) } }
+        let c = Array(String(text.replacingOccurrences(of: "\n", with: " ").prefix(56)).padding(toLength: 56, withPad: " ", startingAt: 0))
+        return (0..<MCU.strips).map { String(c[($0 * 7)..<($0 * 7 + 7)]) }
+    }
 
     // MARK: - Painting
 
     func views() -> [StripView] {
         let message: [String]? = {
-            let text = !mixerOnline ? "\(model.name) not connected" : flash?.text
-            guard let text else { return nil }
-            let c = Array(String(text.prefix(56)).padding(toLength: 56, withPad: " ", startingAt: 0))
-            return (0..<MCU.strips).map { String(c[($0 * 7)..<($0 * 7 + 7)]) }
+            let text = !mixerOnline ? "Waiting for the \(model.name)" : flash?.text
+            return text.map(Self.message)
         }()
         return (0..<MCU.strips).map { i in
             var v = StripView()
-            v.rec = i == layer
+            v.rec = recLit(i)
             let sends = bus != nil && layout.bus(i, on: model) == bus
             v.select = sends ? !model.selects || blinkOn : selected != nil && target(i)?.channel == selected
             v.solo = softKeyDown[i] || target(i).map { solos.contains($0.channel.id) } ?? false

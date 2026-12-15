@@ -11,7 +11,7 @@ Needs an Apple silicon Mac with macOS 13 or later, and a mixer on SQ firmware 1.
 ## Set up
 
 1. **Extender (optional):** hold SELECT on channel 1 while switching it on. Set it to **MC** mode and the **USB** interface, then connect it to the Mac by USB. Or connect it by Ethernet (below). Without an Extender, choose **Virtual Extender Surface** (`⌘1`) from the menu bar (or Dock / Window menu) to open an on-screen 8-strip virtual Extender that runs through the same controls, meters and safety rules. You can choose whether the app lives in the **Menu Bar Only**, **Dock Only**, or **Dock and Menu Bar** in Settings (or under **Show App In**).
-2. **Network:** put the Mac on the same network as the mixer. Use a cable if you can.
+2. **Network:** put the Mac on the same network as the mixer. Use a cable if you can. If you turn DHCP off on the mixer, give it a fixed address in the Mac's range with the same subnet mask, outside the range the router hands out; otherwise the app shows MS-211 with the Mac's range. With no router, give the Mac a fixed address in the mixer's range instead.
 3. **App:** open the app's menu bar item (it says SQ or CQ). Choose SQ or CQ under **Format**, then your mixer under **Mixer**: opening that searches the network and lists the mixers by name. If yours isn't there, choose **Enter Address…** and type its IP address. Settings… has the same choices.
 4. **SQ only:** set the MIDI channel to match the mixer's, under Utility → General → MIDI. A CQ always uses channel 1.
 
@@ -38,13 +38,17 @@ A router can give the Extender another address later. If it stops connecting, co
 | Fader | The strip's level, or its send when a bus is picked. The motors follow the mixer. |
 | MUTE | Mutes the channel |
 | Knob | Pan or balance; press for centre. Hold it for half a second to open that input, aux (output on a CQ) or LR (below). |
-| REC 1–8 | Picks the layer (the lit button is the current one) |
+| REC 1–8 | Picks the layer (the lit button is the current one). With **Use SQ Layers**, REC 1–6 are the SQ's layers A–F, and REC 7 and 8 go back and on along one |
 | SELECT 1–8 (SQ) | Press: selects the strip's channel on the mixer, as its Sel key would. Hold for half a second: puts that SELECT's bus on the faders, with its master on the LR strip; hold again for the main mix. The selected channel's button stays lit, also when it's picked on the mixer; the bus's button blinks. |
 | SELECT 1–8 (CQ) | Press: puts that bus's sends on the faders, and its master on the LR strip. Press again for the main mix. |
 | SOLO 1–8 | Solos (PAFL / Listen) the strip's channel; press again to stop. Or presses the mixer's SoftKeys if you turn that on in Settings (1–8 on an SQ, 1–3 on a CQ). |
-| Display | Name on top, level in dB below |
+| Display | Name on top, level in dB below. Messages run along the lower lines, a word or two on each display |
 
 Each of the 8 layers has 8 strips: any input, group, FX return, LR, aux, FX send, matrix or DCA on an SQ; any input, ST, USB, BT, FX, output or DCA on a CQ. By default, **Always keep Master LR on strip 8 (banks of 7)** is on in Settings, locking fader 8 to Master LR across every layer (`Ip 1–7`, `Ip 8–14`, …); turn it off for 8-channel banks (`Ip 1–8`, `Ip 9–16`, …) with all 8 strips free.
+
+**Use SQ Layers** (SQ only, as in SQ MixPad): the strips come from the SQ's own layers, set on it under Setup → Strip Assign, instead of the app's. Each layer is shown 7 strips at a time (8 when strip 8 isn't kept for LR): REC 1–6 pick layers A–F, the lit one is the layer you're on, and REC 7 and 8 light when there's more of it back or on. Pressing a layer key on an SQ-5, 6 or 7 moves the Extender to that layer too; the Extender never changes the SQ's own layer. Names, colours and SELECT buttons still come from the app. Turn it on in Settings, next to Always keep Master LR, or under Layer in the menu. Until the SQ has sent its layers, the app's own are used.
+
+To change the app's own layers, choose **Edit Layers…** under Layer in the menu. **Edit Faders Control…**, under Faders Control, is where you pick which sends each SELECT button puts on the faders.
 
 **Stereo pairs on an SQ** take one strip. Its fader and MUTE work both sides and its knob is the balance. When you link or unlink inputs on the mixer, the input layers are dealt out again within a second or so, as long as you haven't picked their strips yourself. A strip you gave the right-hand input of a pair controls the pair.
 
@@ -117,7 +121,7 @@ A CQ accepts only one network MIDI connection at a time, so close Allen & Heath'
 
 ## What uses the mixer's own protocol
 
-The displays show the mixer's own names and colours, and the Extender's meters show the level of inputs, auxes, FX returns and LR, before the fader. The clip light comes on at the same level as the SQ's own Pk light. What you set in Settings wins, and you can turn each of these off there. It uses the SQ's undocumented control protocol, the one SQ MixPad uses. Solo and the settings above are all the app changes over it; the rest is reading. While the Extender is plugged in it keeps one of the mixer's app connections open; otherwise it connects for a moment and leaves. Reading, and those messages on an input, aux or LR, are checked on an SQ-5; not yet on an SQ-Rack, which should be the same.
+The displays show the mixer's own names and colours (and, with Use SQ Layers, its layers), and the Extender's meters show the level of inputs, auxes, FX returns and LR, before the fader. The clip light comes on at the same level as the SQ's own Pk light. What you set in Settings wins, and you can turn each of these off there. It uses the SQ's undocumented control protocol, the one SQ MixPad uses. Solo and the settings above are all the app changes over it; the rest is reading. While the Extender is plugged in it keeps one of the mixer's app connections open; otherwise it connects for a moment and leaves. Reading, and those messages on an input, aux or LR, are checked on an SQ-5; not yet on an SQ-Rack, which should be the same.
 
 On a CQ the same goes for its names, colours (orange maps to yellow), meters, solo (Listen) and channel settings. Reading all of them and changing solo and channel settings on an input, output or LR are checked on a CQ-18T.
 

@@ -118,6 +118,7 @@ final class MixerLink {
         failures += 1
         // One failed try is normal while the mixer boots.
         if end.denied { onProblem(AppError(.localNetworkDenied, end.why)) }
+        else if let off = MixerFinder.offNetwork(host) { onProblem(AppError(.offNetwork, "\(host): \(off)")) }
         else if failures >= 2 { onProblem(AppError(.mixerUnreachable, "\(host):\(portNumber): \(end.why)")) }
         again(in: min(Double(failures), 5))
     }

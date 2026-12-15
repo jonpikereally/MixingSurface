@@ -57,6 +57,14 @@ Done: connect, read one snapshot of every value, show names and colours, leave (
 - **Not checked:** the strip number when the channel isn't on that strip of the current layer (the app sends the place modulo 16); selecting FX returns, auxes and LR from the app; an SQ-Rack, which has no strips. Groups, FX sends and matrices can't be selected from the app yet: their places aren't in `MixerModel.place`.
 - The SQ-5 reset a new connection while the app, MixPad on an iPad and our test were already on it, so it seems to take three apps at once.
 
+**The SQ's own layers (Use SQ Layers, 2026-12-14).** SQ MixPad 1.6 has Setup > MixPad > **Use SQ Layers** (in its settings, `followDeskLayers`), besides the two Follow options above. The layers are in the snapshot, read from the SQ-5's saved snapshots:
+
+- 8 tables of 97 bytes from byte 104 (`104 + 97 × layer`): `FF`, then 32 strips (an SQ-7 has 32 faders) of 3 bytes, `<kind> <number> 00`. `00 00 00` is an empty strip.
+- Kind `01` is a channel by its place: inputs `00`-`2F` (a stereo pair is its left place only), FX returns `40`-`43`, groups `48` on, auxes `58`-`63`, LR `68`, FX sends `6B`-`6E`, matrices `73`-`75`. Kind `02` is a DCA, counted from 0. The groups, FX sends and matrices are read where the SQ-5's own layers have them, on a mixer with 8 auxes and 4 groups; other bus setups aren't checked.
+- The SQ-5 as it starts: A inputs 1-16, B 17-32, C 33-41, 43, 45, 47 (stereo pairs) and FX returns 1-4, D auxes 1-8, groups 1-4 and FX sends 1-4, E LR, matrices 1-3 and DCAs 1-8, F empty. Tables 6 and 7 are empty too: the SQ has layers A to F.
+- Which layer is in use isn't in the snapshot that we found, so the app learns it from the next layer key press (`F7 08 09 0E`, above). It never sends that message: the Extender's REC buttons don't change the SQ's own layer.
+- **Not checked:** following on the real SQ (only the messages are); an SQ-Rack's layers, which have no keys; kinds other than 1 and 2 (MIDI strips, perhaps), which the app shows as empty.
+
 **EQ, gate and compressor on/off (v0.8).** Flipped one at a time on ST3 on the SQ-5 and put back; each time only the expected byte changed and the rest of the snapshot stayed the same.
 
 | | Message (`<v>` is 1 or 0) | In the channel's block |

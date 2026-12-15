@@ -23,14 +23,16 @@ final class SettingsPage {
     struct ChannelPick: Encodable { let id, name: String, mixerName: String?, mixerColour: Int? }
     struct Found: Encodable { let mixer, name, address: String }
     struct SavedOne: Encodable { let name, mixer, address: String, current, changed, leaves: Bool }
-    struct Words: Encodable { let mixer, strips, readNames, readNamesNote, meters, metersNote, softKeys, softKeysNote, keepLR, keepLRNote: String }
+    struct Words: Encodable { let mixer, strips, readNames, readNamesNote, meters, metersNote, softKeys, softKeysNote, keepLR, keepLRNote, follow, followNote: String }
     struct State: Encodable {
         let version, built, mixer, mixerName, address: String
         let online: Bool, law: String, lawChoice: String, midiChannel: Int, midiChannelFixed: Bool
         let extender: String?, extenderPorts: [String], extenderPort: String
         let layer: Int, sends: String?
         let readsNames, showsMeters, metersAllowed, softKeys, keepLR, standardLayers: Bool
-        let layers: [Layout.Layer], buses: [String], labels: [String: Layout.Label]
+        /// Wanted, and whether `layers` are the mixer's own now.
+        let follow, followsMixer: Bool
+        let layers: [Layout.Layer], layerHeads, layerTitles, recs: [String], buses: [String], labels: [String: Layout.Label]
         let channels: [ChannelPick], busNames: [Pick], colours: [String]
         let configurations: [SavedOne]
         let searching: Bool, found: [Found], searchProblem: Problem?
@@ -50,7 +52,8 @@ final class SettingsPage {
             layer: c.layer, sends: c.bus.map(m.busName),
             readsNames: bridge.readsNames, showsMeters: bridge.showsMeters, metersAllowed: m == .sq || bridge.readsNames,
             softKeys: l.soloPressesSoftKeys, keepLR: l.keepLROnStrip8, standardLayers: bridge.hasStandardLayers,
-            layers: l.layers, buses: l.buses, labels: l.labels,
+            follow: l.followsMixer && m == .sq, followsMixer: c.followsMixer,
+            layers: c.layers, layerHeads: c.layers.indices.map(c.layerHead), layerTitles: c.layers.indices.map(c.layerTitle), recs: (0..<MCU.strips).map(c.recTag), buses: l.buses, labels: l.labels,
             channels: m.channels.map { .init(id: $0.id, name: m.defaultName($0), mixerName: c.mixerLabels[$0.id]?.name.nonEmpty, mixerColour: c.mixerLabels[$0.id]?.colour) },
             busNames: m.buses.map { .init(id: $0.id, name: m.busName($0)) }, colours: Layout.colours,
             configurations: saved.list.map { .init(name: $0.name, mixer: $0.mixer?.name ?? "", address: $0.address, current: $0.name == now, changed: $0.name == now && changed, leaves: saved.leavesMixer($0)) },
@@ -58,9 +61,10 @@ final class SettingsPage {
             searchProblem: finder.problem.map(Problem.init),
             problems: bridge.problems.values.sorted { $0.code.rawValue < $1.code.rawValue }.map(Problem.init),
             noAnswer: Problem(AppError(.pageNoAnswer)), notMade: Problem(AppError(.changeRefused)), errorList: ErrorReporter.listPage,
-            words: Words(mixer: m.mixerNote, strips: m.stripsNote, readNames: m.readNamesTitle, readNamesNote: m.readNamesNote,
+            words: Words(mixer: m.mixerNote, strips: m.stripsNote(followingMixer: l.followsMixer && m == .sq), readNames: m.readNamesTitle, readNamesNote: m.readNamesNote,
                          meters: m.metersTitle, metersNote: m.metersNote, softKeys: m.softKeysTitle, softKeysNote: MixerModel.softKeysNote,
-                         keepLR: Layout.keepLRTitle, keepLRNote: l.keepLRNote),
+                         keepLR: Layout.keepLRTitle, keepLRNote: l.keepLRNote, follow: Layout.followTitle,
+                         followNote: l.followsMixer && !c.followsMixer ? Layout.followWaiting : Layout.followNote),
             refused: refused.map(Problem.init))
     }
 
@@ -136,18 +140,25 @@ final class SettingsPage {
             guard let keep = c.on else { return no("on or off") }
             // Layers nobody has changed are simply dealt out again; for others the page has asked.
             l = l.withKeepLROnStrip8(keep, for: m, rebank: bridge.hasStandardLayers || c.number == 1)
+        case "follow":
+            guard m == .sq, let on = c.on else { return no("on or off, on an SQ") }
+            l.followsMixer = on
         case "restore": l = l.restored(for: m)
         case "layerName":
+            guard !bridge.controller.followsMixer else { return no("these are the mixer's layers") }
             guard let i = c.layer, l.layers.indices.contains(i), let t = c.text else { return no("no such layer") }
             l.layers[i].name = t.clean(40)
         case "strip":
-            guard let i = c.layer, l.layers.indices.contains(i), let s = c.strip, (0..<MCU.strips).contains(s) else { return no("no such strip") }
+            guard let i = c.layer, bridge.controller.layers.indices.contains(i), let s = c.strip, (0..<MCU.strips).contains(s) else { return no("no such strip") }
+            var on = bridge.controller.channel(layer: i, strip: s)
             if let id = c.channel {
+                guard !bridge.controller.followsMixer else { return no("these are the mixer's layers") }
                 guard id.isEmpty || m.channel(id) != nil else { return no("this mixer has no such channel") }
                 guard !(l.keepLROnStrip8 && s == MCU.strips - 1) else { return no("strip 8 is kept for LR") }
                 l.layers[i].strips[s] = id
+                on = l.channel(layer: i, strip: s, on: m)
             }
-            if let name = c.name.map({ $0.clean(40) }), let on = l.channel(layer: i, strip: s, on: m) {
+            if let name = c.name.map({ $0.clean(40) }), let on {
                 guard c.colour.map(Layout.colours.indices.contains) ?? true else { return no("no such colour") }
                 l.labels[on.id] = name.isEmpty && c.colour == nil ? nil : .init(name: name, colour: c.colour)
             }

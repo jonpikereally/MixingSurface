@@ -58,6 +58,8 @@ static let html = #"""
     <p class="note">Tap a strip to change it.</p>
     <label class="switch"><input type="checkbox" id="keep-lr"><span id="keep-lr-t"></span></label>
     <p class="note" id="keep-lr-note"></p>
+    <div id="follow-row"><label class="switch"><input type="checkbox" id="follow"><span id="follow-t"></span></label>
+    <p class="note" id="follow-note"></p></div>
     <details><summary>How names, colours and SELECT work</summary><p class="note" id="strips-note"></p></details>
     <button id="restore" type="button" class="wide">Restore standard layers…</button>
   </section>
@@ -205,6 +207,7 @@ const $ = id => document.getElementById(id);
 let s = null;               // what the Raspberry Pi said last
 let said = '';              // the same, as text, to see whether anything changed
 let layer = null;           // the layer being looked at
+let following = false;      // whether those are the mixer's own
 let turn = 0, misses = 0, timer = 0, editing = null;
 
 function el(tag, set = {}, ...inside) {
@@ -311,11 +314,13 @@ const nameOf = c => s.labels[c.id]?.name || c.mixerName || c.name;
 const colourOf = c => s.labels[c.id]?.colour ?? c.mixerColour ?? 7;
 
 function show() {
-  if (layer === null) layer = s.layer;
+  // The mixer's own layers come in another number of parts, so start where the Extender is.
+  if (layer === null || layer >= s.layers.length || following !== s.followsMixer) layer = s.layer;
+  following = s.followsMixer;
   $('main').hidden = false;
-  redo('status', [s.online, s.mixerName, s.law, s.extender, s.sends, s.layer, s.layers[s.layer]?.name], () => [
+  redo('status', [s.online, s.mixerName, s.law, s.extender, s.sends, s.layer, s.layerTitles[s.layer]], () => [
     el('span', {}, el('i', { className: s.online ? 'on' : '' }), el('b', {}, s.mixerName), s.online ? ` connected, ${s.law} taper` : ' not connected'),
-    el('span', {}, el('i', { className: s.extender ? 'on' : '' }), el('b', {}, 'Extender'), s.extender ? ` connected, layer ${s.layer + 1}${s.sends ? ', sends to ' + s.sends : ''}` : ' not connected')]);
+    el('span', {}, el('i', { className: s.extender ? 'on' : '' }), el('b', {}, 'Extender'), s.extender ? ` connected, layer ${s.followsMixer ? s.layerTitles[s.layer] : s.layer + 1}${s.sends ? ', sends to ' + s.sends : ''}` : ' not connected')]);
   redo('problems', s.problems, () => s.problems.map(p => problem(p)));
 
   for (const m of ['sq', 'cq']) $(m).setAttribute('aria-pressed', s.mixer === m);
@@ -331,12 +336,15 @@ function show() {
 
   redo('saved', s.configurations, configurations);
 
-  redo('layers', [s.layers.map(l => l.name), layer, s.layer, !!s.extender], () => s.layers.map((l, i) =>
+  redo('layers', [s.layerTitles, layer, s.layer, !!s.extender], () => s.layers.map((l, i) =>
     el('button', { type: 'button', className: s.extender && i === s.layer ? 'now' : '', 'aria-pressed': i === layer, title: s.extender && i === s.layer ? 'On the Extender now' : '',
-      onclick: () => { leave(); layer = i; show() } }, el('b', {}, i + 1), l.name)));
+      onclick: () => { leave(); layer = i; show() } }, el('b', {}, s.layerHeads[i]), l.name)));
   put('layer-name', s.layers[layer].name);
+  $('layer-name').disabled = s.followsMixer;
   redo('strips', [layer, s.layers[layer], s.keepLR, s.labels, s.channels, s.buses], strips);
   tick('keep-lr', s.keepLR, s.words.keepLR, s.words.keepLRNote);
+  $('follow-row').hidden = s.mixer !== 'sq';
+  tick('follow', s.follow, s.words.follow, s.words.followNote);
   $('strips-note').textContent = s.words.strips;
 
   tick('names', s.readsNames, s.words.readNames, s.words.readNamesNote);
@@ -416,9 +424,9 @@ $('file').onchange = async () => {
 function edit(i) {
   const locked = s.keepLR && i === 7, l = layer;
   editing = { i, l, mixer: s.mixer };
-  $('strip-h').textContent = `Strip ${i + 1}, layer ${l + 1}`;
+  $('strip-h').textContent = `Strip ${i + 1}, layer ${s.followsMixer ? s.layerTitles[l] : l + 1}`;
   $('strip-locked').hidden = !locked;
-  $('strip-channel-row').hidden = locked;
+  $('strip-channel-row').hidden = locked || s.followsMixer;
   $('strip-channel').replaceChildren(...options([['', 'Nothing'], ...s.channels.map(c => [c.id, c.mixerName && c.mixerName !== c.name ? `${c.name} (${c.mixerName})` : c.name])]));
   $('strip-channel').value = at(l, i);
   $('strip-bus').replaceChildren(...options([['', 'Nothing'], ...s.busNames.map(b => [b.id, 'Sends to ' + b.name])]));
@@ -491,7 +499,8 @@ $('soft-keys').onchange = e => set('softKeys', { on: e.target.checked });
 $('keep-lr').onchange = async e => {
   const on = e.target.checked;
   let number = 1;
-  if (!s.standardLayers) {
+  if (s.followsMixer) number = 0;                // the layers it would deal out again aren't in use
+  else if (!s.standardLayers) {
     const n = await choose(on ? 'Switch to banks of 7 with Master LR on strip 8?' : 'Switch to banks of 8?',
       'You have changed some layers. Deal all 8 out again in the standard way, or keep them as they are? Names, colours and SELECT buttons stay either way.',
       ['Keep my layers', on ? 'Use banks of 7' : 'Use banks of 8']);
@@ -500,6 +509,7 @@ $('keep-lr').onchange = async e => {
   }
   set('keepLR', { on, number });
 };
+$('follow').onchange = e => set('follow', { on: e.target.checked });
 $('restore').onclick = async () => {
   if (await choose('Restore the standard layers?', `All 8 layers (in banks of ${s.keepLR ? 7 : 8}) and the SELECT buttons go back to how they started. Channel names and colours are kept.`, ['Restore']) === 0) set('restore');
 };

@@ -167,6 +167,7 @@ final class Bridge {
                 else if self.showsMeters, let m = MixerMeters(packet, from: model) { self.controller.metersHeard(m) }
             }
             r.onFrame = { [weak self] in if model == .sq, let (c, on) = MixerSnapshot.solo($0) { self?.controller.soloHeard(c, on) }
+                else if model == .sq, let n = MixerSnapshot.layerKey($0) { self?.controller.layerKeyHeard(n) }
                 else if model.selects, let c = MixerSnapshot.selected($0) { self?.controller.selectionHeard(c) }
                 else if let (s, c, v) = MixerSnapshot.changed($0, on: model) { self?.controller.settingHeard(s, c, v) } }
             self.names = r
@@ -181,10 +182,16 @@ final class Bridge {
         clearNameProblems()
         controller.mixerAuxes = s.auxes
         if s.rightHalves != controller.rightHalves { aroundLayersMove { controller.pairsHeard(s.rightHalves) } }
+        let layers = s.layers
+        if layers != controller.mixerLayers {
+            layersFrom = mixerAddress
+            if layout.followsMixer { aroundLayersMove { controller.layersHeard(layers) } } else { controller.layersHeard(layers) }
+        }
         controller.settingsRead(keeping ? s.settings : [:])
         let l = readsNames ? s.labels : [:]
         if l != controller.mixerLabels { controller.mixerLabels = l; onChange() }
     }
+    private var layersFrom = ""
     var namesPort = NativeReader.port           // changed by the tests
 
     /// The layers in use, with each of the SQ's stereo pairs on one strip. What's
@@ -285,7 +292,7 @@ final class Bridge {
         link.onUp = { [weak self] in
             guard let self else { return }
             ErrorReporter.note("\(self.mixer.name) connected")
-            for c in [ErrorCode.mixerUnreachable, .localNetworkDenied, .badAddress, .noAddress] { self.clear(c) }
+            for c in [ErrorCode.mixerUnreachable, .offNetwork, .localNetworkDenied, .badAddress, .noAddress] { self.clear(c) }
             self.controller.mixerConnected()
             self.namesFailed = 0
             self.readNames()
@@ -322,10 +329,12 @@ final class Bridge {
     }
 
     private func connectMixer() {
-        for c in [ErrorCode.mixerUnreachable, .mixerSilent, .mixerBusy, .badAddress, .noAddress, .localNetworkDenied] { clear(c) }
+        for c in [ErrorCode.mixerUnreachable, .offNetwork, .mixerSilent, .mixerBusy, .badAddress, .noAddress, .localNetworkDenied] { clear(c) }
         silentRestarts = 0
         stopNames()                                 // the address may be another mixer's
         if !controller.rightHalves.isEmpty { aroundLayersMove { controller.pairsHeard([]) } }
+        // The same mixer's layers stay in use until it sends them again, so the faders don't run off and back.
+        if !controller.mixerLayers.isEmpty, layersFrom != mixerAddress { aroundLayersMove { controller.layersHeard([]) } }
         if mixerAddress.isEmpty { link.stop(); report(AppError(.noAddress)) } else { link.start(host: mixerAddress) }
         onChange()
     }

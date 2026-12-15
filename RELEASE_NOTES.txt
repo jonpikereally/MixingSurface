@@ -1,3 +1,4 @@
-• The Extender can be on the network instead of USB, and the app connects to it by itself: in Settings, under Extender, set Location to Network and type the address the Extender shows. If it's switched off or unplugged, the app joins it again and redraws everything. You no longer need a session in Audio MIDI Setup; disconnect the Extender there first.
-• The on-screen surface is now called Virtual Extender Surface.
-• New error codes: MS-304 (the Extender's address) and MS-305 (the Extender doesn't answer).
+• Use SQ Layers (SQ only), as in SQ MixPad: the strips come from the SQ's own layers A–F instead of the app's. REC 1–6 pick a layer, REC 7 and 8 go back and on along it, and pressing a layer key on the SQ moves the Extender too. Turn it on in Settings, next to Always keep Master LR, or under Layer in the menu.
+• Messages on the Extender's displays now keep whole words on each display, and long ones stay up a little longer.
+• The menu bar item is now called Configure, with Configurations first and Extender Port under Mixer. Layer and Faders Control each end with an Edit… item that opens Settings at that part.
+• New error code MS-211: the mixer's address isn't on this Mac's network, as can happen after turning DHCP off on the mixer. It shows the Mac's range.

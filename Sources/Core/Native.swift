@@ -159,6 +159,18 @@ extension MixerModel {
         }
     }
     func channel(at place: Int) -> Channel? { channels.first { self.place($0) == place } }
+
+    /// What a strip of the SQ's own layers holds, by the same numbers. Groups, FX
+    /// sends and matrices are only read here: the numbers come from where its
+    /// standard layers have them, and nothing is sent to these places.
+    func channel(onLayer place: Int) -> Channel? {
+        switch place {
+        case 0x48...0x53: return .group(place - 0x48 + 1)
+        case 0x6B...0x6E: return .fxSend(place - 0x6B + 1)
+        case 0x73...0x75: return .matrix(place - 0x73 + 1)
+        default: return channel(at: place)
+        }
+    }
 }
 
 /// Every current value, as the mixer sends it in one block.
@@ -188,6 +200,28 @@ struct MixerSnapshot {
         let b = f.body
         guard f.kind == 0xF7, b.count == 7, b[0...3] == [0x34, 0x34, 0x0C, 0x01], b[5] == 1, b[6] == 0 else { return nil }
         return .some(MixerModel.sq.channel(at: Int(b[4])))
+    }
+
+    /// SQ only: a layer key was pressed on it. 0 is layer A. The snapshot doesn't say which one is in use.
+    static func layerKey(_ f: NativeFrame) -> Int? {
+        let b = f.body
+        guard f.kind == 0xF7, b.count == 7, b[0...2] == [0x08, 0x09, 0x0E], b[3] < 6, b[4...6] == [0, 0, 0] else { return nil }
+        return Int(b[3])
+    }
+    /// SQ: its layers A to F as channel ids, "" for an empty strip. Each has FF and
+    /// then 32 strips (an SQ-7 has 32 faders) of kind, number and 0: kind 1 is a
+    /// channel and 2 a DCA. Anything else, such as a MIDI strip, counts as empty.
+    /// None at all when there's nothing in them that makes sense.
+    var layers: [[String]] {
+        guard model == .sq else { return [] }
+        let all = (0..<6).map { l in
+            (0..<32).map { s -> String in
+                let at = 104 + l * 97 + 1 + s * 3, n = Int(b[at + 1])
+                let c: Channel? = b[at + 2] != 0 ? nil : b[at] == 1 ? model.channel(onLayer: n) : b[at] == 2 && n < 8 ? .dca(n + 1) : nil
+                return c?.id ?? ""
+            }
+        }
+        return all.contains { $0.contains { !$0.isEmpty } } ? all : []
     }
 
     /// CQ only: live solo (Listen) bitmask, sent by UDP as kind 0A (92 bytes).

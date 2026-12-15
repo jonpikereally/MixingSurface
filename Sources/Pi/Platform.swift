@@ -33,6 +33,7 @@ enum Platform {
             .namesNotRead: (nil, "The faders still work. Close MixPad on any device that doesn't need it, then tap Reconnect on the settings page, or type the names there."),
             .namesUnknownFormat: (nil, "The faders still work. Type the names on the settings page, and turn off reading names there."),
             .mixerTaken: (nil, "The faders still work. Quit CQ MixPad on any computer: a CQ takes only one app like it at a time. CQ MixPad on an iPad can stay open. The Raspberry Pi tries again every 30 seconds, or turn off “Use the CQ's names…” on the settings page."),
+            .offNetwork: ("The mixer's address isn't on the Raspberry Pi's network.", "Turn DHCP back on at the mixer, or give it a fixed address in the Raspberry Pi's range with the same subnet mask, then type it on the settings page."),
             .searchFailed: (nil, "Check that the Raspberry Pi is on the mixer's network, by cable or Wi-Fi. Or type the mixer's address."),
             .midiFailed: ("Couldn't use the Raspberry Pi's MIDI ports.", "Check that the service's user is in the “audio” group, then restart the Raspberry Pi."),
             .extenderNotFound: ("The X-Touch Extender isn't connected to the Raspberry Pi.", "Switch the Extender on, connect it by USB, and check it's in MC mode with the USB interface (hold SELECT on channel 1 while switching it on). If it has an unusual name, pick it under Extender port on the settings page."),

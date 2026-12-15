@@ -8,7 +8,9 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     private let address = NSTextField(), channel = NSPopUpButton(), law = NSPopUpButton()
     private let extender = NSPopUpButton(), extenderAddress = NSTextField(), extenderNote = NSTextField(labelWithString: "")
     private let layerPicker = NSPopUpButton(), layerName = NSTextField()
+    private let layerTitle = NSTextField(labelWithString: "Layer"), selectTitle = NSTextField(labelWithString: "SELECT button")
     private let keepLR = NSButton(checkboxWithTitle: Layout.keepLRTitle, target: nil, action: nil)
+    private let follow = NSButton(checkboxWithTitle: Layout.followTitle, target: nil, action: nil)
     private let keepLRNote = NSTextField(labelWithString: "")
     private let stripsNote = NSTextField(labelWithString: "")
     private let pinnedLRBadge = NSTextField(labelWithString: "🔒 Master LR (pinned)")
@@ -91,18 +93,21 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
 
         stack.addArrangedSubview(label("Faders", bold: true))
         keepLR.target = self; keepLR.action = #selector(keepLRChanged)
-        stack.addArrangedSubview(keepLR)
+        follow.target = self; follow.action = #selector(followChanged)
+        follow.toolTip = Layout.followNote
+        let choices = NSStackView(views: [keepLR, follow]); choices.spacing = 24
+        stack.addArrangedSubview(choices)
         makeSmall(keepLRNote)
         stack.addArrangedSubview(keepLRNote)
         layerPicker.target = self; layerPicker.action = #selector(layerPicked)
         layerName.delegate = self
         layerName.widthAnchor.constraint(equalToConstant: 170).isActive = true
-        let pick = NSStackView(views: [label("Layer"), layerPicker, label("Name"), layerName])
+        let pick = NSStackView(views: [layerTitle, layerPicker, label("Name"), layerName])
         stack.addArrangedSubview(pick)
 
         pinnedLRBadge.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
         pinnedLRBadge.textColor = .systemRed
-        var rows: [[NSView]] = [[label("Strip"), label("Controls"), label("Display name"), label("Colour"), label("SELECT button")]]
+        var rows: [[NSView]] = [[label("Strip"), label("Controls"), label("Display name"), label("Colour"), selectTitle]]
         for i in 0..<MCU.strips {
             let num = label("\(i + 1)")
             let s = NSPopUpButton(), n = NSTextField(), c = NSPopUpButton(), b = NSPopUpButton()
@@ -162,7 +167,6 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         mixerNote.stringValue = m.mixerNote
         meters.title = m.metersTitle
         metersNote.stringValue = m.metersNote
-        stripsNote.stringValue = m.stripsNote
         readNames.title = m.readNamesTitle
         namesNote.stringValue = m.readNamesNote
         channel.isEnabled = m.fixedMIDIChannel == nil
@@ -183,7 +187,6 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         law.selectItem(at: bridge.faderLaw == nil ? 0 : bridge.faderLaw == .linear ? 1 : 2)
         fillLayerPicker()
         keepLR.state = bridge.layout.keepLROnStrip8 ? .on : .off
-        keepLRNote.stringValue = bridge.layout.keepLRNote
         refreshLayer()
         readNames.state = bridge.readsNames ? .on : .off
         meters.state = bridge.showsMeters ? .on : .off
@@ -193,6 +196,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         extenderAddress.stringValue = bridge.extenderAddress
         refreshExtender()
         if mixerChanged { fit() }                   // the notes differ in length
+        explain()
     }
     private func fit() {
         guard let v = window?.contentView else { return }
@@ -244,14 +248,31 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         refreshExtender()
     }
 
+    /// The layers listed are the mixer's own, which are changed on the mixer.
+    private var listsMixers = false
     private func fillLayerPicker() {
-        let picked = layerPicker.numberOfItems == 0 ? bridge.controller.layer : layer
+        let c = bridge.controller
+        let picked = layerPicker.numberOfItems == 0 || c.followsMixer != listsMixers || c.followsMixer && layerPicker.numberOfItems != c.layers.count ? c.layer : min(layer, c.layers.count - 1)
+        listsMixers = c.followsMixer
         layerPicker.removeAllItems()
         // NSMenuItems rather than titles, because two layers may share a name.
-        for (i, l) in bridge.layout.layers.enumerated() {
-            layerPicker.menu?.addItem(NSMenuItem(title: "\(i + 1): \(l.name)", action: nil, keyEquivalent: ""))
-        }
+        for i in c.layers.indices { layerPicker.menu?.addItem(NSMenuItem(title: c.layerTitle(i), action: nil, keyEquivalent: "")) }
         layerPicker.selectItem(at: picked)
+    }
+
+    /// From Edit Layers… in the menu: the layer that's on the Extender now.
+    func showLayers() {
+        layerPicker.selectItem(at: bridge.controller.layer)
+        refreshLayer()
+        light(layerTitle)
+    }
+    /// From Edit Faders Control… in the menu.
+    func showSends() { light(selectTitle) }
+
+    /// Colours a heading for a moment, to show where to look.
+    private func light(_ l: NSTextField) {
+        l.textColor = .controlAccentColor; l.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { l.textColor = .labelColor; l.font = .systemFont(ofSize: NSFont.systemFontSize) }
     }
 
     /// Stereo pairs changed on the mixer, so `move` gives some strips other
@@ -261,18 +282,31 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
             window?.makeFirstResponder(nil)
         }
         move()
-        fillLayerPicker(); refreshLayer()
+        fillLayerPicker(); refreshLayer(); explain()
+    }
+
+    /// What the two choices above the layers do, as they are now.
+    private func explain() {
+        let l = bridge.layout, on = l.followsMixer && bridge.mixer == .sq
+        follow.isHidden = bridge.mixer != .sq
+        follow.state = on ? .on : .off
+        let text = l.keepLRNote + (!on ? "" : "\n" + (bridge.controller.followsMixer ? Layout.followNote : Layout.followWaiting))
+        let strips = bridge.mixer.stripsNote(followingMixer: on)
+        guard text != keepLRNote.stringValue || strips != stripsNote.stringValue else { return }
+        keepLRNote.stringValue = text; stripsNote.stringValue = strips
+        fit()
     }
 
     private func refreshLayer() {
         let l = bridge.layout
-        guard l.layers.indices.contains(layer) else { return }
-        layerName.stringValue = l.layers[layer].name
+        let all = bridge.controller.layers
+        guard all.indices.contains(layer) else { return }
+        layerName.stringValue = all[layer].name; layerName.isEnabled = !listsMixers
         for i in 0..<MCU.strips {
             let lockedLR = l.keepLROnStrip8 && i == MCU.strips - 1
-            let c = l.channel(layer: layer, strip: i, on: bridge.mixer)
+            let c = bridge.controller.channel(layer: layer, strip: i)
             strips[i].selectItem(at: max(strips[i].indexOfItem(withRepresentedObject: c?.id ?? ""), 0))
-            strips[i].isEnabled = !lockedLR
+            strips[i].isEnabled = !lockedLR && !listsMixers
             if i == MCU.strips - 1 {
                 strips[i].isHidden = lockedLR
                 pinnedLRBadge.isHidden = !lockedLR
@@ -315,8 +349,8 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     @objc private func keepLRChanged() {
         let want = keepLR.state == .on
         guard want != bridge.layout.keepLROnStrip8 else { return }
-        if bridge.hasStandardLayers {
-            bridge.layout = bridge.layout.withKeepLROnStrip8(want, for: bridge.mixer, rebank: true)
+        if bridge.hasStandardLayers || listsMixers {              // own layers that aren't in use stay as they are
+            bridge.layout = bridge.layout.withKeepLROnStrip8(want, for: bridge.mixer, rebank: bridge.hasStandardLayers)
             refresh()
             return
         }
@@ -338,8 +372,12 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         }
         refresh()
     }
+    @objc private func followChanged() {
+        let on = follow.state == .on
+        layersMove { bridge.layout.followsMixer = on }
+    }
     @objc private func stripChanged(_ p: NSPopUpButton) {
-        if bridge.layout.keepLROnStrip8, p.tag == MCU.strips - 1 { refreshLayer(); return }
+        if listsMixers || bridge.layout.keepLROnStrip8 && p.tag == MCU.strips - 1 { refreshLayer(); return }
         bridge.layout.layers[layer].strips[p.tag] = p.selectedItem?.representedObject as? String ?? ""
         refreshLayer()
     }
@@ -355,7 +393,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     }
 
     private func relabel(_ i: Int) {
-        guard let c = bridge.layout.channel(layer: layer, strip: i, on: bridge.mixer) else { return }
+        guard let c = bridge.controller.channel(layer: layer, strip: i) else { return }
         bridge.layout.labels[c.id] = .init(name: names[i].stringValue, colour: colours[i].indexOfSelectedItem > 0 ? colours[i].indexOfSelectedItem - 1 : nil)
         refreshLayer()
     }
@@ -365,11 +403,11 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         if f === address { bridge.mixerAddress = f.stringValue }
         else if f === extenderAddress { bridge.extenderAddress = f.stringValue; refreshExtender() }
         else if f === layerName {
-            guard f.stringValue != bridge.layout.layers[layer].name else { return }
+            guard !listsMixers, f.stringValue != bridge.layout.layers[layer].name else { return }
             bridge.layout.layers[layer].name = f.stringValue
             refresh()
         } else if let i = names.firstIndex(where: { $0 === f }) {
-            let c = bridge.layout.channel(layer: layer, strip: i, on: bridge.mixer)
+            let c = bridge.controller.channel(layer: layer, strip: i)
             guard f.stringValue != (c.flatMap { bridge.layout.labels[$0.id]?.name } ?? "") else { return }
             relabel(i)
         }

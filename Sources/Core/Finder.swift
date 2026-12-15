@@ -116,11 +116,24 @@ final class MixerFinder {
     static func text(_ a: UInt32) -> String { [24, 16, 8, 0].map { String(a >> UInt32($0) & 0xFF) }.joined(separator: ".") }
 
     /// The "everyone" address of each network this Mac is on.
-    static func broadcasts() -> [UInt32] {
+    static func broadcasts() -> [UInt32] { Set(networks().compactMap { broadcast($0.address, mask: $0.mask) }).sorted() }
+
+    /// Why a mixer at this address can't be reached from here, if it's on none of
+    /// this computer's networks. A router might still reach it, so this is only
+    /// said once connecting has failed.
+    static func offNetwork(_ host: String, on nets: [(address: UInt32, mask: UInt32)] = networks()) -> String? {
+        guard let a = Net.number(host), a >> 24 != 127, !nets.contains(where: { a & $0.mask == $0.address & $0.mask }) else { return nil }
+        var ranges: [String] = []                       // by cable and Wi-Fi, it's often the same one
+        for n in nets { let r = "\(text(n.address & n.mask)) to \(text(n.address | ~n.mask))"; if !ranges.contains(r) { ranges.append(r) } }
+        return ranges.isEmpty ? "this \(Platform.computer) isn't on a network" : "this \(Platform.computer) is on \(ranges.joined(separator: " and "))"
+    }
+
+    /// The address and mask of each network this computer is on, by cable or Wi-Fi.
+    static func networks() -> [(address: UInt32, mask: UInt32)] {
         var first: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&first) == 0 else { return [] }
         defer { freeifaddrs(first) }
-        var all: Set<UInt32> = []
+        var all: [(address: UInt32, mask: UInt32)] = []
         for i in sequence(first: first, next: { $0?.pointee.ifa_next }).compactMap({ $0?.pointee }) {
             let flags = Int(i.ifa_flags)
             guard flags & Int(IFF_UP) != 0, flags & Int(IFF_BROADCAST) != 0, flags & Int(IFF_LOOPBACK) == 0,
@@ -128,9 +141,10 @@ final class MixerFinder {
             func number(_ p: UnsafeMutablePointer<sockaddr>) -> UInt32 {
                 p.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) }
             }
-            if let b = broadcast(number(a), mask: number(m)) { all.insert(b) }
+            let net = (address: number(a), mask: number(m))
+            if broadcast(net.address, mask: net.mask) != nil, !all.contains(where: { $0 == net }) { all.append(net) }
         }
-        return all.sorted()
+        return all
     }
     static func broadcast(_ a: UInt32, mask: UInt32) -> UInt32? { mask == 0 || mask >= 0xFFFF_FFFE ? nil : a | ~mask }
 }

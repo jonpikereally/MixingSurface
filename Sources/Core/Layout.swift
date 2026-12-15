@@ -25,16 +25,20 @@ struct Layout: Codable, Equatable {
     /// sends mode) on every layer, and standard layers are grouped in banks of 7.
     /// When off, all 8 strips are free per layer and standard layers use banks of 8.
     var keepLROnStrip8 = true
+    /// SQ: the strips come from the mixer's own layers, A to F, instead of
+    /// `layers`, as "Use SQ Layers" does in MixPad. `layers` is kept for later.
+    var followsMixer = false
 
     static let layerCount = 8
     static let colours = ["Off", "Red", "Green", "Yellow", "Blue", "Magenta", "Cyan", "White"]
 
-    init(layers: [Layer], buses: [String], labels: [String: Label] = [:], soloPressesSoftKeys: Bool = false, keepLROnStrip8: Bool = true) {
+    init(layers: [Layer], buses: [String], labels: [String: Label] = [:], soloPressesSoftKeys: Bool = false, keepLROnStrip8: Bool = true, followsMixer: Bool = false) {
         self.layers = layers
         self.buses = buses
         self.labels = labels
         self.soloPressesSoftKeys = soloPressesSoftKeys
         self.keepLROnStrip8 = keepLROnStrip8
+        self.followsMixer = followsMixer
     }
 
     init(from decoder: Decoder) throws {
@@ -43,6 +47,7 @@ struct Layout: Codable, Equatable {
         buses = try c.decode([String].self, forKey: .buses)
         labels = try c.decodeIfPresent([String: Label].self, forKey: .labels) ?? [:]
         soloPressesSoftKeys = try c.decodeIfPresent(Bool.self, forKey: .soloPressesSoftKeys) ?? false
+        followsMixer = try c.decodeIfPresent(Bool.self, forKey: .followsMixer) ?? false
         if let saved = try c.decodeIfPresent(Bool.self, forKey: .keepLROnStrip8) {
             keepLROnStrip8 = saved
         } else {
@@ -146,7 +151,9 @@ struct Layout: Codable, Equatable {
         return l
     }
 
-    func channel(layer: Int, strip: Int, on m: MixerModel) -> Channel? {
+    /// From the app's own layers, or from `others` in their place.
+    func channel(layer: Int, strip: Int, on m: MixerModel, of others: [Layer]? = nil) -> Channel? {
+        let layers = others ?? layers
         guard layers.indices.contains(layer), layers[layer].strips.indices.contains(strip) else { return nil }
         if keepLROnStrip8, strip == MCU.strips - 1 { return .lr }
         return m.channel(layers[layer].strips[strip])

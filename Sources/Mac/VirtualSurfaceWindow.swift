@@ -165,20 +165,17 @@ final class VirtualSurfaceWindow: NSWindowController, NSWindowDelegate {
             modeBadge.textColor = NSColor(srgbRed: 0.35, green: 0.88, blue: 0.96, alpha: 1)
             backButton.isHidden = false
         } else if let bus = c.bus {
-            let layerName = c.layout.layers.indices.contains(c.layer) ? c.layout.layers[c.layer].name : ""
-            modeBadge.stringValue = "SENDS → \(c.name(bus.master))   ·   Layer \(c.layer + 1): \(layerName)"
+            modeBadge.stringValue = "SENDS → \(c.name(bus.master))   ·   Layer \(c.layerTitle(c.layer))"
             modeBadge.textColor = NSColor(srgbRed: 0.98, green: 0.78, blue: 0.25, alpha: 1)
             backButton.isHidden = true
         } else {
-            let layerName = c.layout.layers.indices.contains(c.layer) ? c.layout.layers[c.layer].name : ""
-            modeBadge.stringValue = "Layer \(c.layer + 1): \(layerName)   ·   Main Mix (LR)"
+            modeBadge.stringValue = "Layer \(c.layerTitle(c.layer))   ·   Main Mix (LR)"
             modeBadge.textColor = NSColor(white: 0.78, alpha: 1)
             backButton.isHidden = true
         }
 
         for i in 0..<MCU.strips {
             guard i < current.count, i < strips.count else { continue }
-            let layerHint = c.layout.layers.indices.contains(i) ? "Layer \(i + 1): \(c.layout.layers[i].name)" : "Layer \(i + 1)"
             let bus = c.layout.bus(i, on: c.model)
             let busShort = bus.map(Self.shortBusLabel) ?? ""
             let sendsHint = bus.map { "Sends to \(c.name($0.master))" } ?? "No bus assigned"
@@ -186,7 +183,7 @@ final class VirtualSurfaceWindow: NSWindowController, NSWindowDelegate {
             let role: StripControlView.MasterRole = (c.layout.keepLROnStrip8 && i == MCU.strips - 1)
                 ? (c.bus != nil ? .busMaster : .mainLR)
                 : .normal
-            strips[i].apply(current[i], layerTag: "L\(i + 1)", layerTip: layerHint, busTag: busShort, busTip: busHint, masterRole: role)
+            strips[i].apply(current[i], layerTag: c.recTag(i), layerTip: c.recHint(i), busTag: busShort, busTip: busHint, masterRole: role)
         }
     }
 

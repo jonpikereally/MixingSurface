@@ -7,9 +7,10 @@ channel's settings within their range is logged as
 WRITE (so is anything sent to an aux's compressor), and test.sh fails if that ever happens. Solos are logged as SOLO and
 passed on to the other apps but not back to the sender, as a real SQ-5 does.
 
-  python3 -I fake_sq_native.py [port] [--size N] [--wrong] [--hang-up] [--log FILE]
+  python3 -I fake_sq_native.py [port] [--size N] [--wrong] [--hang-up] [--layer-key] [--log FILE]
 
 Levels and mutes agree with fake_mixer.py in linear taper. --wrong changes one.
+Its layers are an SQ-5's as it starts. --layer-key presses layer B once, as each app connects.
 """
 import os, socket, struct, sys, threading, time
 
@@ -73,6 +74,14 @@ def everything():
             if "--stuck" not in sys.argv: value = changed.get((place, code), value)
             i = 884 + place * 336 + at
             b[i:i + (1 if top < 256 else 2)] = bytes([value]) if top < 256 else struct.pack("<H", value)
+    # Layers A to F: FF, then 32 strips of kind (1 a channel, 2 a DCA), number and 0.
+    layers = [[(1, i) for i in range(16)], [(1, i) for i in range(16, 32)],
+              [(1, p) for p in [*range(0x20, 0x29), 0x2A, 0x2C, 0x2E, *range(0x40, 0x44)]],
+              [(1, p) for p in [*range(0x58, 0x60), *range(0x48, 0x4C), *range(0x6B, 0x6F)]],
+              [(1, 0x68), *((1, p) for p in range(0x73, 0x76)), *((2, n) for n in range(8))], [], [], []]
+    for l, strips in enumerate(layers):
+        b[104 + l * 97] = 0xFF
+        for s, (kind, n) in enumerate(strips): b[104 + l * 97 + 1 + s * 3:104 + l * 97 + 4 + s * 3] = bytes([kind, n, 0])
     if "--wrong" in sys.argv: b[884 + 2 * 336 + 332] = 2
     return bytes(b[:size]) + bytes(max(0, size - len(b)))
 
@@ -128,6 +137,7 @@ def serve(c):
         # A live change arrives first, then big blocks in awkward pieces.
         data = bytes.fromhex("f707070c00000100") + msg(0x0E, bytes(8200)) + msg(0x04, bytes(300)) + msg(0x04, everything()) + msg(0x08, bytes(5407)) + msg(0x19)
         for i in range(0, len(data), 1337): c.sendall(data[i:i + 1337])
+        if "--layer-key" in sys.argv: tell(c, bytes.fromhex("f708090e01000000"))
         apps[c] = True
         while True:
             need([0x03])

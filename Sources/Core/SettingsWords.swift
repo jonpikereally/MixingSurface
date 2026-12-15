@@ -6,8 +6,10 @@ extension MixerModel {
         self == .sq ? "The channel and fader law are on the SQ under Utility → General → MIDI."
             : "The CQ always uses MIDI channel 1. Leave the fader law on Automatic, which means audio taper on a CQ."
     }
-    var stripsNote: String {
-        "A name and colour belong to the channel, so they follow it to every layer. The display shows 7 characters. REC 1–8 pick the layer. "
+    var stripsNote: String { stripsNote(followingMixer: false) }
+    /// With the SQ's own layers, the note above them says what REC does.
+    func stripsNote(followingMixer: Bool) -> String {
+        "A name and colour belong to the channel, so they follow it to every layer. The display shows 7 characters. " + (followingMixer ? "" : "REC 1–8 pick the layer. ")
             + (selects ? "SELECT selects the channel on the \(name). Hold it for half a second to put that bus's sends on the faders, with its master on the LR strip; hold it again for the main mix."
                 : "SELECT puts that bus's sends on the faders, with its master on the LR strip; press it again for the main mix.")
     }
@@ -31,11 +33,15 @@ extension Layout {
         keepLROnStrip8 ? "Strip 8 is locked to Master LR on every layer (and becomes the bus master in Sends on Faders)."
             : "All 8 strips can be assigned independently on each layer."
     }
-    /// Standard layers and SELECT buttons again. Names, colours and the SOLO choice stay.
+    static let followTitle = "Use SQ Layers"
+    static let followNote = "The strips come from the SQ's own layers, set on it under Setup → Strip Assign. REC 1–6 pick layers A–F, and REC 7 and 8 go back and on along a layer. Pressing a layer key on the SQ moves the Extender too."
+    static let followWaiting = "The SQ hasn't sent its layers yet. Until it does, the strips use the layers below."
+    /// Standard layers and SELECT buttons again. Names, colours and the other choices stay.
     func restored(for m: MixerModel) -> Layout {
         var l = Layout.standard(m, keepLROnStrip8: keepLROnStrip8)
         l.labels = labels
         l.soloPressesSoftKeys = soloPressesSoftKeys
+        l.followsMixer = followsMixer
         return l
     }
 }

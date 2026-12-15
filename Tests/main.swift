@@ -3,6 +3,10 @@ import Foundation
 // Test runner: ./test.sh. Offline checks first, then a real TCP conversation
 // with Tests/fake_mixer.py when a port is given.
 
+// Never the app's real settings and layouts, even when run without test.sh.
+if ProcessInfo.processInfo.environment["MS_FOLDER"] == nil { setenv("MS_FOLDER", NSTemporaryDirectory() + "ms-tests-data", 1) }
+if Platform.data.path.contains("Application Support") { print("FAIL: the tests would use the app's own files"); exit(1) }
+
 var passed = 0, failures = 0
 func check(_ ok: Bool, _ what: String) { if ok { passed += 1 } else { failures += 1; print("FAIL: \(what)") } }
 func same<T: Equatable>(_ a: T, _ b: T, _ what: String) { check(a == b, "\(what): got \(a), expected \(b)") }
@@ -146,6 +150,9 @@ do {    // whatever arrives, it must not crash or give out half a message
 }
 
 // MARK: Controller, with a clock and a mixer made of closures
+/// The message along the displays, as words.
+func said(_ c: Controller) -> String { c.views().map { $0.bottom.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ") }
+
 final class Rig {
     let c = Controller()
     var time: TimeInterval = 100
@@ -196,7 +203,7 @@ final class Rig {
 for law in [FaderLaw.linear, .audio] {
     let r = Rig(law: law)
     r.c.surfaceConnected()
-    check(r.c.views().map(\.bottom).joined().hasPrefix("SQ not connected"), "says the mixer is missing")
+    check(said(r.c).hasPrefix("Waiting for the SQ"), "says the mixer is missing")
     check(r.surface.allSatisfy { !$0.0.hasPrefix("f") }, "no motor moves without the mixer")
     r.c.mixerConnected(); r.run(0.5)
     same(r.sets.count, 0, "\(law): connecting sends no levels")
@@ -299,6 +306,81 @@ do {    // stereo pairs on an SQ: one strip each
     r.c.use(.sq, layout: .standard(.sq)); same(r.c.rightHalves, [], "pairs: forgotten with the mixer")
 }
 
+do {    // a mixer on another network, as after turning its DHCP off
+    let here = [(address: Net.number("10.1.0.20") ?? 0, mask: Net.number("255.255.252.0") ?? 0)]
+    same(MixerFinder.offNetwork("10.9.9.9", on: here), "this Mac is on 10.1.0.0 to 10.1.3.255", "network: a mixer elsewhere is MS-211, with this Mac's range")
+    same(MixerFinder.offNetwork("10.1.3.200", on: here), nil, "network: one in range isn't")
+    same(MixerFinder.offNetwork("127.0.0.1", on: []), nil, "network: nor is this computer")
+    same(MixerFinder.offNetwork("10.9.9.9", on: []), "this Mac isn't on a network", "network: none at all")
+    same(MixerFinder.offNetwork("mixer", on: here), nil, "network: a name isn't an address, which is another problem")
+    same(MixerFinder.broadcasts().contains(0x7FFF_FFFF), false, "network: never asks the loopback")
+}
+
+do {    // the SQ's own layers, as "Use SQ Layers"
+    // As an SQ-5 starts: A and B inputs, C the rest and the FX returns, D mixes, E LR, matrices and DCAs, F empty.
+    var b = [UInt8](repeating: 0, count: MixerModel.sq.map.size)
+    func layer(_ l: Int, _ strips: [(UInt8, Int)]) {
+        b[104 + l * 97] = 0xFF
+        for (s, (kind, n)) in strips.enumerated() { b[104 + l * 97 + 1 + s * 3] = kind; b[104 + l * 97 + 2 + s * 3] = UInt8(n) }
+    }
+    let ones = { (places: [Int]) in places.map { (UInt8(1), $0) } }
+    layer(0, ones(Array(0..<16))); layer(1, ones(Array(16..<32))); layer(2, ones(Array(0x20...0x28) + [0x2A, 0x2C, 0x2E] + Array(0x40...0x43)))
+    layer(3, ones(Array(0x58...0x5F) + Array(0x48...0x4B) + Array(0x6B...0x6E))); layer(4, ones([0x68, 0x73, 0x74, 0x75]) + (0..<8).map { (2, $0) })
+    for l in 5..<8 { layer(l, []) }
+    let heard = MixerSnapshot(b, from: .sq)?.layers ?? []
+    same(heard.count, 6, "SQ layers: A to F"); check(heard.allSatisfy { $0.count == 32 }, "SQ layers: 32 strips each, as an SQ-7 has")
+    same(Array(heard[0].prefix(16)), (1...16).map { "ip\($0)" }, "SQ layers: A")
+    same(Array(heard[2].prefix(17)), (33...41).map { "ip\($0)" } + ["ip43", "ip45", "ip47"] + (1...4).map { "fxr\($0)" } + [""], "SQ layers: a stereo pair is one strip")
+    same(Array(heard[3].prefix(16)), (1...8).map { "aux\($0)" } + (1...4).map { "grp\($0)" } + (1...4).map { "fxs\($0)" }, "SQ layers: auxes, groups and FX sends")
+    same(Array(heard[4].prefix(12)), ["lr", "mtx1", "mtx2", "mtx3"] + (1...8).map { "dca\($0)" }, "SQ layers: LR, matrices and DCAs")
+    check(heard[5].allSatisfy(\.isEmpty), "SQ layers: F is empty")
+    b[104 + 1] = 9; same(MixerSnapshot(b, from: .sq)?.layers[0][0], "", "SQ layers: a strip it doesn't know is empty"); b[104 + 1] = 1
+    same(MixerSnapshot([UInt8](repeating: 0, count: MixerModel.sq.map.size), from: .sq)?.layers, [], "SQ layers: none when there's nothing in them")
+    same(MixerSnapshot([UInt8](repeating: 1, count: MixerModel.cq.map.size), from: .cq)?.layers, [], "SQ layers: none on a CQ")
+    same(MixerSnapshot.layerKey(NativeFrame(kind: 0xF7, body: [8, 9, 0x0E, 3, 0, 0, 0])), 3, "SQ layers: D pressed on the SQ")
+    same(MixerSnapshot.layerKey(NativeFrame(kind: 0xF7, body: [8, 9, 0x0E, 6, 0, 0, 0])), nil, "SQ layers: there's no G")
+    same(MixerSnapshot.layerKey(NativeFrame(kind: 0xF7, body: [8, 9, 0x0C, 3, 0, 1, 3])), nil, "SQ layers: selecting isn't a layer")
+
+    let r = Rig(); r.up()
+    r.c.layersHeard(heard); r.c.layerKeyHeard(1)
+    check(!r.c.followsMixer && r.c.layers.count == 8 && r.c.layer == 0, "SQ layers: heard, but not used until asked")
+    r.c.layout.followsMixer = true; r.run(1)
+    same(r.c.layers.indices.map(r.c.layerTitle), ["A: strips 1-7", "A: strips 8-14", "A: strips 15-16", "B: strips 1-7", "B: strips 8-14", "B: strips 15-16",
+        "C: strips 1-7", "C: strips 8-14", "C: strips 15-16", "D: strips 1-7", "D: strips 8-14", "D: strips 15-16", "E: strips 1-7", "E: strips 8-12", "F: empty"],
+         "SQ layers: in sevens, with LR on strip 8")
+    same(r.c.layer, 3, "SQ layers: starting on the layer last pressed on the SQ")
+    same(r.c.views().map(\.top), (17...23).map { "Ip \($0)" } + ["LR"], "SQ layers: B's first seven")
+    same(r.c.views().map(\.rec), [false, true, false, false, false, false, false, true], "SQ layers: REC 2 is lit for B, REC 8 as there's more")
+    func rec(_ i: Int) { r.c.handle(.rec(i, true)); r.c.handle(.rec(i, false)) }
+    rec(7); same(r.c.layer, 4, "SQ layers: REC 8 goes on along B"); same(r.c.views().map(\.rec), [false, true, false, false, false, false, true, true], "SQ layers: and REC 7 lights to come back")
+    rec(7); rec(7); same(r.c.layer, 5, "SQ layers: and stops at its end"); same(r.c.views()[2].top, "", "SQ layers: blank after strip 16")
+    rec(6); same(r.c.layer, 4, "SQ layers: REC 7 goes back")
+    rec(1); same(r.c.layer, 3, "SQ layers: REC 2 again starts B over")
+    rec(4); same(r.c.target(4)?.channel, .dca(1), "SQ layers: a DCA on E"); same(r.c.target(0)?.channel, .lr, "SQ layers: and LR where the SQ has it")
+    rec(5); same(r.c.layer, 14, "SQ layers: F, though it's empty"); check(r.c.views().prefix(7).allSatisfy { $0.top.isEmpty }, "SQ layers: nothing on it")
+    r.run(3); r.c.layerKeyHeard(3); same(r.c.layer, 9, "SQ layers: a layer key on the SQ moves the Extender"); same(said(r.c), "Layer D strips 1-7", "SQ layers: and says so")
+    rec(7); r.c.layerKeyHeard(3); same(r.c.layer, 10, "SQ layers: but not back from further along the same layer")
+    r.c.handle(.touch(2, true)); r.c.handle(.fader(2, 9000)); r.sets = []
+    r.c.layerKeyHeard(0); r.c.handle(.fader(2, 15000)); same(r.sets.count, 0, "SQ layers: a finger left on a fader can't move what lands there")
+    r.c.handle(.touch(2, false)); r.run(1)
+    var changed = heard; changed[0][0] = ""; r.c.layersHeard(changed); same(r.c.views()[0].top, "", "SQ layers: a change on the SQ shows")
+    rec(7); changed[0][1] = ""; r.c.layersHeard(changed); same(r.c.layer, 1, "SQ layers: staying where it was")
+    r.c.layout.keepLROnStrip8 = false
+    same(r.c.layers.indices.map(r.c.layerTitle).prefix(3), ["A: strips 1-8", "A: strips 9-16", "B: strips 1-8"], "SQ layers: in eights when strip 8 is free")
+    r.c.layersHeard([]); check(!r.c.followsMixer && r.c.layers == r.c.layout.layers, "SQ layers: the app's own until the SQ sends them")
+    r.c.layersHeard(heard); check(r.c.followsMixer, "SQ layers: back")
+    r.c.use(.sq, layout: r.c.layout); check(!r.c.followsMixer && r.c.mixerLayers.isEmpty, "SQ layers: forgotten with the mixer")
+    r.c.layersHeard(heard); r.c.layout.followsMixer = false; check(!r.c.followsMixer && r.c.layer == 0, "SQ layers: turned off")
+}
+for (text, cells) in [("Waiting for the SQ", ["Waiting", "for the", "SQ"]), ("Layer 2\nIp 9-16", ["Layer 2", "Ip 9-16"]),
+                      ("Kick drum\nopen. Knob 1: turn = pages, press = back", ["Kick", "drum", "open.", "Knob 1:", "turn =", "pages,", "press =", "back"]),
+                      ("main settings", ["main", "sett-", "ings"]), ("high-pass", ["high-", "pass"]), ("compressor", ["compr-", "essor"]),
+                      ("Extraordinarily", ["Extrao-", "rdina-", "rily"])] {
+    same(Controller.cells(text), cells, "displays: \(text.replacingOccurrences(of: "\n", with: " / "))")
+}
+same(Controller.message("one two three four five six seven eight nine ten"), ["one two", " three ", "four fi", "ve six ", "seven e", "ight ni", "ne ten ", "       "], "displays: too long for words, as many letters as fit")
+same(Controller.message("aa\nbbbb cccc dddd eeee ffff gggg hhhh iiii"), ["aa bbbb", "cccc", "dddd", "eeee", "ffff", "gggg", "hhhh", "iiii"].map { $0.padding(toLength: 7, withPad: " ", startingAt: 0) }, "displays: a break is dropped before words are")
+
 do {    // layers and sends
     let r = Rig(); r.up()
     r.c.handle(.touch(2, true)); r.c.handle(.fader(2, 9000)); r.sets = []
@@ -312,8 +394,8 @@ do {    // layers and sends
     r.c.handle(.touch(2, false)); r.run(1)
     check(r.c.views()[1].rec && !r.c.views()[0].rec, "REC light shows the layer")
     r.hold(2); same(r.c.bus, .aux(3), "holding SELECT 3 picks Aux 3")
-    same(r.c.views().map(\.bottom).joined().trimmingCharacters(in: .whitespaces), "Sends on faders: Aux 3", "says so")
-    r.run(1.5); r.sets = []
+    same(said(r.c), "Sends on faders: Aux 3", "says so")
+    r.run(3); r.sets = []
     r.c.handle(.touch(0, true)); r.c.handle(.fader(0, 10000)); r.c.handle(.touch(0, false))
     same(r.sets.last?.0, Channel.input(8).send(to: .aux(3)), "fader 1 is now Ip 8's send")
     r.c.handle(.mute(7, true)); same(r.sets.last?.0, Channel.aux(3).mute, "strip 8 is the Aux 3 master")
@@ -344,11 +426,11 @@ do {    // selecting on the mixer
     same(seen, [true, false], "its light blinks"); check(r.c.views()[4].select, "the selected channel's stays on")
     r.surface = []; r.run(2); check((3...5).contains(r.surface.filter { $0.0 == "e1" }.count), "two changes a second: \(r.surface.filter { $0.0 == "e1" }.count)")
     press(7); same(asked, [.aux(2)], "strip 8 is aux 2's master now, so that's selected")
-    r.hold(1); same(r.c.bus, nil, "held again: the main mix"); r.run(1.5)
+    r.hold(1); same(r.c.bus, nil, "held again: the main mix"); r.run(3)
     asked = []; r.c.handle(.select(0, true)); r.c.handle(.rec(1, true)); r.c.handle(.select(0, false)); r.run(1)
-    check(asked.isEmpty && r.c.bus == nil, "changing layer with SELECT down cancels it"); r.c.handle(.rec(0, true)); r.run(1.5)
-    can = false; press(0); check(r.c.views().map(\.bottom).joined().hasPrefix("Can't select Ip 1 on the SQ"), "says when it can't"); can = true
-    r.c.layout.buses[3] = ""; r.run(1.5); r.hold(3); check(r.c.bus == nil && r.c.views().map(\.bottom).joined().hasPrefix("No sends on SELECT 4"), "says when there's no bus on it"); r.run(1.5)
+    check(asked.isEmpty && r.c.bus == nil, "changing layer with SELECT down cancels it"); r.c.handle(.rec(0, true)); r.run(3)
+    can = false; press(0); check(said(r.c).hasPrefix("Can't select Ip 1 on the SQ"), "says when it can't"); can = true
+    r.c.layout.buses[3] = ""; r.run(3); r.hold(3); check(r.c.bus == nil && said(r.c) == "SELECT 4 has no sends set", "says when there's no bus on it"); r.run(3)
     // With a channel open, the knobs follow SELECT.
     func all(_ c: Channel) -> [MixerControl: Int] { Dictionary(uniqueKeysWithValues: MixerControl.list(for: c, on: .sq).map { ($0, $0.range.lowerBound) }) }
     r.c.settingsRead(["ip1": all(.input(1)), "ip2": all(.input(2)), "lr": all(.lr)]); asked = []
@@ -370,7 +452,7 @@ do {    // selecting on the mixer
 
 do {    // a CQ
     let r = Rig(law: .audio, .cq)
-    r.c.surfaceConnected(); check(r.c.views().map(\.bottom).joined().hasPrefix("CQ not connected"), "names the CQ")
+    r.c.surfaceConnected(); check(said(r.c).hasPrefix("Waiting for the CQ"), "names the CQ")
     r.c.mixerConnected(); r.run(0.5)
     same(r.sets.count, 0, "CQ: connecting sends nothing")
     r.c.handle(.touch(0, true)); r.c.handle(.fader(0, 0x62 << 7)); r.c.handle(.touch(0, false))
@@ -465,12 +547,12 @@ do {    // one channel's settings on the knobs
     func press(_ i: Int, hold: TimeInterval = 0.1) { r.c.handle(.knobPress(i, true)); r.run(hold); r.c.handle(.knobPress(i, false)) }
     func shown(_ i: Int) -> String { r.c.views()[i].bottom }
     press(0, hold: 0.7); check(r.c.opened == nil, "a channel doesn't open before the mixer has said how it's set")
-    r.c.settingsRead(state); r.run(1.5); r.sets = []
+    r.c.settingsRead(state); r.run(3); r.sets = []
     press(1); check(r.c.opened == nil && r.sets.count == 1, "a short press still centres the pan")
     r.run(2); r.sets = []
     press(0, hold: 0.7); check(r.c.opened == .input(1) && r.sets.count == 0, "holding a knob opens its channel and leaves the pan alone")
-    check(r.c.views().map(\.bottom).joined().hasPrefix("Ip 1: knob 1 turns for more, presses to go back"), "and says how it works")
-    r.run(1.5)
+    same(r.c.views().map(\.bottom), ["Ip 1   ", "open.  ", "Knob 1:", "turn = ", "pages, ", "press =", "back   ", "       "], "and says how it works, a word or two on each display")
+    r.run(3)
     same(r.c.views().map(\.bottom), ["<Ip 1", "HPF 130", "Gate --", "Comp -6", "LF -2.2", "LM -3.1", "HM    0", "HF    0"], "its settings are on the displays")
     let v = r.c.views()
     check(v[0].ring == 1 && v[1].ring == 5 && v[2].ring == nil && v[6].ring == 6, "what's on is lit, where it's set")
@@ -480,7 +562,7 @@ do {    // one channel's settings on the knobs
     same(shown(1), "HPF 146", "two semitones up")
     r.c.handle(.knob(2, -1)); same(shown(2), "Gt-36.5", "a gate that's off shows its threshold while it's turned")
     same(sent.last?.2, MixerControl.raw(dB: -36.5), "in steps of half a dB")
-    r.run(1.6); same(shown(2), "Gate --", "and goes back to off")
+    r.run(3); same(shown(2), "Gate --", "and goes back to off")
     press(2); check(sent.last?.0 == .gate && sent.last?.2 == 1, "knob 3 switches the gate on"); same(shown(2), "Gt-36.5", "and its threshold stays up")
     r.c.settingsRead(state); same(shown(2), "Gt-36.1", "an older snapshot doesn't undo what was just switched")
     r.run(2); r.c.settingsRead(state); same(shown(2), "Gate --", "after that the mixer is right")
@@ -497,8 +579,8 @@ do {    // one channel's settings on the knobs
     // The other pages
     r.c.handle(.knob(0, 5)); same(r.c.page, 1, "turning knob 1 goes on one page, however far")
     r.c.handle(.knob(0, 1)); same(r.c.page, 1, "and not two in one flick")
-    check(r.c.views().map(\.bottom).joined().hasPrefix("Page 2 of 3: high-pass and gate") && sent.last?.0 == .lmWidth, "says which, and sends nothing")
-    r.run(1.6)
+    check(said(r.c) == "Page 2 of 3: high- pass and gate" && sent.last?.0 == .lmWidth, "says which, and sends nothing")
+    r.run(3)
     same(r.c.views().map(\.bottom), ["<Ip 1", "HPF 130", "Slp  12", "Gate --", "Dep  20", "A 150us", "H 150ms", "R 200ms"], "high-pass and gate, as the mixer has them")
     check(r.c.views()[0].ring == 6 && r.c.views()[4].ring == nil, "the gate is off, so its knobs are dark")
     r.c.handle(.knob(2, 1)); check(sent.last?.0 == .hpfSlope && sent.last?.2 == 2, "slope"); same(shown(2), "Slp  18", "in dB an octave")
@@ -506,15 +588,15 @@ do {    // one channel's settings on the knobs
     r.c.handle(.knob(6, 99)); same(sent.last?.2, 39912, "hold stops at the end"); same(shown(6), "Hold 5s", "at 5 seconds")
     var quiet = sent.count; press(5); press(5, hold: 0.7); same(sent.count, quiet, "pressing a knob that's only a value does nothing"); check(r.c.opened != nil, "and stays open")
     press(3); check(sent.last?.0 == .gate && sent.last?.2 == 1 && r.c.views()[4].ring != nil, "the gate's switch works here too"); press(3)
-    r.c.handle(.knob(0, 1)); r.run(1.6)
+    r.c.handle(.knob(0, 1)); r.run(3)
     same(r.c.views().map(\.bottom), ["<Ip 1", "Comp -6", "Ratio 3", "A 4.6ms", "R 184ms", "Gain  0", "", ""], "the compressor")
     r.c.handle(.knob(2, 1)); check(sent.last?.0 == .compRatio && sent.last?.2 == 21, "ratio"); same(shown(2), "Ra ~3.2", "a step nobody has written down says so")
     quiet = sent.count; r.c.handle(.knob(7, 3)); press(7); same(sent.count, quiet, "knobs with nothing on them do nothing")
     r.c.handle(.knob(0, 1)); same(r.c.page, 2, "there's no page 4")
-    r.c.handle(.knob(0, -1)); r.run(0.5); r.c.handle(.knob(0, -1)); same(r.c.page, 0, "and back to the first"); r.run(1.6); r.c.settingsRead(state); sent = []
+    r.c.handle(.knob(0, -1)); r.run(0.5); r.c.handle(.knob(0, -1)); same(r.c.page, 0, "and back to the first"); r.run(3); r.c.settingsRead(state); sent = []
     let before = sent.count
     press(5, hold: 0.7); check(sent.count == before + 1 && sent.last?.0 == .eq && sent.last?.2 == 0, "holding an EQ knob switches the EQ off")
-    r.run(1.6); same(r.c.views()[4...7].map(\.bottom), ["LF   --", "LM   --", "HM   --", "HF   --"], "all four bands show it")
+    r.run(3); same(r.c.views()[4...7].map(\.bottom), ["LF   --", "LM   --", "HM   --", "HF   --"], "all four bands show it")
     check(r.c.views()[5].ring == nil, "and go dark")
     r.c.handle(.knob(6, 99)); same(sent.last?.2, MixerControl.raw(dB: 15), "stops at the end of its range")
     let end = sent.count; r.c.handle(.knob(6, 3)); same(sent.count, end, "and sends nothing past it")
@@ -583,8 +665,8 @@ do {    // an aux or LR on the knobs
     r.c.settingsRead(["lr": lr, "aux1": limiter])
     func press(_ i: Int, hold: TimeInterval = 0.1) { r.c.handle(.knobPress(i, true)); r.run(hold); r.c.handle(.knobPress(i, false)) }
     func bottoms() -> [String] { r.c.views().map(\.bottom) }
-    func next() { r.c.handle(.knob(0, 1)); r.run(1.6) }
-    r.run(1); press(7, hold: 0.7); check(r.c.opened == .lr, "holding LR's knob opens it"); r.run(1.6); r.sets = []
+    func next() { r.c.handle(.knob(0, 1)); r.run(3) }
+    r.run(1); press(7, hold: 0.7); check(r.c.opened == .lr, "holding LR's knob opens it"); r.run(3); r.sets = []
     same(bottoms(), ["<LR", "GEQ  on", "", "Comp --", "LF    0", "LM    0", "HM    0", "HF    0"], "LR's main settings")
     press(1); check(sent.last?.0 == .geq && sent.last?.1 == .lr && sent.last?.2 == 0, "knob 2 switches the graphic EQ"); same(bottoms()[1], "GEQ off", "and says so")
     check(r.c.views()[1].ring == nil, "dark when off"); press(1)
@@ -593,11 +675,11 @@ do {    // an aux or LR on the knobs
     r.c.handle(.knob(4, 1)); check(sent.last?.0 == .lfShape && sent.last?.2 == 6, "a click is the next shape"); same(bottoms()[4], "LFshelf", "shelf")
     r.c.handle(.knob(4, 9)); same(sent.last?.2, 11, "the last is a high-pass")
     for _ in 0..<3 { press(4) }; same(bottoms()[4], "LF   --", "which has no width"); quiet = sent.count
-    r.c.handle(.knob(4, 2)); check(sent.count == quiet && bottoms().joined().hasPrefix("Only a bell has a width"), "so turning it sends nothing and says why"); press(4)
+    r.c.handle(.knob(4, 2)); check(sent.count == quiet && said(r.c) == "Only a bell has a width: press for shape", "so turning it sends nothing and says why"); press(4)
     r.c.handle(.knob(4, -9)); same(sent.last?.2, 0, "and back to a bell")
     next(); same(Array(bottoms().prefix(6)), ["<LR", "Comp --", "Ratio 3", "A 4.6ms", "R 184ms", "Gain  0"], "LR's compressor")
     press(1); check(sent.last?.0 == .comp && sent.last?.2 == 1, "which can be switched"); press(1)
-    r.c.handle(.knob(0, 1)); check(bottoms().joined().hasPrefix("Page 3 of 6: graphic EQ, 31 to 125"), "then the graphic EQ"); r.run(1.6)
+    r.c.handle(.knob(0, 1)); check(said(r.c) == "Page 3 of 6: graphic EQ, 31 to 125", "then the graphic EQ"); r.run(3)
     same(bottoms(), ["<LR", "31 +0.1", "40    0", "50    0", "63    0", "80    0", "100   0", "125   0"], "its first seven bands")
     r.c.handle(.knob(7, -3)); check(sent.last?.0 == .g125 && sent.last?.2 == MixerControl.raw(dB: -3), "a whole dB per click"); same(bottoms()[7], "125  -3", "shown")
     r.c.handle(.knob(7, -99)); same(sent.last?.2, 29696, "down to -12"); same(bottoms()[7], "125 -12", "which still fits")
@@ -608,11 +690,11 @@ do {    // an aux or LR on the knobs
     r.c.handle(.knob(0, 1)); same(r.c.page, 5, "there's no page 7")
     press(0); check(r.c.opened == nil && r.sets.isEmpty, "and back, without touching a pan")
 
-    r.hold(0); r.run(2); press(7, hold: 0.7); check(r.c.opened == .aux(1), "with sends on the faders, the LR strip's knob opens that aux"); r.run(1.6); r.sets = []
+    r.hold(0); r.run(2); press(7, hold: 0.7); check(r.c.opened == .aux(1), "with sends on the faders, the LR strip's knob opens that aux"); r.run(3); r.sets = []
     same(bottoms()[3], "Comp -1", "its limiter shows"); quiet = sent.count
-    press(3); check(bottoms().joined().hasPrefix("Aux compressors are locked"), "says why it won't change"); r.c.handle(.knob(3, 4))
+    press(3); check(said(r.c) == "Aux comp locked: may limit in-ears", "says why it won't change"); r.c.handle(.knob(3, 4))
     next(); for i in 1...5 { press(i); r.c.handle(.knob(i, 2)) }
-    same(sent.count, quiet, "nothing about an aux's compressor is ever sent"); r.run(1.6)
+    same(sent.count, quiet, "nothing about an aux's compressor is ever sent"); r.run(3)
     same(Array(bottoms()[1...2]), ["Comp -1", "Rat inf"], "and it still shows what the mixer has")
     next(); r.c.handle(.knob(1, -2)); check(sent.last?.0 == .g31 && sent.last?.1 == .aux(1), "its graphic EQ does change"); press(0)
     r.hold(0); r.c.handle(.rec(5, true)); r.run(1); press(0, hold: 0.7); check(r.c.opened == nil, "an FX return can't be opened")
@@ -691,23 +773,23 @@ do {    // a CQ's own protocol, and an input of it on the knobs
     r.c.toSet = { set.append(($0, $1, $2)); return true }
     func bottoms() -> [String] { r.c.views().map(\.bottom) }
     func press(_ i: Int, hold: TimeInterval = 0.1) { r.c.handle(.knobPress(i, true)); r.run(hold); r.c.handle(.knobPress(i, false)) }
-    press(0, hold: 0.7); check(r.c.opened == nil && bottoms().joined().hasPrefix("The CQ isn't answering for Ip 1"), "CQ: nothing opens before its settings are read"); r.run(1.6)
+    press(0, hold: 0.7); check(r.c.opened == nil && said(r.c) == "No answer from the CQ for Ip 1", "CQ: nothing opens before its settings are read"); r.run(3)
     var state = Dictionary(uniqueKeysWithValues: MixerControl.list(for: .input(1), on: .cq).map { ($0, $0.range.lowerBound) })
     for (c, v) in [(.hpf, 1), (.hpfFreq, 0x5396), (.gateThreshold, 0x6200), (.compThreshold, 0x7A00), (.lfGain, 0x8000), (.lfFreq, 0x4797), (.lfWidth, 16), (.eq, 1)] as [(MixerControl, Int)] { state[c] = v }
-    r.c.settingsRead(["ip1": state, "lr": state.filter { MixerControl.list(for: .lr, on: .cq).contains($0.key) }, "aux1": state]); press(0, hold: 0.7); check(r.c.opened == .input(1), "CQ: holding the knob opens an input"); r.run(1.6)
+    r.c.settingsRead(["ip1": state, "lr": state.filter { MixerControl.list(for: .lr, on: .cq).contains($0.key) }, "aux1": state]); press(0, hold: 0.7); check(r.c.opened == .input(1), "CQ: holding the knob opens an input"); r.run(3)
     same(Array(bottoms().prefix(5)), ["<Ip 1", "HPF 100", "Gate --", "Comp --", "LF    0"], "CQ: its settings")
     press(4); same(bottoms()[4], "LF 63Hz", "CQ: a press moves on to frequency"); press(4); same(bottoms()[4], "LF ~0.5".replacingOccurrences(of: "~", with: " "), "CQ: then width")
     press(4); same(bottoms()[4], "LF bell", "CQ: then shape"); press(4); same(bottoms()[4], "LF    0", "CQ: then back to gain"); r.c.handle(.knob(4, -2)); check(set.last?.0 == .lfGain && set.last?.2 == 0x7F00, "CQ: turning it sends")
-    press(4, hold: 0.7); check(set.last?.0 == .eq && set.last?.2 == 0, "CQ: holding it switches the EQ"); r.run(1.6); let n = set.count
-    r.c.handle(.knob(0, 1)); r.run(1.6); same(bottoms()[2], "", "CQ: no slope on page 2"); r.c.handle(.knob(2, 3)); press(2); same(set.count, n, "CQ: so its knob does nothing")
+    press(4, hold: 0.7); check(set.last?.0 == .eq && set.last?.2 == 0, "CQ: holding it switches the EQ"); r.run(3); let n = set.count
+    r.c.handle(.knob(0, 1)); r.run(3); same(bottoms()[2], "", "CQ: no slope on page 2"); r.c.handle(.knob(2, 3)); press(2); same(set.count, n, "CQ: so its knob does nothing")
     same(bottoms()[4], "Dep   0", "CQ: the rest of the gate is there")
-    press(0); r.run(0.2); press(7, hold: 0.7); check(r.c.opened == .lr, "CQ: LR opens"); r.run(1.6)
+    press(0); r.run(0.2); press(7, hold: 0.7); check(r.c.opened == .lr, "CQ: LR opens"); r.run(3)
     same(bottoms(), ["<LR", "", "", "Comp --", "LF    0", "LM  -15", "HM  -15", "HF  -15"], "CQ: LR has a compressor and EQ, and no graphic EQ yet")
-    r.c.handle(.knob(0, 1)); check(bottoms().joined().hasPrefix("Page 2 of 2: compressor") && r.c.views()[0].ring == 11, "CQ: on two pages"); r.run(0.5); r.c.handle(.knob(0, 1)); same(r.c.page, 1, "CQ: and no more")
-    press(0); r.c.handle(.select(0, true)); r.run(1.6); press(7, hold: 0.7); check(r.c.opened == .aux(1), "CQ: output 1 opens"); r.run(1.6)
-    let m = set.count; press(3); check(set.count == m && bottoms().joined().hasPrefix("Aux compressors are locked"), "CQ: its compressor is locked too"); press(0); r.c.handle(.select(0, true))
-    r.c.handle(.rec(2, true)); r.run(1.6); let strip = (0..<8).first { r.c.target($0)?.channel == .usb }
-    if let strip { press(strip, hold: 0.7); check(r.c.opened == nil && bottoms().joined().hasPrefix("Inputs 1-16, outputs and LR can be opened, not USB"), "CQ: USB can't be opened") } else { check(false, "CQ: USB is on layer 3") }
+    r.c.handle(.knob(0, 1)); check(said(r.c) == "Page 2 of 2: compr- essor" && r.c.views()[0].ring == 11, "CQ: on two pages"); r.run(0.5); r.c.handle(.knob(0, 1)); same(r.c.page, 1, "CQ: and no more")
+    press(0); r.c.handle(.select(0, true)); r.run(3); press(7, hold: 0.7); check(r.c.opened == .aux(1), "CQ: output 1 opens"); r.run(3)
+    let m = set.count; press(3); check(set.count == m && said(r.c) == "Aux comp locked: may limit in-ears", "CQ: its compressor is locked too"); press(0); r.c.handle(.select(0, true))
+    r.c.handle(.rec(2, true)); r.run(3); let strip = (0..<8).first { r.c.target($0)?.channel == .usb }
+    if let strip { press(strip, hold: 0.7); check(r.c.opened == nil && said(r.c) == "Only inputs 1-16, outputs and LR open", "CQ: USB can't be opened") } else { check(false, "CQ: USB is on layer 3") }
 
     // CQ solo: UDP 0A bitmask + toggle message
     same(NativeRequest.toggleSolo(place: 0x07).bytes, hex("F7 17 17 0C 07 00 00 00"), "CQ: solo toggle message")
@@ -1082,7 +1164,7 @@ if let i = CommandLine.arguments.firstIndex(of: "--bridge"), CommandLine.argumen
         other.onFrame = { if let c = MixerSnapshot.selected($0) { picked.append(c) } }
         b.controller.handle(.select(1, true)); b.controller.handle(.select(1, false)); wait(2) { b.controller.selected != nil }
         check(b.controller.selected == .input(2) && b.controller.views()[1].select, "bridge: SELECT 2 selects input 2, and the mixer says so")
-        check(!other.select(.group(1)) && other.select(.input(5)), "bridge: only a channel whose place is known"); wait(2) { b.controller.selected == .input(5) }
+        check(!other.select(.group(1)) && other.select(.input(5)), "bridge: only a channel whose place is known"); wait(2) { b.controller.selected == .input(5) && picked.count == 2 }
         check(b.controller.views()[4].select && !b.controller.views()[1].select && picked == [.input(2), .input(5)], "bridge: selecting somewhere else moves the light")
         // Open input 1, switch its compressor and turn its high-pass and an EQ band.
         var changes: [(MixerControl, Channel, Int)] = []
@@ -1128,6 +1210,12 @@ if let i = CommandLine.arguments.firstIndex(of: "--bridge"), CommandLine.argumen
         b.controller.handle(.select(0, true)); wait(1) { b.controller.bus == nil }; b.controller.handle(.select(0, false)); same(b.controller.bus, nil, "bridge: holding SELECT 1 again goes back")
         other.cancel()
         UserDefaults.standard.removeObject(forKey: "showsMeters")
+        // Use SQ Layers: the strips come from the SQ, on B, which the pretend SQ pressed.
+        b.layout.followsMixer = true; wait(3) { b.controller.followsMixer }
+        same(b.controller.layerTitle(b.controller.layer), "B: strips 1-7", "bridge: the SQ's layers, on the one pressed on it")
+        b.controller.handle(.rec(0, true)); b.controller.handle(.rec(0, false))
+        same(Array(b.controller.views().prefix(2).map(\.top)), ["Vox", "Gtr L"], "bridge: REC 1 is its layer A")
+        b.layout.followsMixer = false; check(!b.controller.followsMixer && b.controller.layer == 0, "bridge: and back to the app's own")
     }
     if cq {
         same(b.midiChannel, 1, "bridge: a CQ is always on channel 1")

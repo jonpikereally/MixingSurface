@@ -182,6 +182,15 @@ do {
     same(sq("keepLR") { $0.on = false; $0.number = 0 }, nil, "page: strip 8 free"); check(!b.layout.keepLROnStrip8 && b.layout.layers[0].strips[2] == "ip9", "page: my layers stay")
     same(sq("keepLR") { $0.on = true; $0.number = 1 }, nil, "page: strip 8 kept"); check(b.layout.keepLROnStrip8 && b.layout.hasStandardLayers(for: .sq), "page: dealt out again")
     same(b.layout.labels["ip9"]?.name, "Kick drum", "page: names stay")
+    same(sq("follow") { $0.on = true }, nil, "page: Use SQ Layers"); check(b.layout.followsMixer && page.state().follow && !page.state().followsMixer, "page: wanted, not heard yet")
+    same(page.state().words.followNote, Layout.followWaiting, "page: and says so")
+    b.controller.layersHeard([(1...32).map { "ip\($0)" }] + Array(repeating: Array(repeating: "", count: 32), count: 5))
+    check(page.state().followsMixer && page.state().layerTitles.first == "A: strips 1-7" && page.state().layerHeads.last == "F", "page: the SQ's layers")
+    same(sq("strip") { $0.layer = 1; $0.strip = 0; $0.channel = "ip2" }, .changeRefused, "page: which can't be changed here")
+    same(sq("layerName") { $0.layer = 0; $0.text = "x" }, .changeRefused, "page: or renamed")
+    same(sq("strip") { $0.layer = 1; $0.strip = 0; $0.name = "Tom" }, nil, "page: but a name can"); same(b.layout.labels["ip8"]?.name, "Tom", "page: strip 1 of the second part is Ip 8")
+    same(make(.init(what: "follow", mixer: "cq", on: true)), .changeRefused, "page: not on a CQ")
+    same(sq("follow") { $0.on = false }, nil, "page: off again"); check(!page.state().followsMixer && page.state().layers == b.layout.layers, "page: the app's own layers")
 
     // Inputs 1 and 2 become a stereo pair on the mixer. Only what's in use changes, never what's saved.
     func second() -> [String] { [b.layout.layers[0].strips[1], b.configuration.sq.layout.layers[0].strips[1]] }
