@@ -19,9 +19,9 @@ Every error the app, its installer or its updater shows has a code. Codes are ne
 | MS-111 | Couldn't start installing the update. | Make sure MixingSurface is in ~/Applications and that the folder isn't locked, then try again. |
 | MS-112 | Installing the update failed, so the previous version was kept. | Make sure MixingSurface is in ~/Applications and that the folder isn't locked, then try again. |
 | MS-113 | The download was an older version than the update announced, so nothing was installed. | GitHub was still serving a cached copy. Wait five minutes and choose Check for Updates again. |
-| MS-201 | No mixer address is set yet. | In the menu, choose SQ or CQ under Format, then your mixer under Mixer. If it isn't listed, choose Enter Address… there and type the address on the mixer's network settings screen. |
+| MS-201 | No mixer address is set yet. | In the menu, choose SQ, SQ-Rack or CQ under Format, then your mixer under Mixer. If it isn't listed, choose Enter Address… there and type the address on the mixer's network settings screen. |
 | MS-202 | Can't connect to the mixer. | Check that the mixer is on and that this Mac is on the same network. Its address may have changed: open Mixer in the menu and choose it again. MixingSurface keeps trying. |
-| MS-203 | The mixer is connected but isn't answering. | Check that Format in the menu is right (SQ or CQ). On an SQ, the MIDI channel must match too (Utility → General → MIDI). MixingSurface keeps trying. |
+| MS-203 | The mixer is connected but isn't answering. | Check that Format in the menu is right (SQ, SQ-Rack or CQ). On an SQ, the MIDI channel must match too (Utility → General → MIDI). MixingSurface keeps trying. |
 | MS-204 | The mixer address isn't a valid IP address. | Enter it as four numbers with dots, such as 192.168.1.60, or choose the mixer under Mixer in the menu. |
 | MS-205 | macOS is blocking MixingSurface from the local network. | Turn MixingSurface on in System Settings → Privacy & Security → Local Network, then choose Reconnect. |
 | MS-206 | The mixer keeps closing the connection. | Another app or device may be using the mixer's MIDI connection over the network; a CQ allows only one. Quit it, then choose Reconnect. Otherwise MixingSurface tries again every 15 seconds. |

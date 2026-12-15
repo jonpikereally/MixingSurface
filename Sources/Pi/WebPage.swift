@@ -35,8 +35,9 @@ static let html = #"""
 
   <section id="mixer" aria-labelledby="mixer-h">
     <h2 id="mixer-h">Mixer</h2>
-    <div class="pair" role="group" aria-label="Format">
+    <div class="pair three" role="group" aria-label="Format">
       <button id="sq" type="button">SQ</button>
+      <button id="sqrack" type="button">SQ-Rack</button>
       <button id="cq" type="button">CQ</button>
     </div>
     <div class="row tall">
@@ -60,8 +61,15 @@ static let html = #"""
     <p class="note" id="keep-lr-note"></p>
     <div id="follow-row"><label class="switch"><input type="checkbox" id="follow"><span id="follow-t"></span></label>
     <p class="note" id="follow-note"></p></div>
-    <details><summary>How names, colours and SELECT work</summary><p class="note" id="strips-note"></p></details>
+    <details><summary>How names, colours and sends buses work</summary><p class="note" id="strips-note"></p></details>
     <button id="restore" type="button" class="wide">Restore standard layers…</button>
+  </section>
+
+  <section id="buttons" aria-labelledby="buttons-h">
+    <h2 id="buttons-h">Buttons and knobs</h2>
+    <div id="jobs"></div>
+    <p class="note" id="jobs-note"></p>
+    <button id="standard-jobs" type="button" class="wide">Standard buttons and knobs</button>
   </section>
 
   <section id="options" aria-labelledby="options-h">
@@ -93,8 +101,8 @@ static let html = #"""
     <div class="row" id="strip-channel-row"><label for="strip-channel">Controls</label><select id="strip-channel"></select></div>
     <div class="row"><label for="strip-name">Display name</label><input id="strip-name" maxlength="40" autocomplete="off"></div>
     <fieldset id="strip-colours"><legend>Colour</legend><div></div></fieldset>
-    <div class="row"><label for="strip-bus">SELECT button</label><select id="strip-bus"></select></div>
-    <p class="note">The SELECT button is the same on every layer.</p>
+    <div class="row"><label for="strip-bus">Sends bus</label><select id="strip-bus"></select></div>
+    <p class="note">The sends bus is the same on every layer.</p>
     <div class="actions"><button value="cancel" formnovalidate>Cancel</button><button value="save" class="main">Save</button></div>
   </form>
 </dialog>
@@ -143,6 +151,7 @@ button:disabled, input:disabled, select:disabled { opacity: .5; cursor: default 
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px }
 a { color: var(--accent) }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px }
+.pair.three { grid-template-columns: 1fr 1fr 1fr }
 [aria-pressed=true] { border-color: var(--accent); background: #1d3a4f; font-weight: 600 }
 #found:not(:empty) { margin-bottom: 12px }
 #saved:not(:empty) { margin-bottom: 12px }
@@ -308,6 +317,7 @@ function tick(id, on, words, note) {
   $(id).checked = on; $(id + '-t').textContent = words; $(id + '-note').textContent = note;
 }
 const options = list => list.map(([value, text]) => el('option', { value }, text));
+const jobId = key => 'job-' + key.replace(' ', '-');
 const channel = id => s.channels.find(c => c.id === id);
 const at = (l, i) => s.keepLR && i === 7 ? 'lr' : s.layers[l].strips[i];
 const nameOf = c => s.labels[c.id]?.name || c.mixerName || c.name;
@@ -318,12 +328,12 @@ function show() {
   if (layer === null || layer >= s.layers.length || following !== s.followsMixer) layer = s.layer;
   following = s.followsMixer;
   $('main').hidden = false;
-  redo('status', [s.online, s.mixerName, s.law, s.extender, s.sends, s.layer, s.layerTitles[s.layer]], () => [
+  redo('status', [s.online, s.mixerName, s.law, s.extender, s.sends, s.spilled, s.layer, s.layerTitles[s.layer]], () => [
     el('span', {}, el('i', { className: s.online ? 'on' : '' }), el('b', {}, s.mixerName), s.online ? ` connected, ${s.law} taper` : ' not connected'),
-    el('span', {}, el('i', { className: s.extender ? 'on' : '' }), el('b', {}, 'Extender'), s.extender ? ` connected, layer ${s.followsMixer ? s.layerTitles[s.layer] : s.layer + 1}${s.sends ? ', sends to ' + s.sends : ''}` : ' not connected')]);
+    el('span', {}, el('i', { className: s.extender ? 'on' : '' }), el('b', {}, 'Extender'), s.extender ? ` connected, layer ${s.followsMixer ? s.layerTitles[s.layer] : s.layer + 1}${s.sends ? ', sends to ' + s.sends : ''}${s.spilled ? ', ' + s.spilled + '’s sends spilled' : ''}` : ' not connected')]);
   redo('problems', s.problems, () => s.problems.map(p => problem(p)));
 
-  for (const m of ['sq', 'cq']) $(m).setAttribute('aria-pressed', s.mixer === m);
+  for (const m of ['sq', 'sqrack', 'cq']) $(m).setAttribute('aria-pressed', s.format === m);
   put('address', s.address);
   $('find').disabled = s.searching;
   $('find').textContent = s.searching ? 'Searching…' : 'Find mixers';
@@ -351,6 +361,14 @@ function show() {
   tick('meters', s.showsMeters, s.words.meters, s.words.metersNote);
   $('meters').disabled = !s.metersAllowed;
   tick('soft-keys', s.softKeys, s.words.softKeys, s.words.softKeysNote);
+
+  $('buttons-h').textContent = s.words.jobs;
+  redo('jobs', [s.jobs.map(r => [r.key, r.title, r.standard]), s.jobChoices], () => s.jobs.map(r => el('div', { className: 'row' },
+    el('label', { htmlFor: jobId(r.key) }, r.title),
+    el('select', { id: jobId(r.key), onchange: e => { e.target.blur(); set('job', { text: r.key, job: e.target.value }) } },
+      ...options(s.jobChoices.map(c => [c.id, c.name + (c.id === r.standard ? ' (standard)' : '')]))))));
+  for (const r of s.jobs) put(jobId(r.key), r.job);
+  $('jobs-note').textContent = s.words.jobsNote;
 
   const ports = [...new Set([...s.extenderPorts, ...(s.extenderPort ? [s.extenderPort] : [])])];
   if (!busy($('port'))) redo('port', ports, () => options([['', 'Automatic'], ...ports.map(p => [p, p])]));
@@ -473,11 +491,14 @@ function choose(title, text, buttons) {
 
 // The controls
 
-for (const m of ['sq', 'cq']) $(m).onclick = async () => {
+for (const m of ['sq', 'sqrack', 'cq']) $(m).onclick = async () => {
   leave();
-  if (m === s.mixer) return;
-  if (s.online && await choose(`Switch to ${m.toUpperCase()}?`, `The Extender stops controlling the ${s.mixerName} now. The ${s.mixerName}'s mix stays as it is.`, ['Switch']) !== 0) return;
-  layer = 0;
+  if (m === s.format) return;
+  const kind = m === 'cq' ? 'cq' : 'sq';       // SQ and SQ-Rack are the same mixer; only how SELECT works changes
+  if (kind !== s.mixer) {
+    if (s.online && await choose(`Switch to ${kind.toUpperCase()}?`, `The Extender stops controlling the ${s.mixerName} now. The ${s.mixerName}'s mix stays as it is.`, ['Switch']) !== 0) return;
+    layer = 0;
+  }
   await ask({ what: 'mixer', text: m });
 };
 async function use(address, name) {
@@ -502,7 +523,7 @@ $('keep-lr').onchange = async e => {
   if (s.followsMixer) number = 0;                // the layers it would deal out again aren't in use
   else if (!s.standardLayers) {
     const n = await choose(on ? 'Switch to banks of 7 with Master LR on strip 8?' : 'Switch to banks of 8?',
-      'You have changed some layers. Deal all 8 out again in the standard way, or keep them as they are? Names, colours and SELECT buttons stay either way.',
+      'You have changed some layers. Deal all 8 out again in the standard way, or keep them as they are? Names, colours and sends buses stay either way.',
       ['Keep my layers', on ? 'Use banks of 7' : 'Use banks of 8']);
     if (n < 0) { $('keep-lr').checked = s.keepLR; return }
     number = n;
@@ -511,8 +532,9 @@ $('keep-lr').onchange = async e => {
 };
 $('follow').onchange = e => set('follow', { on: e.target.checked });
 $('restore').onclick = async () => {
-  if (await choose('Restore the standard layers?', `All 8 layers (in banks of ${s.keepLR ? 7 : 8}) and the SELECT buttons go back to how they started. Channel names and colours are kept.`, ['Restore']) === 0) set('restore');
+  if (await choose('Restore the standard layers?', `All 8 layers (in banks of ${s.keepLR ? 7 : 8}) and the sends buses go back to how they started. Channel names, colours and buttons and knobs are kept.`, ['Restore']) === 0) set('restore');
 };
+$('standard-jobs').onclick = () => set('standardJobs');
 $('reconnect').onclick = () => ask({ what: 'reconnect' });
 $('resend').onclick = () => ask({ what: 'resend' });
 async function readLog() {

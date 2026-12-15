@@ -10,7 +10,10 @@ passed on to the other apps but not back to the sender, as a real SQ-5 does.
   python3 -I fake_sq_native.py [port] [--size N] [--wrong] [--hang-up] [--layer-key] [--log FILE]
 
 Levels and mutes agree with fake_mixer.py in linear taper. --wrong changes one.
-Its layers are an SQ-5's as it starts. --layer-key presses layer B once, as each app connects.
+Its layers are an SQ-5's as it starts, and it shows layer A. --layer-key shows layer B, and
+says so as each app connects. A select picks whatever is on its strip of the layer shown,
+whichever channel it names, as a real SQ does; it's logged as SELECT and the place picked.
+An app's layer change is taken without an answer, as an SQ-Rack does, and logged as LAYER.
 """
 import os, socket, struct, sys, threading, time
 
@@ -55,6 +58,12 @@ def relay(sender, data):
         try: tell(c, data)
         except OSError: pass
 
+LAYERS = [[(1, i) for i in range(16)], [(1, i) for i in range(16, 32)],
+          [(1, p) for p in [*range(0x20, 0x29), 0x2A, 0x2C, 0x2E, *range(0x40, 0x44)]],
+          [(1, p) for p in [*range(0x58, 0x60), *range(0x48, 0x4C), *range(0x6B, 0x6F)]],
+          [(1, 0x68), *((1, p) for p in range(0x73, 0x76)), *((2, n) for n in range(8))], [], [], []]
+SHOWN = 1 if "--layer-key" in sys.argv else 0
+
 def everything():
     b = bytearray(97376)
     def channel(place, name, db, mute=False):
@@ -75,11 +84,7 @@ def everything():
             i = 884 + place * 336 + at
             b[i:i + (1 if top < 256 else 2)] = bytes([value]) if top < 256 else struct.pack("<H", value)
     # Layers A to F: FF, then 32 strips of kind (1 a channel, 2 a DCA), number and 0.
-    layers = [[(1, i) for i in range(16)], [(1, i) for i in range(16, 32)],
-              [(1, p) for p in [*range(0x20, 0x29), 0x2A, 0x2C, 0x2E, *range(0x40, 0x44)]],
-              [(1, p) for p in [*range(0x58, 0x60), *range(0x48, 0x4C), *range(0x6B, 0x6F)]],
-              [(1, 0x68), *((1, p) for p in range(0x73, 0x76)), *((2, n) for n in range(8))], [], [], []]
-    for l, strips in enumerate(layers):
+    for l, strips in enumerate(LAYERS):
         b[104 + l * 97] = 0xFF
         for s, (kind, n) in enumerate(strips): b[104 + l * 97 + 1 + s * 3:104 + l * 97 + 4 + s * 3] = bytes([kind, n, 0])
     if "--wrong" in sys.argv: b[884 + 2 * 336 + 332] = 2
@@ -89,15 +94,21 @@ def serve(c):
     buf, meters = b"", [None]
     def need(kinds):
         nonlocal buf
+        global SHOWN
         while True:
             while len(buf) >= 6:
                 if buf[0] == 0xF7 and len(buf) < 8: break
                 if buf[:4] == bytes.fromhex("f708150c") and buf[5] == 0 and buf[6] < 2 and buf[7] == 0:
                     log.write(f"SOLO {buf[4]:02X} {buf[6]}\n"); relay(c, buf[:8]); buf = buf[8:]; continue
-                # A channel selected, as a real SQ-5 says it and answers it.
+                if buf[:4] == bytes.fromhex("f708090e") and buf[4] < 6 and buf[5:8] == b"\x00\x00\x00":
+                    SHOWN = buf[4]; log.write(f"LAYER {SHOWN:02X}\n"); buf = buf[8:]; continue
+                # A Sel key, as a real SQ says it and answers it: by strip, on the layer it shows.
                 if buf[:4] == bytes.fromhex("f708090c") and buf[4] < 32 and buf[5:7] == b"\x00\x01" and buf[7] < 0x78:
-                    log.write(f"SELECT {buf[7]:02X}\n"); told = bytes.fromhex("f734340c01") + buf[7:8] + b"\x01\x00"
-                    relay(c, told); tell(c, told); buf = buf[8:]; continue
+                    strips = LAYERS[SHOWN]; kind, place = strips[buf[4]] if buf[4] < len(strips) else (0, 0)
+                    buf = buf[8:]
+                    if kind != 1: log.write("SELECT NOTHING\n"); continue
+                    log.write(f"SELECT {place:02X}\n"); told = bytes.fromhex("f734340c01") + bytes([0xFF if 0x6B <= place <= 0x6E else place]) + b"\x01\x00"
+                    relay(c, told); tell(c, told); continue
                 code = buf[1:4].hex() + f"{buf[5]:02x}"
                 if buf[0] == 0xF7 and code in CONTROLS and has(buf[4], code):
                     value = buf[6] | buf[7] << 8

@@ -7,11 +7,21 @@ import Foundation
 /// CQ source: Allen & Heath "CQ MIDI Protocol", firmware V1.2, Issue 4.
 /// Tests/cq_params.txt lists every number in its tables, and the tests compare
 /// the app with it.
+/// What Format offers. The SQ is there twice because an SQ-Rack has no faders
+/// or layer keys, so the app may move its layer to select a channel
+/// (`Controller.sqIsRack`). Both speak the same, and nothing either says tells
+/// them apart (PROTOCOL.md), so the setup says which.
+enum MixerFormat: String, CaseIterable {
+    case sq, sqRack = "sqrack", cq
+    var model: MixerModel { self == .cq ? .cq : .sq }
+    var title: String { self == .sqRack ? "SQ-Rack" : model.models }
+}
+
 enum MixerModel: String, CaseIterable, Codable {
     case sq, cq
 
     var name: String { self == .sq ? "SQ" : "CQ" }
-    var models: String { self == .sq ? "SQ (SQ-5, SQ-6, SQ-7, SQ-Rack)" : "CQ (CQ-12T, CQ-18T, CQ-20B)" }
+    var models: String { self == .sq ? "SQ (SQ-5, SQ-6, SQ-7)" : "CQ (CQ-12T, CQ-18T, CQ-20B)" }
 
     /// The CQ always uses MIDI channel 1; the SQ's is a setting.
     var fixedMIDIChannel: Int? { self == .sq ? nil : 1 }

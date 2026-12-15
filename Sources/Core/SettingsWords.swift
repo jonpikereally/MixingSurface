@@ -7,11 +7,10 @@ extension MixerModel {
             : "The CQ always uses MIDI channel 1. Leave the fader law on Automatic, which means audio taper on a CQ."
     }
     var stripsNote: String { stripsNote(followingMixer: false) }
-    /// With the SQ's own layers, the note above them says what REC does.
+    /// What the buttons do is under Buttons and Knobs.
     func stripsNote(followingMixer: Bool) -> String {
-        "A name and colour belong to the channel, so they follow it to every layer. The display shows 7 characters. " + (followingMixer ? "" : "REC 1–8 pick the layer. ")
-            + (selects ? "SELECT selects the channel on the \(name). Hold it for half a second to put that bus's sends on the faders, with its master on the LR strip; hold it again for the main mix."
-                : "SELECT puts that bus's sends on the faders, with its master on the LR strip; press it again for the main mix.")
+        "A name and colour belong to the channel, so they follow it to every layer. The display shows 7 characters. "
+            + "A strip's sends bus is the same on every layer. Putting it on the faders shows each strip's send to it, with its master on the LR strip; doing it again goes back to the main mix."
     }
     var readNamesTitle: String { self == .sq ? "Read channel names and colours from the SQ" : "Use the CQ's names, meters, solo and channel settings" }
     var readNamesNote: String {
@@ -34,14 +33,23 @@ extension Layout {
             : "All 8 strips can be assigned independently on each layer."
     }
     static let followTitle = "Use SQ Layers"
-    static let followNote = "The strips come from the SQ's own layers, set on it under Setup → Strip Assign. REC 1–6 pick layers A–F, and REC 7 and 8 go back and on along a layer. Pressing a layer key on the SQ moves the Extender too."
+    static let followNote = "The strips come from the SQ's own layers, set on it under Setup → Strip Assign. Picking the layer (REC, unless changed under Buttons and Knobs) goes to A–F on strips 1–6, and back and on along a layer on 7 and 8. Pressing a layer key on the SQ moves the Extender too."
     static let followWaiting = "The SQ hasn't sent its layers yet. Until it does, the strips use the layers below."
-    /// Standard layers and SELECT buttons again. Names, colours and the other choices stay.
+    /// Standard layers and sends buses again. Names, colours and the other choices stay.
     func restored(for m: MixerModel) -> Layout {
         var l = Layout.standard(m, keepLROnStrip8: keepLROnStrip8)
         l.labels = labels
         l.soloPressesSoftKeys = soloPressesSoftKeys
         l.followsMixer = followsMixer
+        l.jobs = jobs
         return l
+    }
+}
+
+extension MixerFormat {
+    /// Under the mixer's own settings.
+    var note: String {
+        model.mixerNote + (self == .sqRack ? " With no faders to move, SELECT moves the rack to the layer the channel is on, then selects it. "
+            + "Choose SQ (SQ-5, SQ-6, SQ-7) for an SQ with faders: its layer isn't changed, so it selects only channels on the layer it's showing." : "")
     }
 }

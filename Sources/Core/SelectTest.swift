@@ -8,7 +8,9 @@ import Musl
 /// `MixingSurface --sq-select-test <address> <channel id>`, such as `ip3`.
 ///
 /// Selects one channel on an SQ, and checks that the mixer says so and that no
-/// setting changed. There's nothing to put back.
+/// setting changed. There's nothing to put back. The SQ selects by strip, of the
+/// layer it's showing (`SQLayerGuess`): if the first guess picks another channel,
+/// that says which layer it's on, and the channel is tried again from there.
 enum SelectTest {
     static func run(_ args: [String]) -> Never {
         setvbuf(stdout, nil, _IOLBF, 0)
@@ -30,11 +32,30 @@ enum SelectTest {
         wait(NativeReader.patience + 2) { count > 0 || problem != nil }
         guard let first = latest, let before = fresh() else { fail(problem) }
         let restless = Set(before.differences(from: first))        // things that change by themselves
-        print("Connected. Selecting \(c.defaultName).")
+        let layers = before.layers
+        var guess = SQLayerGuess()
+        func letter(_ l: Int) -> String { String(UnicodeScalar(UInt8(65 + l))) }
+        guard let strip = layers.isEmpty ? MixerModel.sq.place(c).map({ $0 % 16 }) : guess.strip(of: c.id, in: layers) else {
+            print("\(c.defaultName) isn't on any of the SQ's layers, so it can't be selected."); reader.cancel(); exit(1)
+        }
+        print("Connected. Selecting \(c.defaultName), from strip \(strip + 1).")
         selected = nil
-        guard reader.select(c) else { fail(problem) }
+        guard reader.select(c, strip: strip) else { fail(problem) }
         wait(3) { selected != nil || problem != nil }
-        let said = selected
+        var said = selected
+        if case .some(.some(let got)) = said, got != c, !layers.isEmpty {
+            guess.heard(got.id, strip: strip, in: layers)
+            let on = guess.known.map { "layer \(letter($0))" } ?? "another layer"
+            if let again = guess.strip(of: c.id, in: layers) {
+                print("It selected \(got.defaultName), so it's showing \(on). Selecting \(c.defaultName) from strip \(again + 1).")
+                selected = nil
+                guard reader.select(c, strip: again) else { fail(problem) }
+                wait(3) { selected != nil || problem != nil }
+                said = selected
+            } else {
+                print("It selected \(got.defaultName), so it's showing \(on), and \(c.defaultName) isn't on it. The SQ can only select a channel on the layer it's showing.")
+            }
+        }
         guard let after = fresh() else { fail(problem) }
         reader.cancel()
         let changed = after.differences(from: before).filter { !restless.contains($0) }

@@ -92,8 +92,8 @@ SET UP
    MC mode and the USB interface, then connect it to the Mac by USB. To use
    its Ethernet port instead, see the README on GitHub.
 2. Put the Mac on the same network as the mixer.
-3. In the app's menu, choose SQ or CQ under Format, then your mixer under
-   Mixer. If it isn't listed, choose Enter Address. On an SQ, the MIDI channel
+3. In the app's menu, choose SQ, SQ-Rack or CQ under Format, then your mixer
+   under Mixer. If it isn't listed, choose Enter Address. On an SQ, the MIDI channel
    in Settings must match too (Utility > General > MIDI).
 
 PRIVACY

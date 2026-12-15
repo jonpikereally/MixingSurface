@@ -158,12 +158,15 @@ final class VirtualSurfaceWindow: NSWindowController, NSWindowDelegate {
                 : "\(c.model.name) · Not connected (\(bridge.mixerAddress))"
         }
 
-        hint.stringValue = "Drag faders · Drag or scroll knobs · Click knob = press · Hold knob 0.5 s = open channel · REC = layer · "
-            + (c.model.selects ? "SELECT = select on the \(c.model.name), hold = sends" : "SELECT = sends")
+        hint.stringValue = "Drag faders · Drag or scroll knobs · Hold = 0.5 s · " + c.jobsLine
         if let opened = c.opened, let info = c.pageInfo {
             modeBadge.stringValue = "OPEN: \(c.name(opened))  ·  Page \(info.page)/\(info.count) (\(info.title))"
             modeBadge.textColor = NSColor(srgbRed: 0.35, green: 0.88, blue: 0.96, alpha: 1)
             backButton.isHidden = false
+        } else if let spilled = c.spilled {
+            modeBadge.stringValue = "SPILL: \(c.name(spilled))'s sends   ·   Layer \(c.layerTitle(c.layer))"
+            modeBadge.textColor = NSColor(srgbRed: 0.98, green: 0.55, blue: 0.85, alpha: 1)
+            backButton.isHidden = true
         } else if let bus = c.bus {
             modeBadge.stringValue = "SENDS → \(c.name(bus.master))   ·   Layer \(c.layerTitle(c.layer))"
             modeBadge.textColor = NSColor(srgbRed: 0.98, green: 0.78, blue: 0.25, alpha: 1)
@@ -178,12 +181,10 @@ final class VirtualSurfaceWindow: NSWindowController, NSWindowDelegate {
             guard i < current.count, i < strips.count else { continue }
             let bus = c.layout.bus(i, on: c.model)
             let busShort = bus.map(Self.shortBusLabel) ?? ""
-            let sendsHint = bus.map { "Sends to \(c.name($0.master))" } ?? "No bus assigned"
-            let busHint = c.model.selects ? "Click: select on the \(c.model.name). Hold: \(sendsHint)" : sendsHint
-            let role: StripControlView.MasterRole = (c.layout.keepLROnStrip8 && i == MCU.strips - 1)
+            let role: StripControlView.MasterRole = (c.layout.keepLROnStrip8 && i == MCU.strips - 1 && c.spilled == nil)
                 ? (c.bus != nil ? .busMaster : .mainLR)
                 : .normal
-            strips[i].apply(current[i], layerTag: c.recTag(i), layerTip: c.recHint(i), busTag: busShort, busTip: busHint, masterRole: role)
+            strips[i].apply(current[i], layerTag: c.recTag(i), layerTip: c.hint(.rec, i), busTag: busShort, busTip: c.hint(.select, i), knobTip: c.hint(.knob, i), masterRole: role)
         }
     }
 
@@ -303,10 +304,10 @@ private final class StripControlView: NSView {
     }
     required init?(coder: NSCoder) { nil }
 
-    func apply(_ v: StripView, layerTag: String, layerTip: String, busTag: String, busTip: String, masterRole: MasterRole = .normal) {
+    func apply(_ v: StripView, layerTag: String, layerTip: String, busTag: String, busTip: String, knobTip: String, masterRole: MasterRole = .normal) {
         if masterRole != currentRole { applyRole(masterRole) }
         scribble.update(top: v.top, bottom: v.bottom, colour: v.colour)
-        knob.ring = v.ring
+        knob.ring = v.ring; knob.toolTip = knobTip
         recButton.isLit = v.rec; recButton.subLabel = layerTag; recButton.toolTip = layerTip
         soloButton.isLit = v.solo
         muteButton.isLit = v.mute

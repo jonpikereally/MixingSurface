@@ -111,7 +111,9 @@ do {
     let b = FileSettings(), bridge = Bridge(b)
     check(bridge.mixer == .cq && bridge.mixerAddress == "10.0.0.5" && bridge.faderLaw == .audio && !bridge.readsNames && bridge.showsMeters, "settings: the bridge reads them back")
     check(b.object(forKey: "mixerAddress") == nil && b.string(forKey: "mixerAddress-cq") == "10.0.0.5", "settings: under the same names as on the Mac")
-    for bad in ["mixer=x32", "mixerAddress=10.0.0", "midiChannel=17", "faderLaw=log", "showsMeters=maybe", "volume=11", "mixer"] {
+    same(b.change(["sqRack=on"]), nil, "settings: an SQ-Rack"); SafeFile.finish(); check(Bridge(FileSettings()).sqRack, "settings: read back")
+    same(b.change(["sqRack=off"]), nil, "settings: not one"); SafeFile.finish()
+    for bad in ["mixer=x32", "mixerAddress=10.0.0", "midiChannel=17", "faderLaw=log", "showsMeters=maybe", "volume=11", "mixer", "sqRack=yes", "mixer=sqrack"] {
         check(b.change(["midiChannel=9", bad]) != nil, "settings: \(bad) is refused")
     }
     SafeFile.finish()
@@ -185,12 +187,22 @@ do {
     same(sq("follow") { $0.on = true }, nil, "page: Use SQ Layers"); check(b.layout.followsMixer && page.state().follow && !page.state().followsMixer, "page: wanted, not heard yet")
     same(page.state().words.followNote, Layout.followWaiting, "page: and says so")
     b.controller.layersHeard([(1...32).map { "ip\($0)" }] + Array(repeating: Array(repeating: "", count: 32), count: 5))
-    check(page.state().followsMixer && page.state().layerTitles.first == "A: strips 1-7" && page.state().layerHeads.last == "F", "page: the SQ's layers")
+    check(page.state().followsMixer && page.state().layerTitles.first == "A: faders 1-7" && page.state().layerHeads.last == "F", "page: the SQ's layers")
     same(sq("strip") { $0.layer = 1; $0.strip = 0; $0.channel = "ip2" }, .changeRefused, "page: which can't be changed here")
     same(sq("layerName") { $0.layer = 0; $0.text = "x" }, .changeRefused, "page: or renamed")
     same(sq("strip") { $0.layer = 1; $0.strip = 0; $0.name = "Tom" }, nil, "page: but a name can"); same(b.layout.labels["ip8"]?.name, "Tom", "page: strip 1 of the second part is Ip 8")
     same(make(.init(what: "follow", mixer: "cq", on: true)), .changeRefused, "page: not on a CQ")
     same(sq("follow") { $0.on = false }, nil, "page: off again"); check(!page.state().followsMixer && page.state().layers == b.layout.layers, "page: the app's own layers")
+    func job(_ key: String) -> String? { page.state().jobs.first { $0.key == key }?.job }
+    same(page.state().jobs.count, 6, "page: Buttons and Knobs, press and hold of SELECT, a knob and REC"); same(job("select hold"), "sends", "page: holding SELECT puts its bus's sends on the faders")
+    same(sq("job") { $0.text = "knob press"; $0.job = "spill" }, nil, "page: a knob press spills"); same(b.layout.jobs, ["knob press": "spill"], "page: and it's kept")
+    same(job("knob press"), "spill", "page: and shown"); same(b.controller.layout.job(Gesture(.knob, held: false), on: .sq), .spill, "page: and used")
+    same(sq("job") { $0.text = "mute press"; $0.job = "spill" }, .changeRefused, "page: MUTE always mutes")
+    same(sq("job") { $0.text = "knob press"; $0.job = "dance" }, .changeRefused, "page: no such job")
+    same(make(.init(what: "job", mixer: "cq", text: "select press", job: "select")), .changeRefused, "page: not for another mixer")
+    same(sq("job") { $0.text = "rec hold"; $0.job = "open" }, nil, "page: holding REC opens a channel")
+    same(sq("job") { $0.text = "knob press"; $0.job = "centrePan" }, nil, "page: back to the standard"); same(b.layout.jobs, ["rec hold": "open"], "page: which isn't kept as a change")
+    same(sq("standardJobs"), nil, "page: all standard"); same(b.layout.jobs, [:], "page: nothing changed")
 
     // Inputs 1 and 2 become a stereo pair on the mixer. Only what's in use changes, never what's saved.
     func second() -> [String] { [b.layout.layers[0].strips[1], b.configuration.sq.layout.layers[0].strips[1]] }
@@ -213,6 +225,10 @@ do {
     same(make(.init(what: "loadConfiguration", name: "Wed-ding")), nil, "configurations: loading what's already there"); same(c.list.map(\.name), ["Wed-ding"], "configurations: keeps nothing extra")
     let wedding = b.configuration
     same(sq("strip") { $0.layer = 3; $0.strip = 1; $0.channel = "dca2" }, nil, "page: another strip"); check(c.isChanged, "configurations: changed since")
+    same(make(.init(what: "mixer", text: "sqrack")), nil, "page: an SQ-Rack"); check(b.mixer == .sq && b.format == .sqRack && b.controller.sqIsRack, "page: the same SQ, as a rack")
+    same(b.configuration.sqRack, true, "configurations: a rack is saved as one")
+    same(make(.init(what: "mixer", text: "sq")), nil, "page: an SQ with faders"); check(b.format == .sq && !b.controller.sqIsRack && b.configuration.sqRack == nil, "page: not a rack, and left out of the setup again")
+    same(make(.init(what: "mixer", text: "sq-rack")), .changeRefused, "page: no such format")
     same(make(.init(what: "mixer", text: "cq")), nil, "page: the CQ"); same(b.mixer, .cq, "page: switched")
     same(make(.init(what: "address", mixer: "cq", text: "127.0.0.2")), nil, "page: its address")
     let church = b.configuration

@@ -61,6 +61,9 @@ final class FileSettings: SettingsStore {
             case "faderLaw":
                 guard v == "automatic" || FaderLaw(rawValue: v) != nil else { return "faderLaw is automatic, linear or audio" }
                 new.append((own(k), v == "automatic" ? nil : v))
+            case "sqRack":
+                guard v == "on" || v == "off" else { return "sqRack is on or off" }
+                new.append((k, v == "on"))
             case "readsNames", "showsMeters":
                 guard v == "on" || v == "off" else { return "\(k) is on or off" }
                 new.append((own(k), v == "on"))

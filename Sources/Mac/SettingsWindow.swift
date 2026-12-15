@@ -2,13 +2,16 @@ import AppKit
 
 /// Settings: the mixer's address, where the Extender is, what each strip controls on each layer, and
 /// what the SELECT and SOLO buttons do. Changes apply and save as they're made.
+/// Lays out from the top, so the window shows the top of Settings first.
+private final class FlippedView: NSView { override var isFlipped: Bool { true } }
+
 final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDelegate {
     private let bridge: Bridge, picker: MixerPicker, configurations: ConfigurationsMenu
     private let mixer = NSPopUpButton(), mixerNote = NSTextField(labelWithString: ""), namesNote = NSTextField(labelWithString: "")
     private let address = NSTextField(), channel = NSPopUpButton(), law = NSPopUpButton()
     private let extender = NSPopUpButton(), extenderAddress = NSTextField(), extenderNote = NSTextField(labelWithString: "")
     private let layerPicker = NSPopUpButton(), layerName = NSTextField()
-    private let layerTitle = NSTextField(labelWithString: "Layer"), selectTitle = NSTextField(labelWithString: "SELECT button")
+    private let layerTitle = NSTextField(labelWithString: "Layer"), selectTitle = NSTextField(labelWithString: "Sends bus")
     private let keepLR = NSButton(checkboxWithTitle: Layout.keepLRTitle, target: nil, action: nil)
     private let follow = NSButton(checkboxWithTitle: Layout.followTitle, target: nil, action: nil)
     private let keepLRNote = NSTextField(labelWithString: "")
@@ -20,6 +23,9 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     private let meters = NSButton(checkboxWithTitle: "", target: nil, action: nil), metersNote = NSTextField(labelWithString: "")
     private let softKeys = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let presence = NSPopUpButton()
+    private var content: NSView?
+    private var jobPopups: [Gesture: NSPopUpButton] = [:]
+    private let jobsNote = NSTextField(labelWithString: "")
 
     init(bridge: Bridge, picker: MixerPicker, configurations: ConfigurationsMenu) {
         self.bridge = bridge; self.picker = picker; self.configurations = configurations
@@ -29,7 +35,20 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         w.isReleasedWhenClosed = false
         super.init(window: w)
         w.delegate = self
-        w.contentView = build()
+        // Taller than a laptop's screen with everything in it, so it scrolls when it must.
+        let content = build(), page = FlippedView(), scroll = NSScrollView()
+        page.translatesAutoresizingMaskIntoConstraints = false
+        content.translatesAutoresizingMaskIntoConstraints = false
+        page.addSubview(content)
+        scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.drawsBackground = false
+        scroll.documentView = page
+        NSLayoutConstraint.activate([
+            content.topAnchor.constraint(equalTo: page.topAnchor), content.bottomAnchor.constraint(equalTo: page.bottomAnchor),
+            content.leadingAnchor.constraint(equalTo: page.leadingAnchor), content.trailingAnchor.constraint(lessThanOrEqualTo: page.trailingAnchor),
+            page.topAnchor.constraint(equalTo: scroll.contentView.topAnchor), page.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            page.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor)])
+        self.content = content
+        w.contentView = scroll
         fit()
         refresh()
     }
@@ -53,7 +72,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         stack.spacing = 10
         stack.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
 
-        mixer.addItems(withTitles: MixerModel.allCases.map(\.models))
+        mixer.addItems(withTitles: MixerFormat.allCases.map(\.title))
         mixer.target = self; mixer.action = #selector(mixerPicked)
         address.placeholderString = "192.168.1.60"
         address.delegate = self
@@ -127,6 +146,28 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         makeSmall(stripsNote)
         stack.addArrangedSubview(stripsNote)
 
+        let standardJobs = NSButton(title: "Standard", target: self, action: #selector(standardJobs))
+        standardJobs.controlSize = .small
+        standardJobs.toolTip = "What these did before they could be changed"
+        stack.addArrangedSubview(NSStackView(views: [label(MixerModel.jobsTitle, bold: true), standardJobs]))
+        var jobRows: [[NSView]] = [[NSGridCell.emptyContentView, label("Press"), label("Hold for half a second")]]
+        for b in StripButton.allCases {
+            var row: [NSView] = [label(b == .knob ? "Knob" : b.title)]
+            for held in [false, true] {
+                let p = NSPopUpButton()
+                p.target = self; p.action = #selector(jobChanged(_:))
+                p.widthAnchor.constraint(equalToConstant: 250).isActive = true
+                jobPopups[Gesture(b, held: held)] = p
+                row.append(p)
+            }
+            jobRows.append(row)
+        }
+        let jobGrid = NSGridView(views: jobRows)
+        jobGrid.rowSpacing = 4; jobGrid.columnSpacing = 10; jobGrid.rowAlignment = .firstBaseline
+        stack.addArrangedSubview(jobGrid)
+        makeSmall(jobsNote)
+        stack.addArrangedSubview(jobsNote)
+
         readNames.target = self; readNames.action = #selector(readNamesChanged)
         stack.addArrangedSubview(readNames)
         makeSmall(namesNote)
@@ -163,8 +204,12 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
             p.addItem(withTitle: "Nothing"); p.lastItem?.representedObject = ""
             for b in m.buses { p.addItem(withTitle: "Sends to " + m.busName(b)); p.lastItem?.representedObject = b.id }
         }
+        for (g, p) in jobPopups {
+            p.removeAllItems()
+            for j in m.jobs { p.addItem(withTitle: j == m.standardJob(g) ? j.title + " (standard)" : j.title); p.lastItem?.representedObject = j.rawValue }
+        }
+        jobsNote.stringValue = m.jobsNote
         softKeys.title = m.softKeysTitle
-        mixerNote.stringValue = m.mixerNote
         meters.title = m.metersTitle
         metersNote.stringValue = m.metersNote
         readNames.title = m.readNamesTitle
@@ -181,7 +226,8 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
             fillMenus()
             layerPicker.removeAllItems()            // start on the new mixer's current layer
         }
-        mixer.selectItem(at: MixerModel.allCases.firstIndex(of: bridge.mixer) ?? 0)
+        mixer.selectItem(at: MixerFormat.allCases.firstIndex(of: bridge.format) ?? 0)
+        mixerNote.stringValue = bridge.format.note
         address.stringValue = bridge.mixerAddress
         channel.selectItem(at: bridge.midiChannel - 1)
         law.selectItem(at: bridge.faderLaw == nil ? 0 : bridge.faderLaw == .linear ? 1 : 2)
@@ -192,6 +238,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         meters.state = bridge.showsMeters ? .on : .off
         meters.isEnabled = bridge.mixer == .sq || bridge.readsNames
         softKeys.state = bridge.layout.soloPressesSoftKeys ? .on : .off
+        for (g, p) in jobPopups { p.selectItem(at: max(p.indexOfItem(withRepresentedObject: bridge.layout.job(g, on: bridge.mixer).rawValue), 0)) }
         presence.selectItem(at: AppPresence.allCases.firstIndex(of: bridge.appPresence) ?? 0)
         extenderAddress.stringValue = bridge.extenderAddress
         refreshExtender()
@@ -199,9 +246,11 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         explain()
     }
     private func fit() {
-        guard let v = window?.contentView else { return }
+        guard let w = window, let v = content else { return }
         v.layoutSubtreeIfNeeded()
-        window?.setContentSize(NSSize(width: v.fittingSize.width + 20, height: v.fittingSize.height))       // a stack leaves out its right margin
+        let titleBar = w.frame.height - w.contentLayoutRect.height
+        let room = ((w.screen ?? NSScreen.main)?.visibleFrame.height ?? 900) - titleBar
+        w.setContentSize(NSSize(width: v.fittingSize.width + 20, height: min(v.fittingSize.height, room)))       // a stack leaves out its right margin
     }
 
     private var extenderChoices: [String] = []
@@ -271,6 +320,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
 
     /// Colours a heading for a moment, to show where to look.
     private func light(_ l: NSTextField) {
+        l.superview?.scrollToVisible(l.frame.insetBy(dx: 0, dy: -120))
         l.textColor = .controlAccentColor; l.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { l.textColor = .labelColor; l.font = .systemFont(ofSize: NSFont.systemFontSize) }
     }
@@ -323,9 +373,9 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     }
 
     @objc private func mixerPicked() {
-        let m = MixerModel.allCases[max(mixer.indexOfSelectedItem, 0)]
+        let f = MixerFormat.allCases[max(mixer.indexOfSelectedItem, 0)]
         window?.makeFirstResponder(nil)             // save what's being typed to the mixer it was typed for
-        bridge.mixer = m
+        bridge.format = f
         refresh()
     }
     /// The same list as Mixer in the menu.
@@ -357,8 +407,8 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         let a = NSAlert()
         a.messageText = want ? "Switch to banks of 7 with Master LR on strip 8?" : "Switch to banks of 8?"
         a.informativeText = want
-            ? "Strip 8 will always control Master LR across every layer. You have custom layers — rearrange all 8 layers into standard banks of 7, or keep your current layers? Channel names, colours and SELECT buttons are kept either way."
-            : "Strip 8 can now be assigned per layer. You have custom layers — rearrange all 8 layers into standard banks of 8, or keep your current layers? Channel names, colours and SELECT buttons are kept either way."
+            ? "Strip 8 will always control Master LR across every layer. You have custom layers — rearrange all 8 layers into standard banks of 7, or keep your current layers? Channel names, colours and sends buses are kept either way."
+            : "Strip 8 can now be assigned per layer. You have custom layers — rearrange all 8 layers into standard banks of 8, or keep your current layers? Channel names, colours and sends buses are kept either way."
         a.addButton(withTitle: "Keep Current Layers")
         a.addButton(withTitle: want ? "Use Banks of 7" : "Use Banks of 8")
         a.addButton(withTitle: "Cancel")
@@ -386,6 +436,12 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     @objc private func readNamesChanged() { bridge.readsNames = readNames.state == .on; refresh() }
     @objc private func metersChanged() { bridge.showsMeters = meters.state == .on }
     @objc private func softKeysChanged() { bridge.layout.soloPressesSoftKeys = softKeys.state == .on }
+    /// Only what differs from the standard is kept, so the file says what was changed.
+    @objc private func jobChanged(_ p: NSPopUpButton) {
+        guard let g = jobPopups.first(where: { $0.value === p })?.key, let j = (p.selectedItem?.representedObject as? String).flatMap(StripJob.init(rawValue:)) else { return }
+        bridge.layout.jobs[g.key] = j == bridge.mixer.standardJob(g) ? nil : j.rawValue
+    }
+    @objc private func standardJobs() { bridge.layout.jobs = [:]; refresh() }
     @objc private func presenceChanged() {
         let i = max(presence.indexOfSelectedItem, 0)
         guard AppPresence.allCases.indices.contains(i) else { return }
@@ -419,7 +475,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     @objc private func restore() {
         let a = NSAlert()
         a.messageText = "Restore the standard layers?"
-        a.informativeText = "All 8 layers (in banks of \(bridge.layout.keepLROnStrip8 ? 7 : 8)) and the SELECT buttons go back to how they started. Channel names and colours are kept."
+        a.informativeText = "All 8 layers (in banks of \(bridge.layout.keepLROnStrip8 ? 7 : 8)) and the sends buses go back to how they started. Channel names, colours and Buttons and Knobs are kept."
         a.addButton(withTitle: "Restore"); a.addButton(withTitle: "Cancel")
         guard a.runModal() == .alertFirstButtonReturn else { return }
         bridge.layout = bridge.layout.restored(for: bridge.mixer)

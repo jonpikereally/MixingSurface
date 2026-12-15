@@ -27,7 +27,8 @@ enum NativeRequest: Equatable {
     case solo(place: UInt8, on: Bool)       // SQ PAFL: what the engineer hears, not the mix
     case toggleSolo(place: UInt8)           // CQ Listen: same 8 bytes on and off
     case set(MixerControl.Spot, place: UInt8, Int)
-    case select(strip: UInt8, place: UInt8) // SQ: what it says itself when a Sel key is pressed
+    case select(strip: UInt8, place: UInt8) // SQ: what it says itself when a Sel key is pressed. Only the strip counts (`SQLayerGuess`)
+    case layer(UInt8)                       // SQ: what it says itself when a layer key is pressed. Sent only to an SQ-Rack
 
     static let followUps: [NativeRequest] = [.more(0x0D), .more(0x11), .more(0x0F)]
 
@@ -46,6 +47,7 @@ enum NativeRequest: Equatable {
         case .solo(let place, let on): return [0xF7, 0x08, 0x15, 0x0C, place, 0x00, on ? 1 : 0, 0x00]
         case .toggleSolo(let place): return [0xF7, 0x17, 0x17, 0x0C, place, 0x00, 0x00, 0x00]
         case .select(let strip, let place): return [0xF7, 0x08, 0x09, 0x0C, strip, 0x00, 0x01, place]
+        case .layer(let l): return [0xF7, 0x08, 0x09, 0x0E, l, 0x00, 0x00, 0x00]
         case .set(let s, let place, let v): return [0xF7] + s.code + [place, s.index, UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF)]
         }
     }
@@ -200,6 +202,14 @@ struct MixerSnapshot {
         let b = f.body
         guard f.kind == 0xF7, b.count == 7, b[0...3] == [0x34, 0x34, 0x0C, 0x01], b[5] == 1, b[6] == 0 else { return nil }
         return .some(MixerModel.sq.channel(at: Int(b[4])))
+    }
+
+    /// SQ only: one of its Sel keys was pressed: the strip (0 is the first) of the
+    /// layer it's showing, and the channel there. Sent before `selected`.
+    static func selKey(_ f: NativeFrame) -> (strip: Int, channel: Channel?)? {
+        let b = f.body
+        guard f.kind == 0xF7, b.count == 7, b[0...2] == [0x08, 0x09, 0x0C], b[3] < 32, b[4] == 0, b[5] == 1 else { return nil }
+        return (Int(b[3]), MixerModel.sq.channel(onLayer: Int(b[6])))
     }
 
     /// SQ only: a layer key was pressed on it. 0 is layer A. The snapshot doesn't say which one is in use.
@@ -381,6 +391,49 @@ struct MixerMeters {
 /// mixer's app connections for nothing. With `keeps` it stays for the meters
 /// and a fresh snapshot every second, and `done` only reports why it ended.
 /// Callbacks arrive on the main thread.
+/// SQ: its Sel message names a strip, and it selects whatever is on that strip
+/// of the layer it's showing, whichever channel the message names. Seen on an
+/// SQ-Rack showing layer B (2026-12-14): Ip 3 asked for on strip 3 selected
+/// Ip 19, and on strip 10 Ip 26. So a channel can only be selected while the SQ
+/// shows a layer it's on, and this keeps track of which layer that may be, from
+/// its layer and Sel keys and from the answers to our own selects.
+struct SQLayerGuess: Equatable {
+    /// The layers (0 is A) it may be showing: all six until something says.
+    private(set) var choices: Set<Int> = Set(0..<6)
+    var known: Int? { choices.count == 1 ? choices.first : nil }
+    var isUnknown: Bool { choices.count == 6 }
+
+    mutating func layerKey(_ l: Int) { if (0..<6).contains(l) { choices = [l] } }
+
+    /// It selected `id` from strip `s` of the layer it's showing. When that
+    /// doesn't fit what was thought, it moved without saying.
+    mutating func heard(_ id: String, strip s: Int, in layers: [[String]]) {
+        let fits = Set(layers.indices.filter { $0 < 6 && layers[$0].indices.contains(s) && layers[$0][s] == id })
+        guard !fits.isEmpty else { return }
+        let both = fits.intersection(choices)
+        choices = both.isEmpty ? fits : both
+    }
+
+    /// Where `id` is: on a layer the SQ may be showing if it can, else the first
+    /// layer that has it. Nil when it's on none.
+    func place(of id: String, in layers: [[String]]) -> (layer: Int, strip: Int)? {
+        let order = choices.sorted() + (0..<6).filter { !choices.contains($0) }
+        for l in order where layers.indices.contains(l) {
+            if let s = layers[l].firstIndex(of: id) { return (l, s) }
+        }
+        return nil
+    }
+
+    /// The strip to name to select `id`: where it is on the first layer the SQ
+    /// may be showing. Nil when it's on none of them.
+    func strip(of id: String, in layers: [[String]]) -> Int? {
+        for l in choices.sorted() where layers.indices.contains(l) {
+            if let s = layers[l].firstIndex(of: id) { return s }
+        }
+        return nil
+    }
+}
+
 final class NativeReader {
     static let port: UInt16 = 51326
     static let patience: TimeInterval = 10
@@ -442,10 +495,23 @@ final class NativeReader {
         return change(c) { .set(spot, place: $0, v) }
     }
 
-    /// As if the channel's Sel key was pressed on the mixer, which answers with
-    /// what's now selected. The app can't know which strip it's on.
+    /// As if the Sel key of `strip` (0 is the first) was pressed on the mixer,
+    /// which answers with what's now selected. That's whatever is on the strip
+    /// in the layer it's showing, whichever channel this names (`SQLayerGuess`).
     @discardableResult
-    func select(_ c: Channel) -> Bool { model.selects && change(c) { .select(strip: $0 % 16, place: $0) } }
+    func select(_ c: Channel, strip: Int) -> Bool {
+        guard model.selects, let s = UInt8(exactly: strip), s < 32 else { return false }
+        return change(c) { .select(strip: s, place: $0) }
+    }
+
+    /// As if one of its layer keys (0 is A) was pressed. An SQ-Rack took it
+    /// without answering (PROTOCOL.md); only sent to one, which has no faders to move.
+    @discardableResult
+    func showLayer(_ l: Int) -> Bool {
+        guard model == .sq, (0..<6).contains(l), !finished, case .success? = result else { return false }
+        send(.layer(UInt8(l)))
+        return true
+    }
 
     private func change(_ c: Channel, _ request: (UInt8) -> NativeRequest) -> Bool {
         guard !finished, case .success? = result, let p = model.place(c).flatMap(UInt8.init(exactly:)) else { return false }

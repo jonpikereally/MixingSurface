@@ -24,12 +24,27 @@ final class Controller {
     /// CQ: channels we just toggled, so an older 0A packet in flight doesn't flicker the LED.
     private var soloHeld: [String: TimeInterval] = [:]
 
-    /// Selects a channel on the mixer, as its Sel key would; false if it can't.
-    var toSelect: (Channel) -> Bool = { _ in false }
+    /// Selects a channel on the mixer as the Sel key of a strip (0 is the first)
+    /// would; false if it can't. The SQ goes by the strip (`SQLayerGuess`).
+    var toSelect: (Channel, Int) -> Bool = { _, _ in false }
     /// The channel the mixer says is selected. Nil until it has said.
     private(set) var selected: Channel?
-    /// When each SELECT was pressed, until it's let go or held long enough.
-    private var selectDown: [Int: TimeInterval] = [:]
+    /// SQ: which of its layers it may be showing, which decides what its Sel
+    /// message can select.
+    private(set) var sqLayers = SQLayerGuess()
+    /// An SQ-Rack: no faders or layer keys, so its layer may be moved to select
+    /// a channel. Never an SQ with faders, which would move under someone's hands.
+    var sqIsRack = false
+    /// SQ: shows one of its layers (0 is A), as its layer key would; false if it can't.
+    var toShowLayer: (Int) -> Bool = { _ in false }
+    /// Our select, until the mixer answers with what it selected.
+    private var selectAsked: SelectAsked?
+    private struct SelectAsked { let channel: Channel, strip: Int, before: Channel?, at: TimeInterval, again: Bool, tell: Bool }
+    enum MixerSelect { case sent, notOnLayer, cant }
+    /// When SELECT, a knob or REC was pressed on a strip, while it may still be
+    /// held long enough for its other job (`Jobs.swift`).
+    private var downAt: [Down: TimeInterval] = [:]
+    private struct Down: Hashable { let button: StripButton, strip: Int }
 
     /// Changes one of a channel's settings on the mixer; false if it can't.
     var toSet: (MixerControl, Channel, Int) -> Bool = { _, _, _ in false }
@@ -46,7 +61,7 @@ final class Controller {
     private var bandPart: [Int: Int] = [:]
     /// Knobs turned a moment ago show their value even if what they set is off.
     private var justTurned: [Int: TimeInterval] = [:]
-    /// When each knob was pressed, until it's let go, turned or held long enough.
+    /// With a channel open: when each EQ band's knob was pressed, until it's let go, turned or held long enough.
     private var knobDown: [Int: TimeInterval] = [:]
     static let holdTime: TimeInterval = 0.5
 
@@ -158,6 +173,7 @@ final class Controller {
     }
     func layerKeyHeard(_ n: Int) {
         mixerLayer = n
+        sqLayers.layerKey(n)
         guard followsMixer, parts[layer].layer != n, let i = parts.firstIndex(where: { $0.layer == n }) else { return }
         show(layer: i)
     }
@@ -169,7 +185,7 @@ final class Controller {
             let used = (strips.lastIndex { !$0.isEmpty } ?? -1) + 1
             return stride(from: 0, to: max(used, 1), by: n).map { first in
                 let some = strips[first..<min(first + n, used)], last = first + some.count
-                let name = used == 0 ? "empty" : some.count == 1 ? "strip \(last)" : "strips \(first + 1)-\(last)"
+                let name = used == 0 ? "empty" : some.count == 1 ? "fader \(last)" : "faders \(first + 1)-\(last)"
                 return Part(layer: l, number: first / n, strips: .init(name: name, strips: some + Array(repeating: "", count: MCU.strips - some.count)))
             }
         }
@@ -180,7 +196,7 @@ final class Controller {
         } else if was != nil { layer = 0 }
     }
 
-    /// REC 1-8 pick a layer. With the mixer's layers 1-6 are A to F, and 7 and 8 go back and on along one.
+    /// Pick the layer (REC unless changed): strips 1-8 pick a layer. With the mixer's layers 1-6 are A to F, and 7 and 8 go back and on along one.
     private static let back = 6, on = 7
     private func layerFor(rec i: Int) -> Int? {
         guard followsMixer else { return layers.indices.contains(i) ? i : nil }
@@ -189,14 +205,36 @@ final class Controller {
         return parts.indices.contains(n) && parts[n].layer == parts[layer].layer ? n : nil
     }
     private func recLit(_ i: Int) -> Bool {
+        guard layout.job(Gesture(.rec, held: false), on: model) == .layer || layout.job(Gesture(.rec, held: true), on: model) == .layer else { return false }
         guard followsMixer else { return i == layer }
         return i == Self.back || i == Self.on ? layerFor(rec: i) != nil : i == parts[layer].layer
     }
-    /// For the button on the screen.
-    func recTag(_ i: Int) -> String { !followsMixer ? "L\(i + 1)" : i == Self.back ? "◀" : i == Self.on ? "▶" : Self.letter(i) }
-    func recHint(_ i: Int) -> String {
-        guard followsMixer else { return "Layer \(layerTitle(i))" }
-        return i == Self.back ? "Back along this layer" : i == Self.on ? "On along this layer" : "SQ layer \(Self.letter(i))"
+    /// Under REC on the screen: the layer it picks, or what else it does.
+    func recTag(_ i: Int) -> String {
+        let j = layout.job(Gesture(.rec, held: false), on: model)
+        guard j == .layer else { return j.tag }
+        return !followsMixer ? "L\(i + 1)" : i == Self.back ? "◀" : i == Self.on ? "▶" : Self.letter(i)
+    }
+    /// What pressing and holding the button on strip i do, for its tooltip on the screen.
+    func hint(_ b: StripButton, _ i: Int) -> String {
+        func what(_ j: StripJob) -> String {
+            switch j {
+            case .layer:
+                guard followsMixer else { return "Layer \(layerTitle(i))" }
+                return i == Self.back ? "Back along this layer" : i == Self.on ? "On along this layer" : "SQ layer \(Self.letter(i))"
+            case .sends: return layout.bus(i, on: model).map { "Sends to \(name($0.master)) on the faders" } ?? "No sends bus for this strip"
+            default: return j.title
+            }
+        }
+        let press = layout.job(Gesture(b, held: false), on: model), hold = layout.job(Gesture(b, held: true), on: model)
+        return hold == .nothing ? what(press) : "Click: \(what(press)). Hold: \(what(hold))."
+    }
+    /// One line saying what the knobs, REC and SELECT do.
+    var jobsLine: String {
+        StripButton.allCases.map { b in
+            let press = layout.job(Gesture(b, held: false), on: model), hold = layout.job(Gesture(b, held: true), on: model)
+            return "\(b.title) = \(press.title.lowercased())" + (hold == .nothing ? "" : ", hold = \(hold.title.lowercased())")
+        }.joined(separator: " · ")
     }
 
     /// Change it with `use(_:layout:)`.
@@ -210,6 +248,8 @@ final class Controller {
 
     private(set) var layer = 0
     private(set) var bus: Bus? { didSet { busSince = now() } }
+    /// The channel whose sends are spilled: strip n is its send to the bus set for strip n.
+    private(set) var spilled: Channel?
     private var busSince: TimeInterval = 0
     private var blinked = false
     private(set) var mixerOnline = false
@@ -253,6 +293,11 @@ final class Controller {
     }
 
     func target(_ strip: Int) -> Target? {
+        // A spilled channel's send to each bus, on a strip that's that bus for names, meters, MUTE's light and SOLO.
+        if let c = spilled {
+            guard let b = layout.bus(strip, on: model), let level = model.level(c, to: b) else { return nil }
+            return Target(channel: b.master, level: level, mute: model.mute(b.master), pan: model.pan(c, to: b))
+        }
         guard let c = channel(layer: layer, strip: strip).map(whole) else { return nil }
         // In sends mode the LR strip becomes the bus's own master.
         let (what, to) = c == .lr && bus != nil ? (bus?.master ?? c, nil) : (c, bus)
@@ -276,8 +321,8 @@ final class Controller {
     func use(_ m: MixerModel, layout l: Layout) {
         mixerDisconnected()
         model = m
-        bus = nil; layer = 0; flash = nil
-        mixerLayers = []; mixerLayer = nil
+        bus = nil; spilled = nil; layer = 0; flash = nil
+        mixerLayers = []; mixerLayer = nil; sqLayers = SQLayerGuess(); selectAsked = nil
         mixerLabels = [:]; mixerAuxes = nil; rightHalves = []; solos = []; soloHeld = [:]; settings = [:]; settingHeld = [:]
         law = .audio
         if l != layout { layout = l } else { layoutChanged() }
@@ -300,7 +345,8 @@ final class Controller {
         guard mixerOnline else { return }
         mixerOnline = false
         values = [:]; received = [:]; held = [:]; toAsk = []
-        askedSince = nil; opened = nil; knobDown = [:]; selectDown = [:]; selected = nil
+        askedSince = nil; opened = nil; knobDown = [:]; downAt = [:]; selected = nil
+        sqLayers = SQLayerGuess(); selectAsked = nil              // it may change layer while we're away
         softKeyDown = Array(repeating: false, count: MCU.strips)
         paint(); onChange()
     }
@@ -371,11 +417,11 @@ final class Controller {
         }
         for (i, when) in knobDown where t - when >= Self.holdTime {
             knobDown[i] = nil; repaint = true
-            if opened == nil { open(i) } else { flip(.eq) }
+            if opened != nil { flip(.eq) }
         }
-        if let i = selectDown.first(where: { t - $0.value >= Self.holdTime })?.key {
-            selectDown = [:]
-            toggleSends(i)
+        if let d = downAt.first(where: { t - $0.value >= Self.holdTime })?.key {
+            downAt = downAt.filter { $0.key.button != d.button }   // two held together do it once
+            run(layout.job(Gesture(d.button, held: true), on: model), d.strip)
         }
         if bus != nil, model.selects, blinkOn != blinked { blinked = blinkOn; repaint = true }
         for (i, until) in justTurned where until <= t { justTurned[i] = nil; repaint = true }
@@ -419,7 +465,7 @@ final class Controller {
     func surfaceDisconnected() {
         surfaceOnline = false
         releaseSoftKeys()
-        opened = nil; knobDown = [:]; selectDown = [:]
+        opened = nil; knobDown = [:]; downAt = [:]
         touched = Array(repeating: false, count: MCU.strips)
         mustLift = touched
         onChange()
@@ -441,34 +487,26 @@ final class Controller {
         case .fader(let i, let position):
             moved(i, position)
         case .mute(let i, let down):
-            guard down, mixerOnline, let p = target(i)?.mute, let v = values[p] else { return }
+            guard down, mixerOnline else { return }
+            guard spilled == nil else { say("MUTE does nothing while sends are spilled"); return paint() }
+            guard let p = target(i)?.mute, let v = values[p] else { return }
             set(p, v == 0 ? 1 : 0)
             paint()
         case .knob(let i, let clicks):
-            knobDown[i] = nil
+            knobDown[i] = nil; downAt[Down(button: .knob, strip: i)] = nil       // a turn isn't a press
             if opened != nil { return openedTurn(i, clicks) }
             guard mixerOnline, let p = target(i)?.pan, let v = values[p] else { return }
             turnPan(i, p, Pan.turned(v, by: clicks, centre: model.panCentre))
         case .knobPress(let i, let down):
-            guard mixerOnline else { return }
-            if opened != nil {
-                openedPress(i, down)
-            } else if down {
-                knobDown[i] = now()                     // a short press centres the pan, a long one opens the channel
-            } else if knobDown.removeValue(forKey: i) != nil {
-                guard let p = target(i)?.pan, values[p] != nil else { return }
-                turnPan(i, p, model.panCentre)
+            if opened != nil {                          // the open channel's own page says what a press does
+                if mixerOnline { openedPress(i, down) }
+            } else {
+                pressed(.knob, i, down)
             }
         case .rec(let i, let down):
-            if down, let n = layerFor(rec: i) { show(layer: n) }
+            pressed(.rec, i, down)
         case .select(let i, let down):
-            if !model.selects {
-                if down { toggleSends(i) }
-            } else if down {
-                selectDown[i] = now()                   // short: select it on the mixer; long (in tick): its sends
-            } else if selectDown.removeValue(forKey: i) != nil {
-                select(i)
-            }
+            pressed(.select, i, down)
         case .solo(let i, let down):
             if down, !layout.soloPressesSoftKeys {
                 solo(i)
@@ -484,11 +522,61 @@ final class Controller {
         }
     }
 
+    // MARK: - Jobs
+
+    /// A press does its job at once, unless holding the button does something too:
+    /// then it waits to be let go, and holding it (in `tick`) does the other job.
+    private func pressed(_ b: StripButton, _ i: Int, _ down: Bool) {
+        let d = Down(button: b, strip: i)
+        if layout.job(Gesture(b, held: true), on: model) == .nothing {
+            if down { run(layout.job(Gesture(b, held: false), on: model), i) }
+        } else if down {
+            downAt[d] = now()
+        } else if downAt.removeValue(forKey: d) != nil {
+            run(layout.job(Gesture(b, held: false), on: model), i)
+        }
+    }
+
+    private func run(_ j: StripJob, _ i: Int) {
+        switch j {
+        case .nothing: return
+        case .select: if model.selects { select(i) }
+        case .sends: toggleSends(i)
+        case .spill: spill(i)
+        case .centrePan:
+            guard mixerOnline, let p = target(i)?.pan, values[p] != nil else { return }
+            turnPan(i, p, model.panCentre)
+        case .open: if mixerOnline { open(i) }
+        case .layer: if let n = layerFor(rec: i) { show(layer: n) }
+        }
+    }
+
+    /// The strip's channel, or back to the main mix if one is spilled.
+    private func spill(_ i: Int) {
+        if spilled != nil { return show(bus: nil) }
+        guard let c = channel(layer: layer, strip: i).map(whole) else { return }
+        show(spill: c)
+    }
+
+    func show(spill c: Channel) {
+        let buses = (0..<MCU.strips).compactMap { layout.bus($0, on: model) }
+        guard !buses.isEmpty else { say("No buses are set under Sends bus"); return paint() }
+        guard buses.contains(where: { model.level(c, to: $0) != nil }) else { say("\(name(c)) has no sends"); return paint() }
+        bus = nil; spilled = c
+        say("\(name(c)) sends\non faders")
+        if model.selects, mixerOnline { selectOnMixer(c) }     // as its Sel key would, so the mixer shows it too
+        jobsChanged()
+    }
+
     // MARK: - Selecting
 
     private func select(_ i: Int) {
         guard mixerOnline, let c = target(i)?.channel else { return }
-        guard toSelect(c) else { say("Can't select \(name(c)) on the \(model.name)"); return paint() }
+        switch selectOnMixer(c, tell: opened == nil) {
+        case .sent: break
+        case .cant: say("Can't select \(name(c)) on the \(model.name)"); return paint()
+        case .notOnLayer: if opened == nil { say(notOnLayer(c)); return paint() }    // the knobs still follow it
+        }
         // With a channel open, the knobs move to this one, on the same page if it has it.
         if opened != nil, opened != c, settings[c.id] != nil, !MixerControl.list(for: c, on: model).isEmpty {
             let title = pageInfo?.title
@@ -498,16 +586,63 @@ final class Controller {
         }
     }
 
-    /// We, another app or the mixer's own Sel keys.
+    /// Selects `c` on the mixer, from the strip it's on in the layer the SQ is
+    /// showing. Its answer says whether that was the right one (`selectionHeard`).
+    @discardableResult
+    private func selectOnMixer(_ c: Channel, tell: Bool = false, again: Bool = false, before: Channel?? = nil) -> MixerSelect {
+        let strip: Int
+        if mixerLayers.isEmpty {                        // its layers unread: an SQ-5's standard ones, on layers A to C
+            guard let p = model.place(c) else { return .cant }
+            strip = p % 16
+        } else if let s = sqLayers.strip(of: whole(c).id, in: wholeLayers), !sqIsRack || sqLayers.known != nil {
+            strip = s
+        } else if sqIsRack, let at = sqLayers.place(of: whole(c).id, in: wholeLayers) {     // a rack: show its layer first
+            guard toShowLayer(at.layer) else { return .cant }
+            sqLayers.layerKey(at.layer)
+            strip = at.strip
+        } else {
+            return .notOnLayer
+        }
+        guard toSelect(c, strip) else { return .cant }
+        selectAsked = SelectAsked(channel: c, strip: strip, before: before ?? selected, at: now(), again: again, tell: tell)
+        return .sent
+    }
+
+    /// The SQ's layers with each stereo pair as its left half, as `whole` has it.
+    private var wholeLayers: [[String]] { mixerLayers.map { $0.map { id in model.channel(id).map { whole($0).id } ?? id } } }
+
+    private func notOnLayer(_ c: Channel) -> String {
+        if sqLayers.isUnknown || sqIsRack { return "\(name(c)) isn't on any SQ layer" }
+        return "\(name(c)) isn't on the SQ's layer \(sqLayers.known.map(Self.letter) ?? "in use")"
+    }
+
+    /// We, another app or the mixer's own Sel keys. The answer to our own select
+    /// says which layer the SQ is showing; if it picked another channel, this one
+    /// is tried again from its strip there, or what was selected is put back.
     func selectionHeard(_ heard: Channel?) {
         let c = heard.map(whole)
+        if let a = selectAsked, now() - a.at < 1 {
+            selectAsked = nil
+            if let c { sqLayers.heard(c.id, strip: a.strip, in: wholeLayers) }
+            if c != whole(a.channel), !a.again, !mixerLayers.isEmpty, mixerOnline {
+                let r = selectOnMixer(a.channel, tell: a.tell, again: true, before: a.before)
+                if r == .notOnLayer, a.tell { say(notOnLayer(a.channel)); paint() }
+                if r != .sent, let b = a.before, b != c { selectOnMixer(b, again: true, before: b) }    // put back what was selected
+            }
+        }
         guard c != selected else { return }
         selected = c; paint()
     }
 
+    /// One of the SQ's own Sel keys, which says the strip as well as the channel.
+    func selKeyHeard(strip: Int, _ c: Channel?) {
+        guard let c else { return }
+        sqLayers.heard(whole(c).id, strip: strip, in: wholeLayers)
+    }
+
     private func toggleSends(_ i: Int) {
         guard let b = layout.bus(i, on: model) else {
-            if model.selects { say("SELECT \(i + 1) has no sends set"); paint() }
+            say("Strip \(i + 1) has no sends bus"); paint()
             return
         }
         show(bus: bus == b ? nil : b)
@@ -524,7 +659,7 @@ final class Controller {
         guard !MixerControl.list(for: c, on: model).isEmpty else { return say("Only \(model == .sq ? "inputs, auxes" : "inputs 1-16, outputs") and LR open") }
         guard settings[c.id] != nil else { return say("No answer from the \(model.name) for \(name(c))") }
         open(c)
-        _ = toSelect(c)                                 // if it can't, it's open here all the same
+        selectOnMixer(c)                                // if it can't, it's open here all the same
     }
 
     private func open(_ c: Channel) {
@@ -702,13 +837,13 @@ final class Controller {
 
     func show(layer n: Int) {
         guard layers.indices.contains(n) else { return }
-        layer = n
+        layer = n; spilled = nil
         say("Layer \(layerHead(n))\n\(layers[n].name)")
         jobsChanged()
     }
 
     func show(bus b: Bus?) {
-        bus = b
+        bus = b; spilled = nil
         say(b.map { "Sends on faders: \(name($0.master))" } ?? "Main mix")
         jobsChanged()
     }
@@ -723,7 +858,7 @@ final class Controller {
     /// trusted, so the faders wait for fresh ones (a tenth of a second or so).
     private func jobsChanged() {
         liftTouched()
-        opened = nil; knobDown = [:]; selectDown = [:]
+        opened = nil; knobDown = [:]; downAt = [:]
         notes = [:]; snapBack = [:]
         let keep = held
         values = values.filter { keep[$0.key] != nil }

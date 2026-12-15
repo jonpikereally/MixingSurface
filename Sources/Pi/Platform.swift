@@ -25,9 +25,9 @@ enum Platform {
     /// The shared words talk about a Mac, its menu and its folders.
     static func useOwnWords() {
         ErrorCode.wording = [
-            .noAddress: (nil, "On the settings page, choose SQ or CQ, then tap Find mixers and pick yours. If it isn't listed, type the address on the mixer's network settings screen."),
+            .noAddress: (nil, "On the settings page, choose SQ, SQ-Rack or CQ, then tap Find mixers and pick yours. If it isn't listed, type the address on the mixer's network settings screen."),
             .mixerUnreachable: (nil, "Check that the mixer is on and that the Raspberry Pi is on the same network. The mixer's address may have changed: on the settings page, tap Find mixers and pick it again. It keeps trying."),
-            .mixerSilent: (nil, "On the settings page, check that the right kind of mixer is chosen (SQ or CQ). On an SQ, the MIDI channel must match too (Utility → General → MIDI). It keeps trying."),
+            .mixerSilent: (nil, "On the settings page, check that the right kind of mixer is chosen (SQ, SQ-Rack or CQ). On an SQ, the MIDI channel must match too (Utility → General → MIDI). It keeps trying."),
             .badAddress: (nil, "Use four numbers with dots, such as 192.168.1.60, or tap Find mixers on the settings page."),
             .mixerBusy: (nil, "Another app or device may be using the mixer's MIDI connection over the network; a CQ allows only one. Quit it, then tap Reconnect on the settings page. Otherwise the Raspberry Pi tries again every 15 seconds."),
             .namesNotRead: (nil, "The faders still work. Close MixPad on any device that doesn't need it, then tap Reconnect on the settings page, or type the names there."),

@@ -194,15 +194,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             menu.addItem(.separator())
             let formats = NSMenu(), layers = NSMenu(), sends = NSMenu(), ports = NSMenu()
-            for m in MixerModel.allCases { add(m.models, #selector(pickFormat(_:)), to: formats, on: m == bridge.mixer).representedObject = m.rawValue }
-            for n in c.layers.indices { add(c.layerTitle(n), #selector(pickLayer(_:)), to: layers, tag: n, on: n == c.layer) }
+            for f in MixerFormat.allCases { add(f.title, #selector(pickFormat(_:)), to: formats, on: f == bridge.format).representedObject = f.rawValue }
+            if c.followsMixer {
+                // The SQ's layers once each, then the parts of the one in use, by the SQ's own fader numbers.
+                let now = c.layerHead(c.layer)
+                for n in c.layers.indices where n == 0 || c.layerHead(n) != c.layerHead(n - 1) {
+                    let empty = c.layers[n].strips.allSatisfy(\.isEmpty)
+                    add("Layer \(c.layerHead(n))\(empty ? " (empty)" : "")", #selector(pickLayer(_:)), to: layers, tag: n, on: c.layerHead(n) == now)
+                }
+                let parts = c.layers.indices.filter { c.layerHead($0) == now }
+                if parts.count > 1 {
+                    layers.addItem(.separator())
+                    for n in parts { add(c.layers[n].name.prefix(1).uppercased() + c.layers[n].name.dropFirst(), #selector(pickLayer(_:)), to: layers, tag: n, on: n == c.layer) }
+                }
+            } else {
+                for n in c.layers.indices { add(c.layerTitle(n), #selector(pickLayer(_:)), to: layers, tag: n, on: n == c.layer) }
+            }
             layers.addItem(.separator())
             if c.model == .sq { add(Layout.followTitle, #selector(toggleFollow), to: layers, on: c.layout.followsMixer, tip: Layout.followNote) }
             add("Edit Layers…", #selector(editLayers), to: layers, tip: "Names, and what each strip controls on each layer")
-            add("Main Mix (LR)", #selector(pickBus(_:)), to: sends, tag: -1, on: c.bus == nil)
+            add("Main Mix (LR)", #selector(pickBus(_:)), to: sends, tag: -1, on: c.bus == nil && c.spilled == nil)
             for n in 0..<MCU.strips { if let b = c.layout.bus(n, on: c.model) { add("Sends to \(c.name(b.master))", #selector(pickBus(_:)), to: sends, tag: n, on: c.bus == b) } }
+            if let s = c.spilled {
+                add("\(c.name(s))'s Sends Spilled", #selector(pickBus(_:)), to: sends, tag: -1, on: true, tip: "Back to the main mix")
+            } else if c.model.selects {
+                add(c.selected.map { "Spill \(c.name($0))'s Sends" } ?? "Spill the Selected Channel's Sends", c.selected == nil ? nil : #selector(spillSelected), to: sends,
+                    tip: "Its send to each strip's sends bus, on the faders")
+            }
             sends.addItem(.separator())
-            add("Edit Faders Control…", #selector(editSends), to: sends, tip: "Which sends each SELECT button puts on the faders")
+            add("Edit Faders Control…", #selector(editSends), to: sends, tip: "Which bus each strip's sends go to")
             add("Find Automatically", #selector(pickPort(_:)), to: ports, on: !bridge.extenderOnNetwork && bridge.extenderPort == nil)
             add("Network\(bridge.extenderAddress.nonEmpty.map { " (\($0))" } ?? "…")", #selector(pickNetwork), to: ports, on: bridge.extenderOnNetwork, tip: "An Extender on the network, at the address in Settings")
             ports.addItem(.separator())
@@ -211,8 +231,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             add("Format", nil, tip: "Which kind of mixer to control").submenu = formats
             add("Mixer", nil, tip: "Mixers of that format on this network").submenu = picker.menu()
             add("Extender Port", nil).submenu = ports
-            add("Layer (REC Buttons)", nil).submenu = layers
-            add("Faders Control (SELECT Buttons)", nil).submenu = sends
+            /// Which press does it, as Settings has it now.
+            func by(_ j: StripJob) -> String { c.layout.gesture(doing: j, on: c.model).map { " (\($0.menuTitle))" } ?? "" }
+            add("Layer" + by(.layer), nil).submenu = layers
+            add("Faders Control" + by(.sends), nil).submenu = sends
             add(VirtualSurfaceWindow.name, #selector(openVirtualSurface), on: bridge.virtualSurfaceOpen)
             if menu === statusMenu {
                 add("Settings…", #selector(openSettings), key: ",")
@@ -257,9 +279,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ErrorReporter.show(e)
     }
     @objc private func pickFormat(_ s: NSMenuItem) {
-        guard let m = (s.representedObject as? String).flatMap(MixerModel.init(rawValue:)), m != bridge.mixer else { return }
+        guard let f = (s.representedObject as? String).flatMap(MixerFormat.init(rawValue:)), f != bridge.format else { return }
         settings?.window?.makeFirstResponder(nil)       // save what's being typed to the mixer it was typed for
-        bridge.mixer = m
+        bridge.format = f
         settings?.refresh()
         virtualSurface?.refresh()
         refreshTitle()
@@ -271,6 +293,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let s = settings { s.layersMove(turn) } else { turn() }
     }
     @objc private func pickBus(_ s: NSMenuItem) { bridge.controller.show(bus: bridge.controller.layout.bus(s.tag, on: bridge.controller.model)) }
+    @objc private func spillSelected() { if let c = bridge.controller.selected { bridge.controller.show(spill: c) } }
     @objc private func pickPort(_ s: NSMenuItem) {
         bridge.extenderPort = s.representedObject as? String
         bridge.extenderOnNetwork = false

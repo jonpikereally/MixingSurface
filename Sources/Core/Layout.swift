@@ -14,7 +14,7 @@ struct Layout: Codable, Equatable {
         var colour: Int?        // nil: the mixer's own, or white
     }
     var layers: [Layer]
-    /// Buses picked by the SELECT buttons; "" does nothing.
+    /// Each strip's sends bus, the same on every layer; "" is none.
     var buses: [String]
     /// By channel id, so a channel keeps its name on every layer.
     var labels: [String: Label] = [:]
@@ -28,6 +28,9 @@ struct Layout: Codable, Equatable {
     /// SQ: the strips come from the mixer's own layers, A to F, instead of
     /// `layers`, as "Use SQ Layers" does in MixPad. `layers` is kept for later.
     var followsMixer = false
+    /// What SELECT, the knobs and REC do, by `Gesture.key` ("select hold") and
+    /// `StripJob` name. A press that isn't here does what it always did (`Jobs.swift`).
+    var jobs: [String: String] = [:]
 
     static let layerCount = 8
     static let colours = ["Off", "Red", "Green", "Yellow", "Blue", "Magenta", "Cyan", "White"]
@@ -48,6 +51,7 @@ struct Layout: Codable, Equatable {
         labels = try c.decodeIfPresent([String: Label].self, forKey: .labels) ?? [:]
         soloPressesSoftKeys = try c.decodeIfPresent(Bool.self, forKey: .soloPressesSoftKeys) ?? false
         followsMixer = try c.decodeIfPresent(Bool.self, forKey: .followsMixer) ?? false
+        jobs = try c.decodeIfPresent([String: String].self, forKey: .jobs) ?? [:]
         if let saved = try c.decodeIfPresent(Bool.self, forKey: .keepLROnStrip8) {
             keepLROnStrip8 = saved
         } else {
@@ -177,6 +181,7 @@ struct Layout: Codable, Equatable {
             let id = i < buses.count ? buses[i] : ""
             return m.bus(id) == nil ? "" : id
         }
+        l.jobs = tidyJobs()
         return l
     }
 }

@@ -13,11 +13,12 @@ struct Configuration: Codable, Equatable {
     }
     var mixer: MixerModel
     var midiChannel: Int                    // the SQ's
+    var sqRack: Bool?                       // the SQ is an SQ-Rack. Left out when it isn't, as in older files
     var sq, cq: Setup
     private var format = 1
 
-    init(mixer: MixerModel, midiChannel: Int, sq: Setup, cq: Setup) {
-        self.mixer = mixer; self.midiChannel = midiChannel; self.sq = sq; self.cq = cq
+    init(mixer: MixerModel, midiChannel: Int, sqRack: Bool? = nil, sq: Setup, cq: Setup) {
+        self.mixer = mixer; self.midiChannel = midiChannel; self.sqRack = sqRack; self.sq = sq; self.cq = cq
     }
     func setup(_ m: MixerModel) -> Setup { m == .sq ? sq : cq }
 

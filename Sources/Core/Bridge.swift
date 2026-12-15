@@ -41,6 +41,24 @@ final class Bridge {
             connectMixer()
         }
     }
+    /// SQ only: it's an SQ-Rack, so SELECT may move its layer. The same address,
+    /// layers and names as the SQ: only how it selects changes.
+    var sqRack: Bool {
+        get { settings.object(forKey: "sqRack") as? Bool ?? false }
+        set {
+            settings.set(newValue, forKey: "sqRack")
+            controller.sqIsRack = mixer == .sq && newValue
+            onChange()
+        }
+    }
+    /// Format, as the setup offers it.
+    var format: MixerFormat {
+        get { mixer == .cq ? .cq : sqRack ? .sqRack : .sq }
+        set {
+            if newValue != .cq, sqRack != (newValue == .sqRack) { sqRack = newValue == .sqRack }
+            mixer = newValue.model
+        }
+    }
     private func key(_ k: String, _ m: MixerModel? = nil) -> String { (m ?? mixer) == .sq ? k : k + "-" + (m ?? mixer).rawValue }
 
     var mixerAddress: String {
@@ -168,6 +186,7 @@ final class Bridge {
             }
             r.onFrame = { [weak self] in if model == .sq, let (c, on) = MixerSnapshot.solo($0) { self?.controller.soloHeard(c, on) }
                 else if model == .sq, let n = MixerSnapshot.layerKey($0) { self?.controller.layerKeyHeard(n) }
+                else if model == .sq, let (s, c) = MixerSnapshot.selKey($0) { self?.controller.selKeyHeard(strip: s, c) }
                 else if model.selects, let c = MixerSnapshot.selected($0) { self?.controller.selectionHeard(c) }
                 else if let (s, c, v) = MixerSnapshot.changed($0, on: model) { self?.controller.settingHeard(s, c, v) } }
             self.names = r
@@ -236,7 +255,7 @@ final class Bridge {
                   readsNames: settings.object(forKey: key("readsNames", m)) as? Bool ?? true,
                   showsMeters: settings.object(forKey: key("showsMeters", m)) as? Bool ?? true, layout: layout(of: m))
         }
-        return Configuration(mixer: mixer, midiChannel: chosenChannel, sq: setup(.sq), cq: setup(.cq)).tidied
+        return Configuration(mixer: mixer, midiChannel: chosenChannel, sqRack: sqRack ? true : nil, sq: setup(.sq), cq: setup(.cq)).tidied
     }
     /// All of it at once. With the same mixer, the connection and the faders carry on.
     func use(_ c: Configuration) {
@@ -244,7 +263,7 @@ final class Bridge {
         guard c != old else { return }
         let moves = c.mixer != old.mixer || c.setup(c.mixer).address != mixerAddress || c.mixer == .sq && c.midiChannel != old.midiChannel
         if moves { link.stop() }                // first, so nothing reaches the wrong mixer
-        var new: [String: Any?] = ["mixer": c.mixer.rawValue, "midiChannel": c.midiChannel]
+        var new: [String: Any?] = ["mixer": c.mixer.rawValue, "midiChannel": c.midiChannel, "sqRack": c.sqRack ?? false]
         for m in MixerModel.allCases {
             let s = c.setup(m)
             new[key("mixerAddress", m)] = s.address
@@ -257,6 +276,7 @@ final class Bridge {
         if moves { useMixer(); connectMixer(); return }
         controller.layout = layout(of: mixer).dealt(from: [], to: controller.rightHalves, on: mixer)
         controller.lawChoice = faderLaw
+        controller.sqIsRack = mixer == .sq && sqRack
         if readsNames != old.setup(mixer).readsNames { readsNames = c.setup(mixer).readsNames } else { onChange() }
     }
 
@@ -277,10 +297,14 @@ final class Bridge {
             if case .aux(let n) = c, n > self.controller.mixerAuxes ?? 0 { return false }
             return r.solo(c, on)
         }
-        controller.toSelect = { [weak self] c in
+        controller.toSelect = { [weak self] c, strip in
             guard let self, let r = self.names, r.keeps else { return false }
             if case .aux(let n) = c, n > self.controller.mixerAuxes ?? 0 { return false }
-            return r.select(c)
+            return r.select(c, strip: strip)
+        }
+        controller.toShowLayer = { [weak self] l in
+            guard let r = self?.names, r.keeps else { return false }
+            return r.showLayer(l)
         }
         controller.toSet = { [weak self] s, c, v in
             guard let r = self?.names, r.keeps else { return false }
@@ -326,6 +350,7 @@ final class Bridge {
         controller.midiChannel = midiChannel
         controller.lawChoice = faderLaw
         controller.use(mixer, layout: l)
+        controller.sqIsRack = mixer == .sq && sqRack
     }
 
     private func connectMixer() {

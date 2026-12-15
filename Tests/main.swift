@@ -345,8 +345,8 @@ do {    // the SQ's own layers, as "Use SQ Layers"
     r.c.layersHeard(heard); r.c.layerKeyHeard(1)
     check(!r.c.followsMixer && r.c.layers.count == 8 && r.c.layer == 0, "SQ layers: heard, but not used until asked")
     r.c.layout.followsMixer = true; r.run(1)
-    same(r.c.layers.indices.map(r.c.layerTitle), ["A: strips 1-7", "A: strips 8-14", "A: strips 15-16", "B: strips 1-7", "B: strips 8-14", "B: strips 15-16",
-        "C: strips 1-7", "C: strips 8-14", "C: strips 15-16", "D: strips 1-7", "D: strips 8-14", "D: strips 15-16", "E: strips 1-7", "E: strips 8-12", "F: empty"],
+    same(r.c.layers.indices.map(r.c.layerTitle), ["A: faders 1-7", "A: faders 8-14", "A: faders 15-16", "B: faders 1-7", "B: faders 8-14", "B: faders 15-16",
+        "C: faders 1-7", "C: faders 8-14", "C: faders 15-16", "D: faders 1-7", "D: faders 8-14", "D: faders 15-16", "E: faders 1-7", "E: faders 8-12", "F: empty"],
          "SQ layers: in sevens, with LR on strip 8")
     same(r.c.layer, 3, "SQ layers: starting on the layer last pressed on the SQ")
     same(r.c.views().map(\.top), (17...23).map { "Ip \($0)" } + ["LR"], "SQ layers: B's first seven")
@@ -358,7 +358,7 @@ do {    // the SQ's own layers, as "Use SQ Layers"
     rec(1); same(r.c.layer, 3, "SQ layers: REC 2 again starts B over")
     rec(4); same(r.c.target(4)?.channel, .dca(1), "SQ layers: a DCA on E"); same(r.c.target(0)?.channel, .lr, "SQ layers: and LR where the SQ has it")
     rec(5); same(r.c.layer, 14, "SQ layers: F, though it's empty"); check(r.c.views().prefix(7).allSatisfy { $0.top.isEmpty }, "SQ layers: nothing on it")
-    r.run(3); r.c.layerKeyHeard(3); same(r.c.layer, 9, "SQ layers: a layer key on the SQ moves the Extender"); same(said(r.c), "Layer D strips 1-7", "SQ layers: and says so")
+    r.run(3); r.c.layerKeyHeard(3); same(r.c.layer, 9, "SQ layers: a layer key on the SQ moves the Extender"); same(said(r.c), "Layer D faders 1-7", "SQ layers: and says so")
     rec(7); r.c.layerKeyHeard(3); same(r.c.layer, 10, "SQ layers: but not back from further along the same layer")
     r.c.handle(.touch(2, true)); r.c.handle(.fader(2, 9000)); r.sets = []
     r.c.layerKeyHeard(0); r.c.handle(.fader(2, 15000)); same(r.sets.count, 0, "SQ layers: a finger left on a fader can't move what lands there")
@@ -366,7 +366,7 @@ do {    // the SQ's own layers, as "Use SQ Layers"
     var changed = heard; changed[0][0] = ""; r.c.layersHeard(changed); same(r.c.views()[0].top, "", "SQ layers: a change on the SQ shows")
     rec(7); changed[0][1] = ""; r.c.layersHeard(changed); same(r.c.layer, 1, "SQ layers: staying where it was")
     r.c.layout.keepLROnStrip8 = false
-    same(r.c.layers.indices.map(r.c.layerTitle).prefix(3), ["A: strips 1-8", "A: strips 9-16", "B: strips 1-8"], "SQ layers: in eights when strip 8 is free")
+    same(r.c.layers.indices.map(r.c.layerTitle).prefix(3), ["A: faders 1-8", "A: faders 9-16", "B: faders 1-8"], "SQ layers: in eights when strip 8 is free")
     r.c.layersHeard([]); check(!r.c.followsMixer && r.c.layers == r.c.layout.layers, "SQ layers: the app's own until the SQ sends them")
     r.c.layersHeard(heard); check(r.c.followsMixer, "SQ layers: back")
     r.c.use(.sq, layout: r.c.layout); check(!r.c.followsMixer && r.c.mixerLayers.isEmpty, "SQ layers: forgotten with the mixer")
@@ -411,7 +411,7 @@ do {    // layers and sends
 do {    // selecting on the mixer
     let r = Rig(); r.up()
     var asked: [Channel] = [], can = true
-    r.c.toSelect = { asked.append($0); return can }
+    r.c.toSelect = { c, _ in asked.append(c); return can }
     func press(_ i: Int) { r.c.handle(.select(i, true)); r.run(0.1); r.c.handle(.select(i, false)) }
     func lit() -> [Int] { r.c.views().enumerated().filter { $0.1.select }.map(\.0) }
     press(2); same(asked, [.input(3)], "a short SELECT 3 selects input 3"); same(r.c.bus, nil, "and leaves the main mix on the faders")
@@ -430,7 +430,7 @@ do {    // selecting on the mixer
     asked = []; r.c.handle(.select(0, true)); r.c.handle(.rec(1, true)); r.c.handle(.select(0, false)); r.run(1)
     check(asked.isEmpty && r.c.bus == nil, "changing layer with SELECT down cancels it"); r.c.handle(.rec(0, true)); r.run(3)
     can = false; press(0); check(said(r.c).hasPrefix("Can't select Ip 1 on the SQ"), "says when it can't"); can = true
-    r.c.layout.buses[3] = ""; r.run(3); r.hold(3); check(r.c.bus == nil && said(r.c) == "SELECT 4 has no sends set", "says when there's no bus on it"); r.run(3)
+    r.c.layout.buses[3] = ""; r.run(3); r.hold(3); check(r.c.bus == nil && said(r.c) == "Strip 4 has no sends bus", "says when there's no bus on it"); r.run(3)
     // With a channel open, the knobs follow SELECT.
     func all(_ c: Channel) -> [MixerControl: Int] { Dictionary(uniqueKeysWithValues: MixerControl.list(for: c, on: .sq).map { ($0, $0.range.lowerBound) }) }
     r.c.settingsRead(["ip1": all(.input(1)), "ip2": all(.input(2)), "lr": all(.lr)]); asked = []
@@ -448,6 +448,145 @@ do {    // selecting on the mixer
     check(heard("34 34 0C 01 04 01 00") == .some(.input(5)) && heard("34 34 0C 01 58 01 00") == .some(.aux(1)) && heard("34 34 0C 01 68 01 00") == .some(.lr), "what an SQ-5 says when a Sel key is pressed")
     check(heard("34 34 0C 01 FF 01 00") == .some(nil), "an FX send selected"); check(heard("08 09 0C 04 00 01 04") == nil && heard("34 34 0C 00 04 01 00") == nil, "nothing else counts")
     same(NativeRequest.select(strip: 2, place: 2).bytes, hex("F7 08 09 0C 02 00 01 02"), "what a real SQ-5 took")
+}
+
+do {    // an SQ selects by strip, on the layer it's showing, whichever channel it's asked for
+    let r = Rig(); r.up()
+    func pad(_ ids: [String]) -> [String] { ids + Array(repeating: "", count: 32 - ids.count) }
+    let layers = [pad((1...16).map { "ip\($0)" }), pad((17...32).map { "ip\($0)" }), pad(["ip40", "ip1"]), pad([]), pad([]), pad([])]
+    var shown = 1, asked: [String] = [], answers: [Channel] = []         // it's on layer B, and hasn't said
+    r.c.toSelect = { c, s in
+        asked.append("\(c.id)@\(s + 1)")
+        if let got = MixerModel.sq.channel(layers[shown][s]) { answers.append(got) }
+        return true
+    }
+    func sq() { while !answers.isEmpty { r.c.selectionHeard(answers.removeFirst()) } }      // its answers, after the asking
+    func press(_ i: Int) { r.c.handle(.select(i, true)); r.run(0.1); r.c.handle(.select(i, false)); sq() }
+    r.c.layersHeard(layers); r.c.selectionHeard(.input(20))
+    check(r.c.sqLayers.isUnknown, "SQ select: which layer it's on isn't known yet")
+    press(2); same(asked, ["ip3@3", "ip20@4"], "SQ select: Ip 3 from strip 3 picks Ip 19, so it's on layer B, and Ip 20 is put back")
+    same(r.c.sqLayers.known, 1, "SQ select: it's on layer B"); same(r.c.selected, .input(20), "SQ select: Ip 20 is selected again")
+    same(said(r.c), "Ip 3 isn't on the SQ's layer B", "SQ select: says why")
+    r.run(3); asked = []; press(2); check(asked.isEmpty && said(r.c) == "Ip 3 isn't on the SQ's layer B", "SQ select: then nothing is sent for it")
+    func all(_ c: Channel) -> [MixerControl: Int] { Dictionary(uniqueKeysWithValues: MixerControl.list(for: c, on: .sq).map { ($0, $0.range.lowerBound) }) }
+    r.c.settingsRead(["ip1": all(.input(1)), "ip3": all(.input(3))]); r.run(3)
+    r.c.handle(.knobPress(0, true)); r.run(0.6); r.c.handle(.knobPress(0, false)); sq()
+    check(r.c.opened == .input(1) && asked.isEmpty, "SQ select: a channel off its layer still opens")
+    press(2); check(r.c.opened == .input(3) && asked.isEmpty && !said(r.c).contains("isn't"), "SQ select: and the knobs follow SELECT to another")
+    r.c.handle(.knobPress(0, true)); r.c.handle(.knobPress(0, false)); same(r.c.opened, nil, "SQ select: closed again")
+    r.c.show(layer: 2); press(3); same(asked, ["ip18@2"], "SQ select: Ip 18 is on strip 2 of layer B"); same(r.c.selected, .input(18), "SQ select: and is selected")
+    r.c.layerKeyHeard(0); shown = 0; r.c.show(layer: 0); asked = []
+    press(2); same(asked, ["ip3@3"], "SQ select: its layer A key was pressed, so Ip 3 is on strip 3"); same(r.c.selected, .input(3), "SQ select: selected")
+    shown = 2; asked = []                                              // it moves to layer C without saying
+    press(0); same(asked, ["ip1@1", "ip1@2"], "SQ select: Ip 40 answers, so it's on layer C, where Ip 1 is on strip 2")
+    same(r.c.sqLayers.known, 2, "SQ select: layer C"); same(r.c.selected, .input(1), "SQ select: Ip 1 selected")
+    r.c.selKeyHeard(strip: 4, .input(21)); same(r.c.sqLayers.known, 1, "SQ select: its own Sel key on Ip 21, strip 5, says layer B")
+    r.c.selKeyHeard(strip: 0, nil); same(r.c.sqLayers.known, 1, "SQ select: one with no channel says nothing")
+    r.c.selectionHeard(.input(9)); asked = []; shown = 1; press(2); same(asked, [], "SQ select: not sent while it's known to be elsewhere")
+    r.c.mixerDisconnected(); check(r.c.sqLayers.isUnknown, "SQ select: forgotten when the mixer goes")
+    var g = SQLayerGuess(); g.heard("ip99", strip: 0, in: layers); check(g.isUnknown, "SQ select: a channel on no layer says nothing")
+    g.heard("ip1", strip: 0, in: layers); same(g.choices, [0], "SQ select: Ip 1 on strip 1 is layer A only")
+    g.layerKey(7); same(g.choices, [0], "SQ select: no such layer key"); same(g.strip(of: "ip17", in: layers), nil, "SQ select: Ip 17 isn't on A")
+    same(SQLayerGuess().strip(of: "ip1", in: layers), 0, "SQ select: unknown, the first layer with it")
+    func selKey(_ s: String) -> (Int, Channel?)? { MixerSnapshot.selKey(NativeFrame(kind: 0xF7, body: hex(s))).map { ($0.strip, $0.channel) } }
+    check(selKey("08 09 0C 03 00 01 12").map { $0.0 == 3 && $0.1 == .input(19) } == true, "SQ select: its Sel key, strip 4 on layer B")
+    check(selKey("08 09 0C 0C 00 01 6B").map { $0.0 == 12 && $0.1 == .fxSend(1) } == true, "SQ select: an FX send's")
+    check(selKey("08 09 0E 01 00 00 00") == nil && selKey("34 34 0C 01 04 01 00") == nil, "SQ select: nothing else is a Sel key")
+}
+
+do {    // an SQ-Rack: SELECT may move its layer, as it has no faders to move
+    let r = Rig(); r.up()
+    func pad(_ ids: [String]) -> [String] { ids + Array(repeating: "", count: 32 - ids.count) }
+    let layers = [pad((1...16).map { "ip\($0)" }), pad((17...32).map { "ip\($0)" }), pad(["ip40", "ip1"]), pad([]), pad([]), pad([])]
+    var shown = 1, asked: [String] = [], answers: [Channel] = [], moved: [Int] = [], can = true
+    r.c.toSelect = { c, s in
+        asked.append("\(c.id)@\(s + 1)")
+        if let got = MixerModel.sq.channel(layers[shown][s]) { answers.append(got) }
+        return true
+    }
+    r.c.toShowLayer = { l in guard can else { return false }; moved.append(l); shown = l; return true }
+    func sq() { while !answers.isEmpty { r.c.selectionHeard(answers.removeFirst()) } }
+    func press(_ i: Int) { r.c.handle(.select(i, true)); r.run(0.1); r.c.handle(.select(i, false)); sq() }
+    r.c.layersHeard(layers)
+    press(2); check(moved.isEmpty && asked == ["ip3@3"] && r.c.selected == .input(19), "SQ-Rack: an SQ with faders never has its layer moved")
+    r.run(3); r.c.sqIsRack = true; asked = []
+    press(2); same(moved, [0], "SQ-Rack: Ip 3 isn't on layer B, so the rack shows A"); same(asked, ["ip3@3"], "SQ-Rack: then strip 3")
+    same(r.c.selected, .input(3), "SQ-Rack: Ip 3 selected"); same(r.c.sqLayers.known, 0, "SQ-Rack: on layer A now")
+    press(2); same(moved, [0], "SQ-Rack: already there, so it isn't moved again")
+    r.c.show(layer: 2); press(5); same(moved, [0, 1], "SQ-Rack: Ip 20 is on B"); same(r.c.selected, .input(20), "SQ-Rack: and selected")
+    r.c.mixerDisconnected(); r.c.mixerConnected(); r.run(0.5); shown = 2; asked = []     // back, on a layer the app doesn't know
+    r.c.show(layer: 0); press(0); check(moved.last == 0 && asked == ["ip1@1"] && r.c.selected == .input(1), "SQ-Rack: its layer unknown, it's moved before selecting, so nothing else is picked first")
+    r.run(3); press(7); check(said(r.c).hasSuffix("isn't on any SQ layer") && asked == ["ip1@1"], "SQ-Rack: LR, on none of its layers, can't be selected: \(said(r.c))")
+    r.run(3); can = false; r.c.show(layer: 2); press(5); check(said(r.c).hasPrefix("Can't select Ip 20 on the SQ") && asked == ["ip1@1"], "SQ-Rack: says when its layer can't be moved")
+    same(NativeRequest.layer(1).bytes, hex("F7 08 09 0E 01 00 00 00"), "SQ-Rack: what it took for layer B")
+    var g = SQLayerGuess(); g.layerKey(1)
+    check(g.place(of: "ip3", in: layers).map { $0.layer == 0 && $0.strip == 2 } == true && g.place(of: "ip18", in: layers).map { $0.layer == 1 && $0.strip == 1 } == true, "SQ-Rack: where a channel is, its own layer first")
+    same(MixerFormat.allCases.map(\.model), [.sq, .sq, .cq], "SQ-Rack: an SQ in Format"); same(MixerFormat.sqRack.title, "SQ-Rack", "SQ-Rack: by name")
+}
+
+do {    // Buttons and Knobs: what SELECT, the knobs and REC do, and spilling a channel's sends
+    let r = Rig(); r.up()
+    var asked: [Channel] = [], soloed: [Channel] = []
+    r.c.toSelect = { c, _ in asked.append(c); return true }
+    r.c.toSolo = { c, _ in soloed.append(c); return true }
+    func knob(_ i: Int, hold: TimeInterval = 0.1) { r.c.handle(.knobPress(i, true)); r.run(hold); r.c.handle(.knobPress(i, false)) }
+    func sel(_ i: Int, hold: TimeInterval = 0.1) { r.c.handle(.select(i, true)); r.run(hold); r.c.handle(.select(i, false)) }
+    func tops() -> [String] { r.c.views().map(\.top) }
+    for g in Gesture.all { same(r.c.layout.job(g, on: .sq), MixerModel.sq.standardJob(g), "jobs: \(g.key) does what it always did") }
+    same(Gesture(key: "knob hold"), Gesture(.knob, held: true), "jobs: saved by name"); same(Gesture(key: "mute press"), nil, "jobs: MUTE always mutes")
+    check(!MixerModel.cq.jobs.contains(.select) && MixerModel.sq.jobs.contains(.select), "jobs: only an SQ can be told to select")
+    var l = r.c.layout; l.jobs = ["select press": "select", "knob press": "dance", "fader hold": "spill", "rec hold": "spill"]
+    same(l.repaired(for: .sq).jobs, ["select press": "select", "rec hold": "spill"], "jobs: a file can't name a button or job that doesn't exist")
+    l.jobs = ["select press": "select"]; same(l.job(Gesture(.select, held: false), on: .cq), .sends, "jobs: what a CQ can't do is its standard there")
+    l.jobs = ["knob press": "spill"]
+    if let d = try? JSONEncoder().encode(l), let back = try? JSONDecoder().decode(Layout.self, from: d) { same(back.jobs, l.jobs, "jobs: saved and read back") } else { check(false, "jobs: saved and read back") }
+    same(l.restored(for: .sq).jobs, l.jobs, "jobs: kept when the standard layers come back")
+    same(r.c.layout.gesture(doing: .layer, on: .sq)?.menuTitle, "REC Buttons", "jobs: the Layer menu says REC")
+    same(r.c.layout.gesture(doing: .sends, on: .sq)?.menuTitle, "Hold SELECT", "jobs: Faders Control says hold SELECT")
+
+    // A knob press spills the strip's channel: each strip is its send to that strip's bus.
+    r.c.layout.jobs = ["knob press": "spill"]; r.run(0.5); asked = []
+    knob(0); same(r.c.spilled, .input(1), "spill: a knob press spills input 1"); same(said(r.c), "Ip 1 sends on faders", "spill: and says so")
+    same(asked, [.input(1)], "spill: and selects it on the SQ, as its Sel key would")
+    same(tops(), (1...8).map { "Aux \($0)" }, "spill: the strips are the 8 sends buses, LR's strip too")
+    same((0..<8).map { r.c.target($0)?.level }, (1...8).map { Channel.input(1).send(to: .aux($0)) }, "spill: input 1's send to each")
+    r.run(3); same(r.c.views()[1].bottom, r.db(Channel.input(1).send(to: .aux(2)) ?? P("00 00")) == 0 ? "0.0dB" : "-20.0dB", "spill: each shows its send level")
+    r.sets = []; r.c.handle(.touch(1, true)); r.c.handle(.fader(1, 12000)); r.c.handle(.touch(1, false))
+    same(r.sets.last?.0, Channel.input(1).send(to: .aux(2)), "spill: fader 2 moves input 1's send to aux 2")
+    r.run(1); r.sets = []; r.c.handle(.knob(0, 3)); same(r.sets.last?.0, Channel.input(1).pan(to: .aux(1)), "spill: knob 1 pans that send")
+    r.run(2); r.sets = []; r.c.handle(.mute(2, true)); same(r.sets.count, 0, "spill: MUTE does nothing, so nobody's mix is cut")
+    same(said(r.c), "MUTE does nothing while sends are spilled", "spill: and says so"); r.run(3)
+    r.c.handle(.solo(3, true)); same(soloed.last, .aux(4), "spill: SOLO 4 listens to aux 4")
+    knob(5); check(r.c.spilled == nil && tops().first == "Ip 1", "spill: again goes back to the main mix"); same(said(r.c), "Main mix", "spill: and says so"); r.run(3)
+    knob(7); check(r.c.spilled == nil && said(r.c) == "LR has no sends", "spill: LR has no sends"); r.run(3)
+    r.c.handle(.knobPress(2, true)); r.c.handle(.knob(2, 1)); r.c.handle(.knobPress(2, false)); same(r.c.spilled, nil, "spill: turning a knob while it's down isn't a press"); r.run(2)
+    knob(0, hold: 0.6); check(r.c.spilled == nil && said(r.c) == "No answer from the SQ for Ip 1", "spill: holding the knob still opens the channel"); r.run(3)
+    r.hold(2); same(r.c.bus, .aux(3), "spill: from aux 3's sends"); knob(1); check(r.c.bus == nil && r.c.spilled == .input(2), "spill: input 2 instead")
+    r.c.handle(.rec(1, true)); check(r.c.spilled == nil && r.c.layer == 1, "spill: picking a layer goes back")
+    r.c.handle(.rec(0, true)); r.c.show(spill: .input(3)); same(r.c.spilled, .input(3), "spill: from the menu, for the channel selected"); r.c.show(bus: nil); same(r.c.spilled, nil, "spill: Main Mix ends it")
+    let buses = r.c.layout.buses; r.c.layout.buses = Array(repeating: "", count: 8); r.run(3)
+    knob(0); check(r.c.spilled == nil && said(r.c) == "No buses are set under Sends bus", "spill: says when no strip has a bus"); r.c.layout.buses = buses; r.run(3)
+    r.c.layout.buses[1] = "fxs1"; knob(0); same(r.c.target(1)?.level, Channel.input(1).send(to: .fx(1)), "spill: an FX send too"); same(r.c.target(1)?.pan, nil, "spill: which has no pan")
+    knob(0); r.c.layout.buses = buses; r.run(3)
+
+    // Holding SELECT spills; a knob press puts its bus's sends on the faders.
+    r.c.layout.jobs = ["select hold": "spill", "knob press": "sends"]; r.run(0.5); asked = []
+    sel(1, hold: 0.6); same(r.c.spilled, .input(2), "jobs: holding SELECT 2 spills input 2")
+    knob(4); check(r.c.bus == .aux(5) && r.c.spilled == nil, "jobs: knob 5 puts aux 5's sends on the faders")
+    sel(0); same(asked.last, .input(1), "jobs: a short SELECT still selects"); knob(4); same(r.c.bus, nil, "jobs: knob 5 again, the main mix")
+    same(r.c.hint(.select, 1), "Click: Select channel. Hold: Spill channel's sends.", "jobs: what the screen's SELECT says")
+    same(r.c.hint(.knob, 4), "Click: Sends to Aux 5 on the faders. Hold: Open channel settings.", "jobs: and its knob")
+    same(r.c.layout.gesture(doing: .sends, on: .sq)?.menuTitle, "Knob Presses", "jobs: Faders Control says knobs now")
+
+    // A press waits to be let go only when holding does something too.
+    r.c.layout.jobs = [:]; r.run(0.5)
+    r.c.handle(.rec(2, true)); same(r.c.layer, 2, "jobs: REC picks the layer as it goes down"); r.c.handle(.rec(2, false)); r.run(3)
+    r.c.layout.jobs = ["rec hold": "spill"]; r.run(0.5)
+    r.c.handle(.rec(3, true)); same(r.c.layer, 2, "jobs: with a job for holding it, not yet"); r.c.handle(.rec(3, false)); same(r.c.layer, 3, "jobs: but when it's let go"); r.run(3)
+    r.c.layout.jobs = ["rec press": "nothing"]; r.run(0.5)
+    r.c.handle(.rec(0, true)); same(r.c.layer, 3, "jobs: REC can do nothing"); same(r.c.views().map(\.rec), Array(repeating: false, count: 8), "jobs: and its lights stay off")
+    same(r.c.recTag(0), "", "jobs: with nothing under it on the screen"); same(r.c.layout.gesture(doing: .layer, on: .sq), nil, "jobs: nothing picks the layer then")
+    r.c.layout.jobs = [:]
 }
 
 do {    // a CQ
@@ -1159,13 +1298,23 @@ if let i = CommandLine.arguments.firstIndex(of: "--bridge"), CommandLine.argumen
         press(); wait(0.5) { false }
         same(heard.count, 0, "bridge: no solo when SOLO presses SoftKeys")
         b.layout.soloPressesSoftKeys = false
-        // SELECT, and somebody else selecting.
+        // SELECT, and somebody else selecting. The SQ shows layer B, as it said when the app connected.
         var picked: [Channel?] = []
         other.onFrame = { if let c = MixerSnapshot.selected($0) { picked.append(c) } }
-        b.controller.handle(.select(1, true)); b.controller.handle(.select(1, false)); wait(2) { b.controller.selected != nil }
-        check(b.controller.selected == .input(2) && b.controller.views()[1].select, "bridge: SELECT 2 selects input 2, and the mixer says so")
-        check(!other.select(.group(1)) && other.select(.input(5)), "bridge: only a channel whose place is known"); wait(2) { b.controller.selected == .input(5) && picked.count == 2 }
-        check(b.controller.views()[4].select && !b.controller.views()[1].select && picked == [.input(2), .input(5)], "bridge: selecting somewhere else moves the light")
+        same(b.controller.sqLayers.known, 1, "bridge: the SQ said it shows layer B")
+        b.controller.handle(.select(1, true)); b.controller.handle(.select(1, false)); wait(0.5) { false }
+        check(b.controller.selected == nil && said(b.controller).hasSuffix("isn't on the SQ's layer B"), "bridge: SELECT 2 can't select input 2, which isn't on it, and says so: \(said(b.controller))")
+        b.controller.show(layer: 2)
+        b.controller.handle(.select(3, true)); b.controller.handle(.select(3, false)); wait(2) { b.controller.selected != nil }
+        check(b.controller.selected == .input(18) && b.controller.views()[3].select, "bridge: SELECT 4 selects input 18, from strip 2 of layer B, and the mixer says so")
+        check(!other.select(.group(1), strip: 0) && other.select(.input(21), strip: 4), "bridge: only a channel whose place is known"); wait(2) { b.controller.selected == .input(21) && picked.count == 2 }
+        check(b.controller.views()[6].select && !b.controller.views()[3].select && picked == [.input(18), .input(21)], "bridge: selecting somewhere else moves the light")
+        b.controller.show(layer: 0)
+        b.format = .sqRack
+        check(b.mixer == .sq && b.controller.sqIsRack && b.controller.mixerOnline && b.configuration.sqRack == true, "bridge: an SQ-Rack is the same SQ, still connected")
+        b.controller.handle(.select(1, true)); b.controller.handle(.select(1, false)); wait(2) { b.controller.selected == .input(2) }
+        check(b.controller.selected == .input(2) && b.controller.sqLayers.known == 0, "bridge: on an SQ-Rack, SELECT 2 shows layer A and selects input 2")
+        b.format = .sq; check(!b.controller.sqIsRack && b.format == .sq && b.configuration.sqRack == nil, "bridge: and back to an SQ with faders")
         // Open input 1, switch its compressor and turn its high-pass and an EQ band.
         var changes: [(MixerControl, Channel, Int)] = []
         other.onFrame = { if let s = MixerSnapshot.changed($0, on: .sq) { changes.append(s) } }
@@ -1212,7 +1361,7 @@ if let i = CommandLine.arguments.firstIndex(of: "--bridge"), CommandLine.argumen
         UserDefaults.standard.removeObject(forKey: "showsMeters")
         // Use SQ Layers: the strips come from the SQ, on B, which the pretend SQ pressed.
         b.layout.followsMixer = true; wait(3) { b.controller.followsMixer }
-        same(b.controller.layerTitle(b.controller.layer), "B: strips 1-7", "bridge: the SQ's layers, on the one pressed on it")
+        same(b.controller.layerTitle(b.controller.layer), "B: faders 1-7", "bridge: the SQ's layers, on the one pressed on it")
         b.controller.handle(.rec(0, true)); b.controller.handle(.rec(0, false))
         same(Array(b.controller.views().prefix(2).map(\.top)), ["Vox", "Gtr L"], "bridge: REC 1 is its layer A")
         b.layout.followsMixer = false; check(!b.controller.followsMixer && b.controller.layer == 0, "bridge: and back to the app's own")

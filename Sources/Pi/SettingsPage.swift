@@ -23,9 +23,11 @@ final class SettingsPage {
     struct ChannelPick: Encodable { let id, name: String, mixerName: String?, mixerColour: Int? }
     struct Found: Encodable { let mixer, name, address: String }
     struct SavedOne: Encodable { let name, mixer, address: String, current, changed, leaves: Bool }
-    struct Words: Encodable { let mixer, strips, readNames, readNamesNote, meters, metersNote, softKeys, softKeysNote, keepLR, keepLRNote, follow, followNote: String }
+    struct Words: Encodable { let mixer, strips, readNames, readNamesNote, meters, metersNote, softKeys, softKeysNote, keepLR, keepLRNote, follow, followNote, jobs, jobsNote: String }
+    /// One of Buttons and Knobs: `key` as `Gesture.key`, `job` as `StripJob`.
+    struct JobRow: Encodable { let key, title, job, standard: String }
     struct State: Encodable {
-        let version, built, mixer, mixerName, address: String
+        let version, built, mixer, format, mixerName, address: String
         let online: Bool, law: String, lawChoice: String, midiChannel: Int, midiChannelFixed: Bool
         let extender: String?, extenderPorts: [String], extenderPort: String
         let layer: Int, sends: String?
@@ -34,6 +36,8 @@ final class SettingsPage {
         let follow, followsMixer: Bool
         let layers: [Layout.Layer], layerHeads, layerTitles, recs: [String], buses: [String], labels: [String: Layout.Label]
         let channels: [ChannelPick], busNames: [Pick], colours: [String]
+        let jobs: [JobRow], jobChoices: [Pick]
+        let spilled: String?
         let configurations: [SavedOne]
         let searching: Bool, found: [Found], searchProblem: Problem?
         let problems: [Problem], noAnswer, notMade: Problem, errorList: String
@@ -45,7 +49,7 @@ final class SettingsPage {
         let m = bridge.mixer, l = bridge.layout, c = bridge.controller
         let now = saved.current, changed = saved.isChanged
         return State(
-            version: AppVersion.version, built: AppVersion.built, mixer: m.rawValue, mixerName: m.name, address: bridge.mixerAddress,
+            version: AppVersion.version, built: AppVersion.built, mixer: m.rawValue, format: bridge.format.rawValue, mixerName: m.name, address: bridge.mixerAddress,
             online: c.mixerOnline, law: c.law.rawValue, lawChoice: bridge.faderLaw?.rawValue ?? "automatic",
             midiChannel: bridge.midiChannel, midiChannelFixed: m.fixedMIDIChannel != nil,
             extender: bridge.surface.portName, extenderPorts: SurfaceMIDI.portNames(), extenderPort: bridge.extenderPort ?? "",
@@ -56,15 +60,19 @@ final class SettingsPage {
             layers: c.layers, layerHeads: c.layers.indices.map(c.layerHead), layerTitles: c.layers.indices.map(c.layerTitle), recs: (0..<MCU.strips).map(c.recTag), buses: l.buses, labels: l.labels,
             channels: m.channels.map { .init(id: $0.id, name: m.defaultName($0), mixerName: c.mixerLabels[$0.id]?.name.nonEmpty, mixerColour: c.mixerLabels[$0.id]?.colour) },
             busNames: m.buses.map { .init(id: $0.id, name: m.busName($0)) }, colours: Layout.colours,
+            jobs: Gesture.all.map { .init(key: $0.key, title: $0.title, job: l.job($0, on: m).rawValue, standard: m.standardJob($0).rawValue) },
+            jobChoices: m.jobs.map { .init(id: $0.rawValue, name: $0.title) },
+            spilled: c.spilled.map(c.name),
             configurations: saved.list.map { .init(name: $0.name, mixer: $0.mixer?.name ?? "", address: $0.address, current: $0.name == now, changed: $0.name == now && changed, leaves: saved.leavesMixer($0)) },
             searching: finder.searching, found: finder.found.map { .init(mixer: $0.model.rawValue, name: $0.name, address: $0.address) },
             searchProblem: finder.problem.map(Problem.init),
             problems: bridge.problems.values.sorted { $0.code.rawValue < $1.code.rawValue }.map(Problem.init),
             noAnswer: Problem(AppError(.pageNoAnswer)), notMade: Problem(AppError(.changeRefused)), errorList: ErrorReporter.listPage,
-            words: Words(mixer: m.mixerNote, strips: m.stripsNote(followingMixer: l.followsMixer && m == .sq), readNames: m.readNamesTitle, readNamesNote: m.readNamesNote,
+            words: Words(mixer: bridge.format.note, strips: m.stripsNote(followingMixer: l.followsMixer && m == .sq), readNames: m.readNamesTitle, readNamesNote: m.readNamesNote,
                          meters: m.metersTitle, metersNote: m.metersNote, softKeys: m.softKeysTitle, softKeysNote: MixerModel.softKeysNote,
                          keepLR: Layout.keepLRTitle, keepLRNote: l.keepLRNote, follow: Layout.followTitle,
-                         followNote: l.followsMixer && !c.followsMixer ? Layout.followWaiting : Layout.followNote),
+                         followNote: l.followsMixer && !c.followsMixer ? Layout.followWaiting : Layout.followNote,
+                         jobs: MixerModel.jobsTitle, jobsNote: m.jobsNote),
             refused: refused.map(Problem.init))
     }
 
@@ -76,6 +84,7 @@ final class SettingsPage {
         var what: String, mixer: String? = nil
         var text: String? = nil, number: Int? = nil, on: Bool? = nil
         var layer: Int? = nil, strip: Int? = nil, channel: String? = nil, name: String? = nil, colour: Int? = nil, bus: String? = nil
+        var job: String? = nil
     }
 
     /// Nil when it's done, otherwise why not, and then nothing has changed.
@@ -103,8 +112,8 @@ final class SettingsPage {
             bridge.extenderPort = t.nonEmpty
             return nil
         case "mixer":
-            guard let m = c.text.flatMap(MixerModel.init(rawValue:)) else { return no("sq or cq") }
-            bridge.mixer = m
+            guard let f = c.text.flatMap(MixerFormat.init(rawValue:)) else { return no("sq, sqrack or cq") }
+            bridge.format = f
             return nil
         default: break
         }
@@ -144,6 +153,11 @@ final class SettingsPage {
             guard m == .sq, let on = c.on else { return no("on or off, on an SQ") }
             l.followsMixer = on
         case "restore": l = l.restored(for: m)
+        case "job":
+            guard let g = c.text.flatMap(Gesture.init(key:)) else { return no("no such button") }
+            guard let j = c.job.flatMap(StripJob.init(rawValue:)), m.jobs.contains(j) else { return no("not a job for the \(m.name)") }
+            l.jobs[g.key] = j == m.standardJob(g) ? nil : j.rawValue
+        case "standardJobs": l.jobs = [:]
         case "layerName":
             guard !bridge.controller.followsMixer else { return no("these are the mixer's layers") }
             guard let i = c.layer, l.layers.indices.contains(i), let t = c.text else { return no("no such layer") }

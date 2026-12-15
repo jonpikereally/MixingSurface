@@ -21,7 +21,8 @@ trap 'kill $FAKES $TURN 2>/dev/null || true' EXIT
 python3 -I Tests/turn.py > "$CACHE/turn-$$" & TURN=$!
 until grep -q go "$CACHE/turn-$$"; do sleep 0.2; done
 rm -f "$CACHE/turn-$$"
-[[ -f Sources/Core/Version.swift ]] || ./build.sh >/dev/null
+# A copy with Version.swift but no app (as after a release) still needs the app for the probe checks.
+[[ -f Sources/Core/Version.swift && -d MixingSurface.app ]] || ./build.sh >/dev/null
 BUILD=(swiftc -target arm64-apple-macos13 -module-cache-path "$CACHE")
 # The tests keep their own files, never the app's real settings and layouts.
 export MS_FOLDER="$CACHE/mac-data"; rm -rf "$MS_FOLDER"
@@ -95,9 +96,17 @@ MS_PROBE_NATIVE_PORT=52342 "$APP" --sq-solo-test 127.0.0.1 ip45 > "$CACHE/solo.t
 [[ "$(grep SOLO "$CACHE/native-wrong.log" | tr '\n' ' ')" == "SOLO 2C 1 SOLO 2C 0 " ]] || { echo "FAIL: the solo test should send one on and one off"; exit 1; }
 [[ "$(grep SOLO "$CACHE/native-bridge.log" | tr '\n' ' ')" == "SOLO 00 1 SOLO 00 0 SOLO 01 1 SOLO 01 0 " ]] || { echo "FAIL: the app sent other solos"; exit 1; }
 echo "solo: ok"
-[[ "$(grep SELECT "$CACHE/native-bridge.log" | tr '\n' ' ')" == "SELECT 01 SELECT 04 SELECT 00 SELECT 68 SELECT 58 " ]] || { echo "FAIL: the app selected other channels: $(grep SELECT "$CACHE/native-bridge.log" | tr '\n' ' ')"; exit 1; }
+# On layer B only Ip 18 and 21 can be selected. As an SQ-Rack it moves to layer A for Ip 2; then
+# input 1, opened later, is on it, and LR and aux 1 aren't.
+[[ "$(grep SELECT "$CACHE/native-bridge.log" | tr '\n' ' ')" == "SELECT 11 SELECT 14 SELECT 01 SELECT 00 " ]] || { echo "FAIL: the app selected other channels: $(grep SELECT "$CACHE/native-bridge.log" | tr '\n' ' ')"; exit 1; }
+[[ "$(grep LAYER "$CACHE/native-bridge.log" | tr '\n' ' ')" == "LAYER 00 " ]] || { echo "FAIL: the app moved the SQ's layer: $(grep LAYER "$CACHE/native-bridge.log" | tr '\n' ' ')"; exit 1; }
+for LOG in "$CACHE"/native-*.log; do [[ "$LOG" == */native-bridge.log ]] || ! grep -q LAYER "$LOG" || { echo "FAIL: $LOG: a layer moved"; exit 1; }; done
 MS_PROBE_NATIVE_PORT=52342 "$APP" --sq-select-test 127.0.0.1 ip3 > "$CACHE/select.txt" || { cat "$CACHE/select.txt"; echo "FAIL: select test"; exit 1; }
 [[ "$(grep SELECT "$CACHE/native-wrong.log" | tr '\n' ' ')" == "SELECT 02 " ]] || { echo "FAIL: the select test should send one"; exit 1; }
+# Ip 20 is on layer B; that pretend SQ shows A, so strip 4 picks Ip 4, and Ip 20 can't be selected.
+MS_PROBE_NATIVE_PORT=52342 "$APP" --sq-select-test 127.0.0.1 ip20 > "$CACHE/select20.txt" && { cat "$CACHE/select20.txt"; echo "FAIL: Ip 20 can't be selected on layer A"; exit 1; }
+grep -q "It selected Ip 4, so it's showing layer A, and Ip 20 isn't on it" "$CACHE/select20.txt" || { cat "$CACHE/select20.txt"; echo "FAIL: the select test should say why"; exit 1; }
+[[ "$(grep SELECT "$CACHE/native-wrong.log" | tr '\n' ' ')" == "SELECT 02 SELECT 03 " ]] || { echo "FAIL: the second select test should send one"; exit 1; }
 echo "select: ok"
 sets() { grep "^SET " "$CACHE/native-$1.log" | cut -d' ' -f2- | tr '\n' ' '; }
 [[ "$(sets bridge)" == "COMP 00 1 HPF-FREQ 00 26006 LM-GAIN 00 32256 GATE 00 1 RATIO 00 22 GEQ-1 68 31232 GEQ 58 0 " ]] || { echo "FAIL: the app sent other settings: $(sets bridge)"; exit 1; }
