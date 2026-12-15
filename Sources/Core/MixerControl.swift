@@ -182,6 +182,16 @@ enum MixerControl: String, CaseIterable {
 
     /// The shapes MixPad offers, in its order. The numbers between aren't known to mean anything.
     private var shapes: [(value: Int, name: String)] { self == .lfShape ? [(0, "bell"), (6, "shelf"), (11, "HPF")] : [(0, "bell"), (7, "shelf"), (10, "LPF")] }
+    /// The display's colour for an EQ band, as MixPad draws it: LF magenta, LM cyan, HM blue, HF red.
+    var bandColour: Int? {
+        switch self {
+        case .lfGain, .lfFreq, .lfWidth, .lfShape: return 5
+        case .lmGain, .lmFreq, .lmWidth: return 6
+        case .hmGain, .hmFreq, .hmWidth: return 4
+        case .hfGain, .hfFreq, .hfWidth, .hfShape: return 1
+        default: return nil
+        }
+    }
     /// Only a bell has a width. The SQ ignores a new one while the band is a high-pass.
     func works(with set: [MixerControl: Int]) -> Bool {
         switch self {
@@ -268,7 +278,7 @@ enum MixerControl: String, CaseIterable {
             return estimated ? "~" + (r < 1.5 ? String(format: "%.2f", r) : short(r)) : short(r)
         case .width:
             guard Self.widths.indices.contains(v - 1) else { return "?" }
-            return ([1, 16, 25].contains(v) ? "" : "~") + Self.widths[v - 1]
+            return ([1, 6, 16, 25].contains(v) ? "" : "~") + Self.widths[v - 1]
         case .shape: return shapes.first { $0.value == v }?.name ?? "?"
         }
     }

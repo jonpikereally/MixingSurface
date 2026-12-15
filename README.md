@@ -83,7 +83,7 @@ Hold a strip's knob for half a second. All eight knobs then belong to that chann
 | 4 | Compressor threshold | Compressor on or off |
 | 5-8 | EQ band (LF, LM, HM, HF): gain | Frequency, then width, then shape (LF and HF only), then gain again. Hold for the whole EQ on or off. |
 
-Page 2 is the high-pass and gate, page 3 the compressor. Knob 1's ring shows which page you're on. On an SQ, opening a channel also selects it on the mixer (when it's on the layer the SQ is showing), and pressing another strip's SELECT moves the knobs to that channel.
+Page 2 is the high-pass and gate, page 3 the compressor. Display 1 shows which page you're on and how many there are (`Pg 2/3`), and that channel's SELECT flashes. The display of a knob on an EQ band takes that band's colour from MixPad: LF magenta, LM cyan, HM blue and HF red. On an SQ, opening a channel also selects it on the mixer (when it's on the layer the SQ is showing), and pressing another strip's SELECT moves the knobs to that channel.
 
 **Channel Pages** (in Settings, and on the Raspberry Pi's page) changes what's on those pages: one set for inputs, another for auxes and LR, up to 10 pages each. Choose what knobs 2 to 8 do on each page, name it, and add or remove pages. An EQ band can be one knob that steps through its settings, or a knob for each. Knob 1 always turns the pages and goes back. A page with nothing on it is skipped, and **Standard** puts back the ones described here.
 

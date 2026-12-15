@@ -53,7 +53,7 @@ final class Controller {
     /// What we just changed: snapshots may still be older than that.
     private var settingHeld: [String: TimeInterval] = [:]
     /// The channel whose settings are on the knobs. Faders and buttons don't change.
-    private(set) var opened: Channel?
+    private(set) var opened: Channel? { didSet { if opened != oldValue { blinkSince = now() } } }
     /// Which of its `pages` is on the knobs.
     private(set) var page = 0
     private var pageTurned = -TimeInterval.infinity
@@ -272,10 +272,10 @@ final class Controller {
     var needsTouch = true
 
     private(set) var layer = 0
-    private(set) var bus: Bus? { didSet { busSince = now() } }
+    private(set) var bus: Bus? { didSet { blinkSince = now() } }
     /// The channel whose sends are spilled: strip n is its send to the bus set for strip n.
     private(set) var spilled: Channel?
-    private var busSince: TimeInterval = 0
+    private var blinkSince: TimeInterval = 0
     private var blinked = false
     private(set) var mixerOnline = false
     private(set) var surfaceOnline = false
@@ -448,7 +448,7 @@ final class Controller {
             downAt = downAt.filter { $0.key.button != d.button }   // two held together do it once
             run(layout.job(Gesture(d.button, held: true), on: model), d.strip)
         }
-        if bus != nil, model.selects, blinkOn != blinked { blinked = blinkOn; repaint = true }
+        if opened != nil || bus != nil && model.selects, blinkOn != blinked { blinked = blinkOn; repaint = true }
         for (i, until) in justTurned where until <= t { justTurned[i] = nil; repaint = true }
         for (i, n) in notes where n.until <= t { notes[i] = nil; repaint = true }
         if let f = flash, f.until <= t { flash = nil; repaint = true }
@@ -675,8 +675,9 @@ final class Controller {
     }
 
     /// On an SQ a steady SELECT is the selected channel, so the one whose sends
-    /// are on the faders blinks.
-    private var blinkOn: Bool { Int((now() - busSince) * 2) % 2 == 0 }
+    /// are on the faders blinks. With a channel open its own blinks instead, on
+    /// any mixer: nothing else on the Extender says which one it is.
+    private var blinkOn: Bool { Int((now() - blinkSince) * 2) % 2 == 0 }
 
     // MARK: - One channel's settings
 
@@ -791,7 +792,9 @@ final class Controller {
         case .onOff(let l, let s):
             guard let v = set[s] else { return (nil, line(l, "?")) }
             return (v == 1 ? 11 : nil, line(l, s.text(v)))
-        case .back: return (1 + page * 10 / max(pages.count - 1, 1), "<" + name(c))     // the ring shows the page
+        case .back:                                     // the ring shows the page too; whose it is, SELECT's flashing says
+            let n = pages.count, text = "\(page + 1)/\(n)"
+            return (1 + page * 10 / max(n - 1, 1), text.count < 5 ? "Pg " + text : "Pg" + text)
         case .dynamics(let l, let s, _): labels = l; on = s; always = false
         case .detail(let l, let s, _): labels = l; on = s; always = true
         case .band(let l, _): labels = [l]; on = .eq; always = false
@@ -950,8 +953,9 @@ final class Controller {
         return (0..<MCU.strips).map { i in
             var v = StripView()
             v.rec = recLit(i)
-            let sends = bus != nil && layout.bus(i, on: model) == bus
-            v.select = sends ? !model.selects || blinkOn : selected != nil && target(i)?.channel == selected
+            let sends = opened == nil && bus != nil && layout.bus(i, on: model) == bus
+            if let opened, target(i)?.channel == opened { v.select = blinkOn }
+            else { v.select = sends ? !model.selects || blinkOn : selected != nil && target(i)?.channel == selected }
             v.solo = softKeyDown[i] || target(i).map { solos.contains($0.channel.id) } ?? false
             if let t = target(i) {
                 v.top = name(t.channel)
@@ -974,7 +978,11 @@ final class Controller {
             if mixerOnline, let c = opened {
                 let o = openedView(i, c)
                 v.ring = o.ring
-                if !touched[i] { v.bottom = o.text }    // a touched fader still shows its level
+                if !touched[i] {                        // a touched fader still shows its level
+                    v.bottom = o.text
+                    if let band = turns(i)?.bandColour { v.colour = band }
+                    else if target(i) == nil, !o.text.isEmpty { v.colour = 7 }      // an empty strip's display is off
+                }
             }
             if let message { v.bottom = message[i] }
             if let question, mixerOnline {

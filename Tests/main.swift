@@ -498,6 +498,9 @@ do {    // selecting on the mixer
     press(7); check(r.c.opened == .lr && r.c.pageInfo?.title == "compressor" && r.c.page == 1, "and to LR's, which is on another page")
     press(2); same(r.c.opened, .lr, "a channel whose settings aren't known is only selected"); same(asked.last, .input(3), "on the mixer")
     r.c.selectionHeard(.input(1)); same(r.c.opened, .lr, "the mixer's own Sel keys don't move the knobs")
+    var both: Set<[Int]> = []; for _ in 0..<24 { r.run(0.05); both.insert(lit()) }
+    same(both, [[0], [0, 7]], "the open channel's SELECT blinks, and the one selected on the mixer stays on")
+    r.surface = []; r.run(2); check((3...5).contains(r.surface.filter { $0.0 == "e7" }.count), "on the Extender too, twice a second: \(r.surface.filter { $0.0 == "e7" }.count)")
     asked = []; r.c.handle(.select(0, true)); r.c.mixerDisconnected(); r.c.handle(.select(0, false)); press(0)
     check(asked.isEmpty && r.c.selected == nil, "nothing is selected while the mixer is away")
 
@@ -749,7 +752,7 @@ do {    // one channel's settings on the knobs
     press(0, hold: 0.7); check(r.c.opened == .input(1) && r.sets.count == 0, "holding a knob opens its channel and leaves the pan alone")
     same(r.c.views().map(\.bottom), ["Ip 1   ", "open.  ", "Knob 1:", "turn = ", "pages, ", "press =", "back   ", "       "], "and says how it works, a word or two on each display")
     r.run(3)
-    same(r.c.views().map(\.bottom), ["<Ip 1", "HPF 130", "Gate --", "Comp -6", "LF -2.2", "LM -3.1", "HM    0", "HF    0"], "its settings are on the displays")
+    same(r.c.views().map(\.bottom), ["Pg 1/3", "HPF 130", "Gate --", "Comp -6", "LF -2.2", "LM -3.1", "HM    0", "HF    0"], "its settings are on the displays")
     let v = r.c.views()
     check(v[0].ring == 1 && v[1].ring == 5 && v[2].ring == nil && v[6].ring == 6, "what's on is lit, where it's set")
     same(v[0].top, r.c.name(.input(1)), "the strips keep their names")
@@ -777,7 +780,7 @@ do {    // one channel's settings on the knobs
     r.c.handle(.knob(0, 1)); same(r.c.page, 1, "and not two in one flick")
     check(said(r.c) == "Page 2 of 3: high- pass and gate" && sent.last?.0 == .lmWidth, "says which, and sends nothing")
     r.run(3)
-    same(r.c.views().map(\.bottom), ["<Ip 1", "HPF 130", "Slp  12", "Gate --", "Dep  20", "A 150us", "H 150ms", "R 200ms"], "high-pass and gate, as the mixer has them")
+    same(r.c.views().map(\.bottom), ["Pg 2/3", "HPF 130", "Slp  12", "Gate --", "Dep  20", "A 150us", "H 150ms", "R 200ms"], "high-pass and gate, as the mixer has them")
     check(r.c.views()[0].ring == 6 && r.c.views()[4].ring == nil, "the gate is off, so its knobs are dark")
     r.c.handle(.knob(2, 1)); check(sent.last?.0 == .hpfSlope && sent.last?.2 == 2, "slope"); same(shown(2), "Slp  18", "in dB an octave")
     r.c.handle(.knob(5, 1)); check(sent.last?.0 == .gateAttack, "gate attack"); same(shown(5), "A 165us", "a tenth longer per click")
@@ -785,7 +788,7 @@ do {    // one channel's settings on the knobs
     var quiet = sent.count; press(5); press(5, hold: 0.7); same(sent.count, quiet, "pressing a knob that's only a value does nothing"); check(r.c.opened != nil, "and stays open")
     press(3); check(sent.last?.0 == .gate && sent.last?.2 == 1 && r.c.views()[4].ring != nil, "the gate's switch works here too"); press(3)
     r.c.handle(.knob(0, 1)); r.run(3)
-    same(r.c.views().map(\.bottom), ["<Ip 1", "Comp -6", "Ratio 3", "A 4.6ms", "R 184ms", "Gain  0", "", ""], "the compressor")
+    same(r.c.views().map(\.bottom), ["Pg 3/3", "Comp -6", "Ratio 3", "A 4.6ms", "R 184ms", "Gain  0", "", ""], "the compressor")
     r.c.handle(.knob(2, 1)); check(sent.last?.0 == .compRatio && sent.last?.2 == 21, "ratio"); same(shown(2), "Ra ~3.2", "a step nobody has written down says so")
     quiet = sent.count; r.c.handle(.knob(7, 3)); press(7); same(sent.count, quiet, "knobs with nothing on them do nothing")
     r.c.handle(.knob(0, 1)); same(r.c.page, 2, "there's no page 4")
@@ -863,7 +866,7 @@ do {    // an aux or LR on the knobs
     func bottoms() -> [String] { r.c.views().map(\.bottom) }
     func next() { r.c.handle(.knob(0, 1)); r.run(3) }
     r.run(1); press(7, hold: 0.7); check(r.c.opened == .lr, "holding LR's knob opens it"); r.run(3); r.sets = []
-    same(bottoms(), ["<LR", "GEQ  on", "", "Comp --", "LF    0", "LM    0", "HM    0", "HF    0"], "LR's main settings")
+    same(bottoms(), ["Pg 1/6", "GEQ  on", "", "Comp --", "LF    0", "LM    0", "HM    0", "HF    0"], "LR's main settings")
     press(1); check(sent.last?.0 == .geq && sent.last?.1 == .lr && sent.last?.2 == 0, "knob 2 switches the graphic EQ"); same(bottoms()[1], "GEQ off", "and says so")
     check(r.c.views()[1].ring == nil, "dark when off"); press(1)
     var quiet = sent.count; r.c.handle(.knob(1, 3)); press(2); r.c.handle(.knob(2, 3)); same(sent.count, quiet, "a switch doesn't turn, and knob 3 does nothing here")
@@ -873,15 +876,15 @@ do {    // an aux or LR on the knobs
     for _ in 0..<3 { press(4) }; same(bottoms()[4], "LF   --", "which has no width"); quiet = sent.count
     r.c.handle(.knob(4, 2)); check(sent.count == quiet && said(r.c) == "Only a bell has a width: press for shape", "so turning it sends nothing and says why"); press(4)
     r.c.handle(.knob(4, -9)); same(sent.last?.2, 0, "and back to a bell")
-    next(); same(Array(bottoms().prefix(6)), ["<LR", "Comp --", "Ratio 3", "A 4.6ms", "R 184ms", "Gain  0"], "LR's compressor")
+    next(); same(Array(bottoms().prefix(6)), ["Pg 2/6", "Comp --", "Ratio 3", "A 4.6ms", "R 184ms", "Gain  0"], "LR's compressor")
     press(1); check(sent.last?.0 == .comp && sent.last?.2 == 1, "which can be switched"); press(1)
     r.c.handle(.knob(0, 1)); check(said(r.c) == "Page 3 of 6: graphic EQ, 31 to 125", "then the graphic EQ"); r.run(3)
-    same(bottoms(), ["<LR", "31 +0.1", "40    0", "50    0", "63    0", "80    0", "100   0", "125   0"], "its first seven bands")
+    same(bottoms(), ["Pg 3/6", "31 +0.1", "40    0", "50    0", "63    0", "80    0", "100   0", "125   0"], "its first seven bands")
     r.c.handle(.knob(7, -3)); check(sent.last?.0 == .g125 && sent.last?.2 == MixerControl.raw(dB: -3), "a whole dB per click"); same(bottoms()[7], "125  -3", "shown")
     r.c.handle(.knob(7, -99)); same(sent.last?.2, 29696, "down to -12"); same(bottoms()[7], "125 -12", "which still fits")
     quiet = sent.count; press(7); press(7, hold: 0.7); same(sent.count, quiet, "pressing a band does nothing, so a cut can't be undone by accident")
     next(); next(); same(bottoms()[7], "3k1 -11", "a setting between steps is rounded"); next()
-    same(bottoms(), ["<LR", "4k    0", "5k    0", "6k3   0", "8k    0", "10k   0", "12k   0", "16k   0"], "and the last")
+    same(bottoms(), ["Pg 6/6", "4k    0", "5k    0", "6k3   0", "8k    0", "10k   0", "12k   0", "16k   0"], "and the last")
     check(r.c.views()[0].ring == 11 && r.c.views()[1].ring == 6, "page 6 of 6, and flat is in the middle")
     r.c.handle(.knob(0, 1)); same(r.c.page, 5, "there's no page 7")
     press(0); check(r.c.opened == nil && r.sets.isEmpty, "and back, without touching a pan")
@@ -973,14 +976,16 @@ do {    // a CQ's own protocol, and an input of it on the knobs
     var state = Dictionary(uniqueKeysWithValues: MixerControl.list(for: .input(1), on: .cq).map { ($0, $0.range.lowerBound) })
     for (c, v) in [(.hpf, 1), (.hpfFreq, 0x5396), (.gateThreshold, 0x6200), (.compThreshold, 0x7A00), (.lfGain, 0x8000), (.lfFreq, 0x4797), (.lfWidth, 16), (.eq, 1)] as [(MixerControl, Int)] { state[c] = v }
     r.c.settingsRead(["ip1": state, "lr": state.filter { MixerControl.list(for: .lr, on: .cq).contains($0.key) }, "aux1": state]); press(0, hold: 0.7); check(r.c.opened == .input(1), "CQ: holding the knob opens an input"); r.run(3)
-    same(Array(bottoms().prefix(5)), ["<Ip 1", "HPF 100", "Gate --", "Comp --", "LF    0"], "CQ: its settings")
+    same(Array(bottoms().prefix(5)), ["Pg 1/3", "HPF 100", "Gate --", "Comp --", "LF    0"], "CQ: its settings")
     press(4); same(bottoms()[4], "LF 63Hz", "CQ: a press moves on to frequency"); press(4); same(bottoms()[4], "LF ~0.5".replacingOccurrences(of: "~", with: " "), "CQ: then width")
     press(4); same(bottoms()[4], "LF bell", "CQ: then shape"); press(4); same(bottoms()[4], "LF    0", "CQ: then back to gain"); r.c.handle(.knob(4, -2)); check(set.last?.0 == .lfGain && set.last?.2 == 0x7F00, "CQ: turning it sends")
     press(4, hold: 0.7); check(set.last?.0 == .eq && set.last?.2 == 0, "CQ: holding it switches the EQ"); r.run(3); let n = set.count
     r.c.handle(.knob(0, 1)); r.run(3); same(bottoms()[2], "", "CQ: no slope on page 2"); r.c.handle(.knob(2, 3)); press(2); same(set.count, n, "CQ: so its knob does nothing")
     same(bottoms()[4], "Dep   0", "CQ: the rest of the gate is there")
     press(0); r.run(0.2); press(7, hold: 0.7); check(r.c.opened == .lr, "CQ: LR opens"); r.run(3)
-    same(bottoms(), ["<LR", "", "", "Comp --", "LF    0", "LM  -15", "HM  -15", "HF  -15"], "CQ: LR has a compressor and EQ, and no graphic EQ yet")
+    same(bottoms(), ["Pg 1/2", "", "", "Comp --", "LF    0", "LM  -15", "HM  -15", "HF  -15"], "CQ: LR has a compressor and EQ, and no graphic EQ yet")
+    var blinks: Set<Bool> = []; for _ in 0..<24 { r.run(0.05); blinks.insert(r.c.views()[7].select) }
+    same(blinks, [true, false], "CQ: its SELECT blinks while it's open")
     r.c.handle(.knob(0, 1)); check(said(r.c) == "Page 2 of 2: compr- essor" && r.c.views()[0].ring == 11, "CQ: on two pages"); r.run(0.5); r.c.handle(.knob(0, 1)); same(r.c.page, 1, "CQ: and no more")
     press(0); r.c.handle(.select(0, true)); r.run(3); press(7, hold: 0.7); check(r.c.opened == .aux(1), "CQ: output 1 opens"); r.run(3)
     let m = set.count; press(3); check(set.count == m && said(r.c) == "Aux comp locked: may limit in-ears", "CQ: its compressor is locked too"); press(0); r.c.handle(.select(0, true))
@@ -1124,6 +1129,13 @@ do {    // Channel Pages: what's on the knobs of an open channel, as chosen in S
     same(tidy.pages["input"]?.first, ChannelPage(name: "Mypage", knobs: ["comp", "", "", "", "", "", ""]), "pages: without what an input hasn't got, and always 7 knobs")
     same(try? JSONDecoder().decode(Layout.self, from: Data(#"{"layers":[],"buses":[]}"#.utf8)).pages, [:], "pages: a layout from before has none")
 
+    for (band, colour) in [("lf", 5), ("lm", 6), ("hm", 4), ("hf", 1)] {
+        let its = MixerControl.allCases.filter { $0.rawValue.hasPrefix(band) }
+        check(its.count >= 3 && its.allSatisfy { $0.bandColour == colour }, "colours: all of \(band.uppercased())'s settings are \(Layout.colours[colour])")
+    }
+    check(MixerControl.allCases.filter { $0.bandColour != nil }.count == 14, "colours: and nothing else's")
+    same(MixerControl.hmWidth.text(6), "1", "a width seen in MixPad has no ~")
+
     // On the Extender
     let r = Rig(); r.up()
     var sent: [(MixerControl, Channel, Int)] = []
@@ -1139,11 +1151,16 @@ do {    // Channel Pages: what's on the knobs of an open channel, as chosen in S
     func bottoms() -> [String] { r.c.views().map { $0.bottom.trimmingCharacters(in: .whitespaces) } }
     func page(_ name: String, _ k: [String]) -> ChannelPage { .init(name: name, knobs: k + Array(repeating: "", count: 7 - k.count)) }
     r.c.handle(.knobPress(0, true)); r.run(0.6); r.c.handle(.knobPress(0, false)); r.run(4); same(r.c.opened, .input(1), "pages: Ip 1 open")
+    func colours() -> [Int] { r.c.views().map(\.colour) }
+    same(colours(), [7, 7, 7, 7, 5, 6, 4, 1], "colours: the EQ knobs' displays are their bands'")
+    r.c.handle(.touch(4, true)); same(colours()[4], 7, "colours: a touched fader's display is its channel's again"); r.c.handle(.touch(4, false)); r.run(3); same(colours()[4], 5, "colours: and back")
     r.c.handle(.knob(0, 1)); r.run(0.5); r.c.handle(.knob(0, 1)); r.run(4); same(r.c.pageInfo?.title, "compressor", "pages: on its third page")
     r.c.layout.setPages([page("my EQ", ["lfGain", "lfFreq", "lfWidth", "hfFreq", "eq", "", "gateAttack"]), page("unused", []), page("both", ["gateAttack", "compAttack", "gateRelease", "compRelease", "comp"])], .input, on: .sq)
     same(r.c.opened, .input(1), "pages: changing them in Settings leaves the channel open"); same(r.c.pageInfo?.count, 2, "pages: a page with nothing on it is skipped"); same(r.c.pageInfo?.title, "both", "pages: on the last there is")
-    same(bottoms().map { String($0.prefix(2)) }, ["<I", "GA", "CA", "GR", "CR", "Cm", "", ""], "pages: the gate's and compressor's attack can be told apart on one page")
+    same(bottoms().map { String($0.prefix(2)) }, ["Pg", "GA", "CA", "GR", "CR", "Cm", "", ""], "pages: the gate's and compressor's attack can be told apart on one page")
+    same(colours(), Array(repeating: 7, count: 8), "colours: none on a page without EQ")
     r.c.handle(.knob(0, -1)); r.run(4); same(r.c.pageInfo?.title, "my EQ", "pages: knob 1 still turns them")
+    same(colours(), [7, 5, 5, 5, 1, 7, 7, 7], "colours: single EQ settings have their band's too, but not the EQ's switch")
     check(bottoms()[1].hasPrefix("LF") && bottoms()[1].hasSuffix("-15"), "pages: LF gain on knob 2: \(bottoms()[1])"); check(bottoms()[2].hasPrefix("LF") && bottoms()[2].hasSuffix("Hz"), "pages: and its frequency on knob 3: \(bottoms()[2])")
     same(bottoms()[5], "EQ   on", "pages: the EQ's switch"); same(bottoms()[6], "", "pages: nothing on knob 7"); same(bottoms()[7], "A  50us", "pages: the usual label when there's only one")
     r.c.handle(.knob(1, 2)); same(sent.last?.0, .lfGain, "pages: turning knob 2 sets LF gain"); r.c.handle(.knob(2, 1)); same(sent.last?.0, .lfFreq, "pages: knob 3 its frequency")
@@ -1152,6 +1169,16 @@ do {    // Channel Pages: what's on the knobs of an open channel, as chosen in S
     r.run(3); let m = sent.count; r.c.handle(.knob(6, 3)); r.c.handle(.knobPress(6, true)); r.c.handle(.knobPress(6, false)); same(sent.count, m, "pages: an empty knob does nothing")
     r.c.handle(.select(7, true)); r.c.handle(.select(7, false)); r.run(4); same(r.c.opened, .lr, "pages: SELECT moves to LR"); same(r.c.pageInfo?.count, 6, "pages: which has its own")
     r.c.handle(.knobPress(0, true)); r.c.handle(.knobPress(0, false)); same(r.c.opened, nil, "pages: knob 1 goes back")
+    same(colours(), Array(repeating: 7, count: 8), "colours: and the channels' own are back")
+    r.c.layout.layers[0].strips[1] = ""; r.run(1); same(colours()[1], 0, "colours: an empty strip's display is off")
+    r.c.layout.setPages([page("x", ["hpf", "lfGain"])], .input, on: .sq)
+    r.c.handle(.knobPress(0, true)); r.run(0.6); r.c.handle(.knobPress(0, false)); r.run(4); same(colours()[1], 7, "colours: but lit while its knob does something"); same(colours()[2], 5, "colours: LF")
+    r.c.handle(.knobPress(0, true)); r.c.handle(.knobPress(0, false))
+    r.c.layout.setPages((1...10).map { page("p\($0)", ["hpf"]) }, .input, on: .sq)
+    r.c.handle(.knobPress(0, true)); r.run(0.6); r.c.handle(.knobPress(0, false)); r.run(4); same(bottoms()[0], "Pg 1/10", "pages: which one of ten")
+    for _ in 1...9 { r.c.handle(.knob(0, 1)); r.run(0.5) }
+    r.run(4); same(bottoms()[0], "Pg10/10", "pages: and the last, in the display's 7 characters")
+    r.c.handle(.knobPress(0, true)); r.c.handle(.knobPress(0, false))
     r.c.layout.setPages([page("a", []), page("b", [])], .input, on: .sq)
     r.c.handle(.knobPress(0, true)); r.run(0.6); r.c.handle(.knobPress(0, false)); r.run(4); check(r.c.opened == .input(1) && r.c.pageInfo?.title == "nothing chosen", "pages: with nothing on any page it still opens")
     r.c.handle(.knobPress(0, true)); r.c.handle(.knobPress(0, false)); same(r.c.opened, nil, "pages: and closes")
