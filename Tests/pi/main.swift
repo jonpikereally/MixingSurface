@@ -113,7 +113,9 @@ do {
     check(b.object(forKey: "mixerAddress") == nil && b.string(forKey: "mixerAddress-cq") == "10.0.0.5", "settings: under the same names as on the Mac")
     same(b.change(["sqRack=on"]), nil, "settings: an SQ-Rack"); SafeFile.finish(); check(Bridge(FileSettings()).sqRack, "settings: read back")
     same(b.change(["sqRack=off"]), nil, "settings: not one"); SafeFile.finish()
-    for bad in ["mixer=x32", "mixerAddress=10.0.0", "midiChannel=17", "faderLaw=log", "showsMeters=maybe", "volume=11", "mixer", "sqRack=yes", "mixer=sqrack"] {
+    same(b.change(["needsTouch=off"]), nil, "settings: faders without touch"); SafeFile.finish(); check(!Bridge(FileSettings()).needsTouch, "settings: read back")
+    same(b.change(["needsTouch=on"]), nil, "settings: with touch"); SafeFile.finish(); check(Bridge(FileSettings()).needsTouch, "settings: read back too")
+    for bad in ["needsTouch=no", "mixer=x32", "mixerAddress=10.0.0", "midiChannel=17", "faderLaw=log", "showsMeters=maybe", "volume=11", "mixer", "sqRack=yes", "mixer=sqrack"] {
         check(b.change(["midiChannel=9", bad]) != nil, "settings: \(bad) is refused")
     }
     SafeFile.finish()
@@ -179,6 +181,9 @@ do {
     same(sq("midiChannel") { $0.number = 16 }, nil, "page: MIDI channel"); same(b.midiChannel, 16, "page: MIDI channel 16")
     same(sq("faderLaw") { $0.text = "audio" }, nil, "page: fader law"); same(b.faderLaw, .audio, "page: audio taper")
     same(sq("faderLaw") { $0.text = "automatic" }, nil, "page: fader law back"); same(b.faderLaw, nil, "page: automatic")
+    check(page.state().needsTouch && b.controller.needsTouch, "page: faders need a touch at first")
+    same(sq("needsTouch") { $0.on = false }, nil, "page: faders without touch"); check(!page.state().needsTouch && !b.controller.needsTouch, "page: at once")
+    same(sq("needsTouch") { _ in }, .changeRefused, "page: on or off"); _ = sq("needsTouch") { $0.on = true }
     same(sq("showsMeters") { $0.on = false }, nil, "page: meters"); check(!b.showsMeters, "page: meters off")
     same(sq("softKeys") { $0.on = true }, nil, "page: SoftKeys"); check(b.layout.soloPressesSoftKeys, "page: SoftKeys on")
     same(sq("keepLR") { $0.on = false; $0.number = 0 }, nil, "page: strip 8 free"); check(!b.layout.keepLROnStrip8 && b.layout.layers[0].strips[2] == "ip9", "page: my layers stay")

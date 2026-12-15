@@ -1,2 +1,1 @@
-• With a channel open, display 1 shows which page you're on and how many there are, such as Pg 2/3, instead of the channel's name. The open channel's SELECT button flashes, on every mixer.
-• EQ knobs' displays take their band's colour from MixPad: LF magenta, LM cyan, HM blue, HF red.
+• New setting, Require touch to move faders. Turn it off if a fader moves but springs back without changing the mixer, because the Extender doesn't sense your finger on it. Every fader then changes its level whenever it moves, so a bump does too.

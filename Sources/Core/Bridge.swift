@@ -89,6 +89,13 @@ final class Bridge {
         get { settings.string(forKey: "extenderPort") }
         set { settings.set(newValue, forKey: "extenderPort"); surface.exactName = newValue }
     }
+    /// Off: a fader moves its level even if the Extender doesn't feel a finger on it.
+    var needsTouch: Bool {
+        get { settings.object(forKey: "needsTouch") as? Bool ?? true }
+        set { settings.set(newValue, forKey: "needsTouch"); controller.needsTouch = newValue; onChange() }
+    }
+    static let needsTouchTitle = "Require touch to move faders"
+    static let needsTouchNote = "Turn this off if a fader springs back because the Extender doesn't sense your finger on it. Every fader then moves its level whenever it moves, so a bump does too."
     /// The Extender is at `extenderAddress` on the network, instead of on a MIDI port.
     var extenderOnNetwork: Bool {
         get { settings.object(forKey: "extenderOnNetwork") as? Bool ?? false }
@@ -353,6 +360,7 @@ final class Bridge {
         let l = layout(of: mixer)
         controller.midiChannel = midiChannel
         controller.lawChoice = faderLaw
+        controller.needsTouch = needsTouch
         controller.use(mixer, layout: l)
         controller.sqIsRack = mixer == .sq && sqRack
     }

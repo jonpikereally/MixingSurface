@@ -269,6 +269,48 @@ for law in [FaderLaw.linear, .audio] {    // the Extender drives a fader back to
     check(r.motors(0).last.map { abs($0 - next) <= 64 } ?? false, "\(law): told its place on a new layer even when it's already there")
 }
 
+do {    // an Extender whose touch sensors fail: faders that work without one
+    let r = Rig(); r.up(); r.run(3)
+    let two = Channel.input(2).level, zero = Levels.raw(db: 0, law: .linear), at0 = Levels.position(raw: zero, law: .linear)
+    r.change(two, zero); r.run(2); r.sets = []; r.surface = []
+    func slide(_ i: Int, _ stops: [Int], every: TimeInterval = 0.05) { for p in stops { r.c.handle(.fader(i, p)); r.run(every) } }
+    func near(_ a: Int?, _ b: Int) -> Bool { a.map { abs($0 - b) <= 64 } ?? false }
+    slide(1, [11000, 9000, 7000, 5000]); r.run(2)
+    check(r.sets.isEmpty && r.value(two) == zero && near(r.motors(1).last, at0), "touch: needed, so a fader nobody is felt moving changes nothing and goes back")
+    r.c.needsTouch = false; r.run(1); r.sets = []; r.surface = []
+    slide(1, [11000, 9000, 7000, 5000])
+    check(r.motors(1).isEmpty, "touch: not needed: its motor stays still while it moves"); r.run(2)
+    check(near(Levels.position(raw: r.value(two), law: .linear), 5000) && near(r.motors(1).last, 5000), "touch: the level follows, and the fader stays where it's left")
+    check(r.sets.allSatisfy { $0.0 == two }, "touch: and nothing else moves")
+    slide(1, [6000, 8000]); r.run(0.45); slide(1, [9000]); r.run(0.6); slide(1, [10000]); r.run(2)
+    check(near(Levels.position(raw: r.value(two), law: .linear), 10000), "touch: moves with short rests between them all count")
+    r.sets = []; slide(1, [10040, 9960, 10080]); r.run(2); check(r.sets.isEmpty, "touch: a shiver isn't a move")
+    r.change(two, zero); r.sets = []
+    slide(1, [at0 - 3000, at0 - 1500, at0]); r.run(2); check(r.sets.isEmpty && r.value(two) == zero, "touch: a motor that reports its own move changes nothing")
+
+    // A hand on it while the layer changes: the channel that lands there keeps its level.
+    let nine = Channel.input(9).level; r.change(nine, 0); r.sets = []
+    slide(1, [12000, 11500]); r.c.handle(.rec(1, true)); r.sets = []
+    slide(1, [11400, 11300, 11200]); r.run(0.45); slide(1, [11100, 11000, 10900], every: 0.3); check(r.sets.isEmpty, "touch: a hand that stays on it moves nothing on the new layer")
+    r.surface = []; r.run(3); check(r.value(nine) == 0 && near(r.motors(1).last, 0), "touch: and the fader goes to that channel's level")
+    slide(1, [3000, 6000]); r.run(2); check(near(Levels.position(raw: r.value(nine), law: .linear), 6000), "touch: then it moves it")
+    r.c.handle(.rec(0, true)); r.run(0.2); r.sets = []
+    slide(1, [4000, 3000, 2000], every: 0.35); check(r.sets.isEmpty, "touch: grabbed while the motor is on its way, it waits until it's let go"); r.run(3)
+
+    // Felt fingers work as always, and a lost packet that lets go of one no longer matters.
+    r.change(two, zero); r.run(1)
+    r.c.handle(.touch(1, true)); slide(1, [9000]); r.c.handle(.touch(1, false)); slide(1, [7000, 5000]); r.run(2)
+    check(near(Levels.position(raw: r.value(two), law: .linear), 5000), "touch: let go of halfway through a move, the rest still counts")
+    slide(1, [8000]); r.c.needsTouch = true; r.sets = []; slide(1, [9000]); r.run(2); check(r.sets.isEmpty && near(r.motors(1).last, 8000), "touch: needed again at once when it's turned on")
+    r.c.needsTouch = false; r.run(2)
+
+    // Nothing is sent when either end has just come back.
+    r.sets = []; r.c.surfaceDisconnected(); r.c.surfaceConnected(); r.run(1.5); slide(1, [0, 16380, 200]); r.run(4)
+    check(r.sets.isEmpty && near(r.motors(1).last, 8000), "touch: where an Extender says its faders are as it joins changes nothing")
+    r.c.mixerDisconnected(); slide(1, [3000, 1000]); r.run(1); r.sets = []; r.c.mixerConnected(); r.run(4)
+    check(r.sets.isEmpty && near(Levels.position(raw: r.value(two), law: .linear), 8000) && near(r.motors(1).last, 8000), "touch: nor one moved while the mixer was away")
+}
+
 do {    // stereo pairs on an SQ: one strip each
     let rights: Set<Int> = [6, 18, 20, 22, 24, 28, 42, 44, 46, 48]
     func ids(_ n: ClosedRange<Int>, without: [Int] = []) -> [String] { n.filter { !without.contains($0) }.map { "ip\($0)" } }
@@ -1182,6 +1224,12 @@ do {    // Channel Pages: what's on the knobs of an open channel, as chosen in S
     r.c.layout.setPages([page("a", []), page("b", [])], .input, on: .sq)
     r.c.handle(.knobPress(0, true)); r.run(0.6); r.c.handle(.knobPress(0, false)); r.run(4); check(r.c.opened == .input(1) && r.c.pageInfo?.title == "nothing chosen", "pages: with nothing on any page it still opens")
     r.c.handle(.knobPress(0, true)); r.c.handle(.knobPress(0, false)); same(r.c.opened, nil, "pages: and closes")
+}
+do {    // Require touch to move faders: this Extender's setting, not a configuration's
+    let s = MemoryStore(), b = Bridge(s)
+    check(b.needsTouch, "touch: needed unless it's turned off"); b.needsTouch = false
+    check(!b.controller.needsTouch && s.values["needsTouch"] as? Bool == false, "touch: the setting is kept, and used at once")
+    let again = Bridge(s); again.start(); check(!again.controller.needsTouch, "touch: and after starting again"); again.mixer = .cq; check(!again.controller.needsTouch, "touch: on another mixer too"); again.stop()
 }
 do {    // opening the Virtual Extender Surface when the app starts: this Mac's setting, not a configuration's
     let s = MemoryStore(), b = Bridge(s)

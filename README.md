@@ -52,6 +52,8 @@ Each of the 8 layers has 8 strips: any input, group, FX return, LR, aux, FX send
 
 To change the app's own layers, choose **Edit Layers…** under Layer in the menu. **Edit Faders Control…**, under Faders Control, is where you pick each strip's sends bus.
 
+**If a fader moves but springs back without changing the mixer,** the Extender isn't sensing your finger on it. Turn off **Require touch to move faders** in Settings (or on the Raspberry Pi's page). Every fader then changes its level whenever it moves, so a bump does too. Moves are still ignored for a moment after the app has moved that fader itself, such as on a new layer. Try it with the PA down first.
+
 **Buttons and Knobs** (in Settings, and on the Raspberry Pi's page) change what pressing and holding SELECT, a knob and REC do; the table above is the standard. Each can select the channel, put the strip's sends bus on the faders, spill the channel's sends, centre the pan, open the channel's settings, pick the layer, or nothing. When holding a button does something, its press happens as you let go; otherwise straight away. MUTE, SOLO, the faders and turning a knob don't change. The menu's Layer and Faders Control say which button does them now.
 
 **Spilling a channel's sends** puts its send to each strip's sends bus on the faders: strip 3 is its send to strip 3's bus, named and metered as that bus, with SOLO listening to it. The knob pans the send to a stereo aux. MUTE does nothing then, so nobody's mix is cut by accident. Spill again, pick a layer or choose Main Mix to go back. On an SQ it selects the channel too. It's also under Faders Control in the menu, for the channel selected on the SQ.
@@ -114,7 +116,7 @@ A lit ring means on and shows where it's set; `--` means off. Faders, MUTE and S
 ## Safety
 
 - The mixer is always right. Connecting, changing layer or picking a bus never sends a level.
-- A fader sends only while a finger is on it, and only after the mixer has said where that level is.
+- A fader sends only while a finger is on it, and only after the mixer has said where that level is. (With Require touch to move faders off, it sends whenever it moves.)
 - If a strip changes job under your finger, lift it before it controls the new channel.
 
 ## Limits

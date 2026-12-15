@@ -98,6 +98,8 @@ static let html = #"""
   <section id="tools" aria-labelledby="tools-h">
     <h2 id="tools-h">Extender and connection</h2>
     <div class="row tall"><label for="port">Extender port</label><select id="port"></select></div>
+    <label class="switch"><input type="checkbox" id="needs-touch"><span id="needs-touch-t"></span></label>
+    <p class="note" id="needs-touch-note"></p>
     <button id="reconnect" type="button" class="wide">Reconnect</button>
     <p class="note">Reopens the connections to the mixer and the Extender. No levels are sent to the mixer.</p>
     <button id="resend" type="button" class="wide">Resend everything to the Extender</button>
@@ -408,6 +410,7 @@ function show() {
   const ports = [...new Set([...s.extenderPorts, ...(s.extenderPort ? [s.extenderPort] : [])])];
   if (!busy($('port'))) redo('port', ports, () => options([['', 'Automatic'], ...ports.map(p => [p, p])]));
   put('port', s.extenderPort);
+  tick('needs-touch', s.needsTouch, s.words.needsTouch, s.words.needsTouchNote);
   $('version').textContent = `MixingSurface ${s.version}, built ${s.built}`;
   $('error-list').href = s.errorList;
 }
@@ -550,6 +553,7 @@ $('port').onchange = e => { e.target.blur(); set('extenderPort', { text: e.targe
 $('layer-name').onkeydown = e => { if (e.key === 'Enter') e.target.blur() };
 $('layer-name').onchange = e => set('layerName', { layer, text: e.target.value });
 $('names').onchange = e => set('readsNames', { on: e.target.checked });
+$('needs-touch').onchange = e => set('needsTouch', { on: e.target.checked });
 $('meters').onchange = e => set('showsMeters', { on: e.target.checked });
 $('soft-keys').onchange = e => set('softKeys', { on: e.target.checked });
 $('keep-lr').onchange = async e => {

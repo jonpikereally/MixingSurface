@@ -268,8 +268,19 @@ final class Controller {
     var midiChannel = 1 { didSet { reader = NRPNReader(channel: midiChannel) } }
     /// Nil works it out from what the mixer sends.
     var lawChoice: FaderLaw? { didSet { updateLaw(); paint() } }
-    /// Ignore fader messages from a fader nobody is touching.
-    var needsTouch = true
+    /// Ignore fader messages from a fader nobody is touching. Off is for an Extender
+    /// whose touch sensors fail: then a fader that moves by itself counts as touched
+    /// until it has been still for a moment. The Extender doesn't report the moves
+    /// its own motors make, so a move is a hand, or a bump.
+    var needsTouch = true { didSet { if needsTouch { for i in loose.keys.sorted() { handle(.touch(i, false)) } } } }
+    /// The faders that count as touched only because they moved, and when they last did.
+    private var loose: [Int: TimeInterval] = [:]
+    /// Where each fader was last said to be, by the Extender or to it.
+    private var seat: [Int?] = Array(repeating: nil, count: MCU.strips)
+    /// Until then a move nobody is felt making is ignored: the motor may be pushing
+    /// against a hand, which must not set the level of the channel that just landed there.
+    private var motorUntil = Array(repeating: -TimeInterval.infinity, count: MCU.strips)
+    static let looseRest: TimeInterval = 0.4, motorTime: TimeInterval = 0.7, looseStart = 100
 
     private(set) var layer = 0
     private(set) var bus: Bus? { didSet { blinkSince = now() } }
@@ -436,6 +447,7 @@ final class Controller {
             if !done.isEmpty { toAsk = done.sorted() + toAsk.filter { !done.contains($0) } }
             if t >= nextRefresh, toAsk.isEmpty { askVisible() } else { askSome() }
         }
+        for (i, last) in loose where t - last >= Self.looseRest { handle(.touch(i, false)) }
         for (i, when) in snapBack where when <= t {
             snapBack[i] = nil
             if !touched[i] { painter.moved(i, to: nil); repaint = true }
@@ -484,7 +496,9 @@ final class Controller {
         surfaceParser.reset()
         painter.forget()
         touched = Array(repeating: false, count: MCU.strips)
-        mustLift = touched
+        mustLift = touched; loose = [:]
+        seat = Array(repeating: nil, count: MCU.strips)
+        motorUntil = Array(repeating: now() + 2, count: MCU.strips)     // it may still be finding its feet
         paint(); onChange()
     }
 
@@ -493,7 +507,7 @@ final class Controller {
         releaseSoftKeys()
         opened = nil; knobDown = [:]; downAt = [:]; asking = nil; recDown = []
         touched = Array(repeating: false, count: MCU.strips)
-        mustLift = touched
+        mustLift = touched; loose = [:]
         onChange()
     }
 
@@ -504,6 +518,7 @@ final class Controller {
     func handle(_ e: SurfaceEvent) {
         switch e {
         case .touch(let i, let down):
+            loose[i] = nil
             touched[i] = down
             mustLift[i] = false
             // The motor settles on the real level. Told again in half a second,
@@ -838,12 +853,20 @@ final class Controller {
     }
 
     private func moved(_ i: Int, _ position: Int) {
-        if needsTouch && !touched[i] {
-            // Nudged without a finger on it, or the motor reporting its own
-            // move. Put it back if it ends up somewhere else.
-            if let want = target(i).flatMap({ values[$0.level] }).map({ Levels.position(raw: $0, law: law) }),
-               abs(want - position) > 200 { snapBack[i] = now() + 0.5 } else { snapBack[i] = nil }
-            return
+        let t = now()
+        seat[i] = position
+        if loose[i] != nil { loose[i] = t }
+        else if !touched[i] {
+            let want = target(i).flatMap { values[$0.level] }.map { Levels.position(raw: $0, law: law) }, off = want.map { abs($0 - position) } ?? 0
+            if needsTouch || !mixerOnline || t < motorUntil[i] || off <= Self.looseStart {
+                // Nudged without a finger on it, or the motor reporting its own
+                // move. Put it back if it ends up somewhere else.
+                snapBack[i] = off > 200 ? t + 0.5 : nil
+                if t < motorUntil[i] { motorUntil[i] = max(motorUntil[i], t + Self.looseRest) }     // still fighting the motor
+                if want == nil { painter.moved(i, to: nil) }        // it's told its place once that's known
+                return
+            }
+            loose[i] = t; touched[i] = true; mustLift[i] = false
         }
         painter.moved(i, to: position)
         guard mixerOnline, !mustLift[i], let p = target(i)?.level, let old = values[p] else {
@@ -998,7 +1021,12 @@ final class Controller {
     func paint() {
         guard surfaceOnline else { return }
         let v = views()
-        for (key, bytes) in painter.paint(v, touched: touched) { toSurface(bytes, key) }
+        for (key, bytes) in painter.paint(v, touched: touched) {
+            toSurface(bytes, key)
+            guard key.first == "f", let i = Int(key.dropFirst()), v.indices.contains(i), let f = v[i].fader else { continue }
+            if seat[i].map({ abs($0 - f) > 200 }) ?? true { motorUntil[i] = max(motorUntil[i], now() + Self.motorTime) }
+            seat[i] = f
+        }
         onPaint(v)
     }
 

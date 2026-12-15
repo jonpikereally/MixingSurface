@@ -24,6 +24,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     private let meters = NSButton(checkboxWithTitle: "", target: nil, action: nil), metersNote = NSTextField(labelWithString: "")
     private let softKeys = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let presence = NSPopUpButton()
+    private let needsTouch = NSButton(checkboxWithTitle: Bridge.needsTouchTitle, target: nil, action: nil)
     private let opensSurface = NSButton(checkboxWithTitle: Bridge.opensSurfaceTitle, target: nil, action: nil)
     private var content: NSView?
     private var jobPopups: [Gesture: NSPopUpButton] = [:]
@@ -129,6 +130,11 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         stack.addArrangedSubview(choices)
         makeSmall(keepLRNote)
         stack.addArrangedSubview(keepLRNote)
+        needsTouch.target = self; needsTouch.action = #selector(needsTouchChanged)
+        stack.addArrangedSubview(needsTouch)
+        let touchNote = NSTextField(labelWithString: Bridge.needsTouchNote)
+        makeSmall(touchNote)
+        stack.addArrangedSubview(touchNote)
         layerPicker.target = self; layerPicker.action = #selector(layerPicked)
         layerName.delegate = self
         layerName.widthAnchor.constraint(equalToConstant: 170).isActive = true
@@ -279,6 +285,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         keepLR.state = bridge.layout.keepLROnStrip8 ? .on : .off
         refreshLayer()
         readNames.state = bridge.readsNames ? .on : .off
+        needsTouch.state = bridge.needsTouch ? .on : .off
         meters.state = bridge.showsMeters ? .on : .off
         meters.isEnabled = bridge.mixer == .sq || bridge.readsNames
         softKeys.state = bridge.layout.soloPressesSoftKeys ? .on : .off
@@ -498,6 +505,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     @objc private func colourChanged(_ p: NSPopUpButton) { relabel(p.tag) }
     @objc private func busChanged(_ p: NSPopUpButton) { bridge.layout.buses[p.tag] = p.selectedItem?.representedObject as? String ?? "" }
     @objc private func readNamesChanged() { bridge.readsNames = readNames.state == .on; refresh() }
+    @objc private func needsTouchChanged() { bridge.needsTouch = needsTouch.state == .on }
     @objc private func metersChanged() { bridge.showsMeters = meters.state == .on }
     @objc private func softKeysChanged() { bridge.layout.soloPressesSoftKeys = softKeys.state == .on }
     /// Only what differs from the standard is kept, so the file says what was changed.

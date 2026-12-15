@@ -23,7 +23,7 @@ final class SettingsPage {
     struct ChannelPick: Encodable { let id, name: String, mixerName: String?, mixerColour: Int? }
     struct Found: Encodable { let mixer, name, address: String }
     struct SavedOne: Encodable { let name, mixer, address: String, current, changed, leaves: Bool }
-    struct Words: Encodable { let mixer, strips, readNames, readNamesNote, meters, metersNote, softKeys, softKeysNote, keepLR, keepLRNote, follow, followNote, jobs, jobsNote, pages, pagesNote: String }
+    struct Words: Encodable { let mixer, strips, readNames, readNamesNote, meters, metersNote, softKeys, softKeysNote, keepLR, keepLRNote, follow, followNote, jobs, jobsNote, pages, pagesNote, needsTouch, needsTouchNote: String }
     /// Inputs, or auxes and LR: the pages of one that's open, and what its knobs can do.
     struct PagesRow: Encodable { let set, title: String, standard: Bool, pages: [ChannelPage], choices: [Pick] }
     /// One of Buttons and Knobs: `key` as `Gesture.key`, `job` as `StripJob`.
@@ -33,7 +33,7 @@ final class SettingsPage {
         let online: Bool, law: String, lawChoice: String, midiChannel: Int, midiChannelFixed: Bool
         let extender: String?, extenderPorts: [String], extenderPort: String
         let layer: Int, sends: String?
-        let readsNames, showsMeters, metersAllowed, softKeys, keepLR, standardLayers: Bool
+        let needsTouch, readsNames, showsMeters, metersAllowed, softKeys, keepLR, standardLayers: Bool
         /// Wanted, and whether `layers` are the mixer's own now.
         let follow, followsMixer: Bool
         /// What stealing the SQ's layers would do; nil when there are none to steal.
@@ -59,7 +59,7 @@ final class SettingsPage {
             midiChannel: bridge.midiChannel, midiChannelFixed: m.fixedMIDIChannel != nil,
             extender: bridge.surface.portName, extenderPorts: SurfaceMIDI.portNames(), extenderPort: bridge.extenderPort ?? "",
             layer: c.layer, sends: c.bus.map(m.busName),
-            readsNames: bridge.readsNames, showsMeters: bridge.showsMeters, metersAllowed: m == .sq || bridge.readsNames,
+            needsTouch: bridge.needsTouch, readsNames: bridge.readsNames, showsMeters: bridge.showsMeters, metersAllowed: m == .sq || bridge.readsNames,
             softKeys: l.soloPressesSoftKeys, keepLR: l.keepLROnStrip8, standardLayers: bridge.hasStandardLayers,
             follow: l.followsMixer && m == .sq, followsMixer: c.followsMixer,
             steal: c.stealable?.explained(keepLR: l.keepLROnStrip8) { id in m.channel(id).map(c.name) ?? id },
@@ -83,7 +83,8 @@ final class SettingsPage {
                          meters: m.metersTitle, metersNote: m.metersNote, softKeys: m.softKeysTitle, softKeysNote: MixerModel.softKeysNote,
                          keepLR: Layout.keepLRTitle, keepLRNote: l.keepLRNote, follow: Layout.followTitle,
                          followNote: l.followsMixer && !c.followsMixer ? Layout.followWaiting : Layout.followNote,
-                         jobs: MixerModel.jobsTitle, jobsNote: m.jobsNote, pages: Layout.pagesTitle, pagesNote: Layout.pagesNote),
+                         jobs: MixerModel.jobsTitle, jobsNote: m.jobsNote, pages: Layout.pagesTitle, pagesNote: Layout.pagesNote,
+                         needsTouch: Bridge.needsTouchTitle, needsTouchNote: Bridge.needsTouchNote),
             refused: refused.map(Problem.init))
     }
 
@@ -121,6 +122,10 @@ final class SettingsPage {
             let t = c.text ?? ""
             guard t.isEmpty || t == bridge.extenderPort || SurfaceMIDI.portNames().contains(t) else { return no("there's no port called that") }
             bridge.extenderPort = t.nonEmpty
+            return nil
+        case "needsTouch":
+            guard let on = c.on else { return no("on or off") }
+            bridge.needsTouch = on
             return nil
         case "mixer":
             guard let f = c.text.flatMap(MixerFormat.init(rawValue:)) else { return no("sq, sqrack or cq") }
