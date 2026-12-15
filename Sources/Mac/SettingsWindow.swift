@@ -23,6 +23,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     private let meters = NSButton(checkboxWithTitle: "", target: nil, action: nil), metersNote = NSTextField(labelWithString: "")
     private let softKeys = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let presence = NSPopUpButton()
+    private let opensSurface = NSButton(checkboxWithTitle: Bridge.opensSurfaceTitle, target: nil, action: nil)
     private var content: NSView?
     private var jobPopups: [Gesture: NSPopUpButton] = [:]
     private let jobsNote = NSTextField(labelWithString: "")
@@ -182,6 +183,9 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         presence.addItems(withTitles: AppPresence.allCases.map(\.title))
         presence.target = self; presence.action = #selector(presenceChanged)
         stack.addArrangedSubview(NSStackView(views: [label("Show app in"), presence]))
+        opensSurface.target = self; opensSurface.action = #selector(opensSurfaceChanged)
+        opensSurface.toolTip = Bridge.opensSurfaceNote
+        stack.addArrangedSubview(opensSurface)
         let reset = NSButton(title: "Restore Standard Layers…", target: self, action: #selector(restore))
         let saved = NSButton(title: "Configurations ▾", target: self, action: #selector(showConfigurations(_:)))
         saved.toolTip = "Save everything that's set now under a name, or load one you saved."
@@ -240,6 +244,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         softKeys.state = bridge.layout.soloPressesSoftKeys ? .on : .off
         for (g, p) in jobPopups { p.selectItem(at: max(p.indexOfItem(withRepresentedObject: bridge.layout.job(g, on: bridge.mixer).rawValue), 0)) }
         presence.selectItem(at: AppPresence.allCases.firstIndex(of: bridge.appPresence) ?? 0)
+        opensSurface.state = bridge.opensVirtualSurface ? .on : .off
         extenderAddress.stringValue = bridge.extenderAddress
         refreshExtender()
         if mixerChanged { fit() }                   // the notes differ in length
@@ -442,6 +447,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         bridge.layout.jobs[g.key] = j == bridge.mixer.standardJob(g) ? nil : j.rawValue
     }
     @objc private func standardJobs() { bridge.layout.jobs = [:]; refresh() }
+    @objc private func opensSurfaceChanged() { bridge.opensVirtualSurface = opensSurface.state == .on }
     @objc private func presenceChanged() {
         let i = max(presence.indexOfSelectedItem, 0)
         guard AppPresence.allCases.indices.contains(i) else { return }

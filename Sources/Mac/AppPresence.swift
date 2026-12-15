@@ -24,4 +24,16 @@ extension Bridge {
             onChange()
         }
     }
+
+    static let opensSurfaceTitle = "Open Virtual Extender Surface Automatically"
+    static let opensSurfaceNote = "Opens it whenever MixingSurface starts."
+    /// Never chosen: as before it could be, open at the start only when the app is in the Dock alone.
+    var opensVirtualSurface: Bool {
+        get { settings.object(forKey: "opensVirtualSurface") as? Bool ?? (appPresence == .dock) }
+        set {
+            guard newValue != opensVirtualSurface || settings.object(forKey: "opensVirtualSurface") == nil else { return }
+            settings.set(newValue, forKey: "opensVirtualSurface")
+            onChange()
+        }
+    }
 }

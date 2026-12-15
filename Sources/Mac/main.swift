@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let statusMenu = NSMenu()
     private let appMenu = NSMenu(title: "MixingSurface")
     private let configureMenu = NSMenu(title: "Configure")
+    private let settingsMenu = NSMenu(title: "Settings")
     private lazy var picker: MixerPicker = {
         let p = MixerPicker(bridge: bridge)
         p.onPick = { [weak self] in self?.settings?.refresh(); self?.virtualSurface?.refresh(); self?.refreshTitle() }
@@ -56,8 +57,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Updater.shared.startAutomaticChecks()
         reportFailedUpdateIfAny()
         refreshTitle()
+        if bridge.opensVirtualSurface { outsideMainQueue { self.openVirtualSurface() } }
         if bridge.mixerAddress.isEmpty { outsideMainQueue { self.openSettings() } }
-        else if bridge.appPresence == .dock { outsideMainQueue { self.openVirtualSurface() } }
     }
 
     func applicationWillTerminate(_ note: Notification) {
@@ -127,6 +128,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         configureMenu.delegate = self
         let configureHolder = NSMenuItem(); configureHolder.submenu = configureMenu; main.addItem(configureHolder)
 
+        settingsMenu.delegate = self
+        let settingsHolder = NSMenuItem(); settingsHolder.submenu = settingsMenu; main.addItem(settingsHolder)
+
         let edit = NSMenu(title: "Edit")
         edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
@@ -145,6 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let winHolder = NSMenuItem(); winHolder.submenu = win; main.addItem(winHolder)
         NSApp.windowsMenu = win
         menuNeedsUpdate(appMenu)
+        menuNeedsUpdate(settingsMenu)
         return main
     }
 
@@ -158,7 +163,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        if menu !== appMenu { configurations.refresh() }        // ready by the time its own menu opens
+        if menu !== appMenu, menu !== settingsMenu { configurations.refresh() }        // ready by the time its own menu opens
         func info(_ t: String) { let i = NSMenuItem(title: t, action: nil, keyEquivalent: ""); i.isEnabled = false; menu.addItem(i) }
         @discardableResult
         func add(_ t: String, _ a: Selector?, to m: NSMenu? = nil, tag: Int = 0, on: Bool = false, tip: String? = nil, key: String = "") -> NSMenuItem {
@@ -172,6 +177,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             for p in AppPresence.allCases { add(p.title, #selector(pickPresence(_:)), to: sub, on: p == bridge.appPresence).representedObject = p.rawValue }
             return sub
         }
+        /// The Settings menu: the menu bar's own, and a submenu of the menu bar item's.
+        func addSettings(to m: NSMenu) {
+            // ⌘, is the app menu's Settings… already, when there is a menu bar of its own.
+            add("All Settings…", #selector(openSettings), to: m, key: menu === statusMenu ? "," : "")
+            m.addItem(.separator())
+            add(Bridge.opensSurfaceTitle, #selector(toggleOpensSurface), to: m, on: bridge.opensVirtualSurface, tip: Bridge.opensSurfaceNote)
+            add("Show App In", nil, to: m).submenu = presenceSubmenu()
+        }
+        if menu === settingsMenu { addSettings(to: menu); return }
         func addMixerSection() {
             let c = bridge.controller
             info(c.mixerOnline ? "\(bridge.mixer.name): connected at \(bridge.mixerAddress)"
@@ -237,8 +251,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             add("Faders Control" + by(.sends), nil).submenu = sends
             add(VirtualSurfaceWindow.name, #selector(openVirtualSurface), on: bridge.virtualSurfaceOpen)
             if menu === statusMenu {
-                add("Settings…", #selector(openSettings), key: ",")
-                add("Show App In", nil).submenu = presenceSubmenu()
+                let sub = NSMenu()
+                addSettings(to: sub)
+                add("Settings", nil).submenu = sub
             }
             add("Reconnect", #selector(reconnect), tip: "Reopen the connections to the mixer and the Extender. No levels are sent to the mixer.")
             add("Resend Everything to the Extender", #selector(resend), tip: "Redraw the displays and lights, and put the motors back on the mixer's levels.")
@@ -307,6 +322,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func pickPresence(_ s: NSMenuItem) {
         guard let raw = s.representedObject as? String, let p = AppPresence(rawValue: raw) else { return }
         bridge.appPresence = p
+        settings?.refresh()
+    }
+    @objc private func toggleOpensSurface() {
+        bridge.opensVirtualSurface.toggle()
         settings?.refresh()
     }
     @objc private func reconnect() { bridge.reconnect() }

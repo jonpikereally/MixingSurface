@@ -1039,6 +1039,23 @@ final class MemoryStore: SettingsStore {
     func set(_ v: Any?, forKey k: String) { values[k] = v }
     func set(_ new: [String: Any?]) { for (k, v) in new { values[k] = v } }
 }
+do {    // opening the Virtual Extender Surface when the app starts: this Mac's setting, not a configuration's
+    let s = MemoryStore(), b = Bridge(s)
+    var told = 0
+    b.onChange = { told += 1 }
+    same(b.opensVirtualSurface, false, "opens surface: never chosen, in the menu bar: no")
+    s.values["appPresence"] = "dock"
+    same(b.opensVirtualSurface, true, "opens surface: never chosen, in the Dock alone: yes, as before")
+    b.opensVirtualSurface = true
+    same(s.values["opensVirtualSurface"] as? Bool, true, "opens surface: choosing what it already did keeps the choice")
+    b.opensVirtualSurface = false
+    same(b.opensVirtualSurface, false, "opens surface: off, in the Dock")
+    b.appPresence = .menuBar; b.opensVirtualSurface = true; b.appPresence = .both
+    same(b.opensVirtualSurface, true, "opens surface: on, wherever the app is shown")
+    b.opensVirtualSurface = true
+    same(told, 5, "opens surface: each change is told once, and nothing for choosing it again")
+    same(b.configuration.sqRack, nil, "opens surface: configurations are unchanged")
+}
 do {    // configurations: the file, and the Mac's menu. Loading one is tested with the Raspberry Pi's parts.
     func wait(_ s: TimeInterval, until done: () -> Bool) {
         let end = Date().addingTimeInterval(s)
