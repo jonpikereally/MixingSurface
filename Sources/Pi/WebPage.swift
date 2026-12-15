@@ -60,7 +60,8 @@ static let html = #"""
     <label class="switch"><input type="checkbox" id="keep-lr"><span id="keep-lr-t"></span></label>
     <p class="note" id="keep-lr-note"></p>
     <div id="follow-row"><label class="switch"><input type="checkbox" id="follow"><span id="follow-t"></span></label>
-    <p class="note" id="follow-note"></p></div>
+    <p class="note" id="follow-note"></p>
+    <button id="steal" type="button" class="wide">Steal SQ layers…</button></div>
     <details><summary>How names, colours and sends buses work</summary><p class="note" id="strips-note"></p></details>
     <button id="restore" type="button" class="wide">Restore standard layers…</button>
   </section>
@@ -70,6 +71,18 @@ static let html = #"""
     <div id="jobs"></div>
     <p class="note" id="jobs-note"></p>
     <button id="standard-jobs" type="button" class="wide">Standard buttons and knobs</button>
+  </section>
+
+  <section id="pages" aria-labelledby="pages-h">
+    <h2 id="pages-h">Channel pages</h2>
+    <div class="row"><label for="page-set">Pages for</label><select id="page-set"></select></div>
+    <div class="row"><label for="page-n">Page</label><select id="page-n"></select></div>
+    <div class="row"><label for="page-name">Page name</label><input id="page-name" maxlength="24" autocomplete="off"></div>
+    <div id="page-knobs"></div>
+    <button id="page-add" type="button" class="wide">Add a page after this one</button>
+    <button id="page-remove" type="button" class="wide">Remove this page</button>
+    <p class="note" id="pages-note"></p>
+    <button id="standard-pages" type="button" class="wide">Standard pages</button>
   </section>
 
   <section id="options" aria-labelledby="options-h">
@@ -319,6 +332,9 @@ function tick(id, on, words, note) {
 const options = list => list.map(([value, text]) => el('option', { value }, text));
 const jobId = key => 'job-' + key.replace(' ', '-');
 const channel = id => s.channels.find(c => c.id === id);
+let pageSet = 'input', pageN = 0;        // which of the channel pages is being edited
+const pagesShown = () => s.channelPages.find(p => p.set === pageSet) || s.channelPages[0];
+const setPage = (what, more) => set(what, { text: pageSet, number: pageN, ...more });
 const at = (l, i) => s.keepLR && i === 7 ? 'lr' : s.layers[l].strips[i];
 const nameOf = c => s.labels[c.id]?.name || c.mixerName || c.name;
 const colourOf = c => s.labels[c.id]?.colour ?? c.mixerColour ?? 7;
@@ -355,6 +371,7 @@ function show() {
   tick('keep-lr', s.keepLR, s.words.keepLR, s.words.keepLRNote);
   $('follow-row').hidden = s.mixer !== 'sq';
   tick('follow', s.follow, s.words.follow, s.words.followNote);
+  $('steal').disabled = !s.steal;
   $('strips-note').textContent = s.words.strips;
 
   tick('names', s.readsNames, s.words.readNames, s.words.readNamesNote);
@@ -369,6 +386,24 @@ function show() {
       ...options(s.jobChoices.map(c => [c.id, c.name + (c.id === r.standard ? ' (standard)' : '')]))))));
   for (const r of s.jobs) put(jobId(r.key), r.job);
   $('jobs-note').textContent = s.words.jobsNote;
+
+  const pages = pagesShown();
+  pageN = Math.min(pageN, pages.pages.length - 1);
+  $('pages-h').textContent = s.words.pages;
+  redo('page-set', s.channelPages.map(p => [p.set, p.title]), () => options(s.channelPages.map(p => [p.set, p.title])));
+  put('page-set', pages.set);
+  redo('page-n', pages.pages.map(p => p.name), () => options(pages.pages.map((p, i) => [String(i), `${i + 1}: ${p.name}`])));
+  put('page-n', String(pageN));
+  put('page-name', pages.pages[pageN].name);
+  redo('page-knobs', [pages.set, pages.choices], () => pages.pages[0].knobs.map((_, i) => el('div', { className: 'row' },
+    el('label', { htmlFor: 'page-knob-' + i }, 'Knob ' + (i + 2)),
+    el('select', { id: 'page-knob-' + i, onchange: e => { e.target.blur(); setPage('pageKnob', { strip: i, name: e.target.value }) } },
+      ...options([['', 'Nothing'], ...pages.choices.map(c => [c.id, c.name])])))));
+  pages.pages[pageN].knobs.forEach((id, i) => put('page-knob-' + i, id));
+  $('page-add').disabled = pages.pages.length >= s.mostPages;
+  $('page-remove').disabled = pages.pages.length < 2;
+  $('standard-pages').disabled = pages.standard;
+  $('pages-note').textContent = s.words.pagesNote;
 
   const ports = [...new Set([...s.extenderPorts, ...(s.extenderPort ? [s.extenderPort] : [])])];
   if (!busy($('port'))) redo('port', ports, () => options([['', 'Automatic'], ...ports.map(p => [p, p])]));
@@ -531,10 +566,20 @@ $('keep-lr').onchange = async e => {
   set('keepLR', { on, number });
 };
 $('follow').onchange = e => set('follow', { on: e.target.checked });
+$('steal').onclick = async () => {
+  if (s.steal && await choose("Steal the SQ's layers?", s.steal, ['Steal layers']) === 0) set('steal');
+};
 $('restore').onclick = async () => {
-  if (await choose('Restore the standard layers?', `All 8 layers (in banks of ${s.keepLR ? 7 : 8}) and the sends buses go back to how they started. Channel names, colours and buttons and knobs are kept.`, ['Restore']) === 0) set('restore');
+  if (await choose('Restore the standard layers?', `All 8 layers (in banks of ${s.keepLR ? 7 : 8}) and the sends buses go back to how they started. Channel names, colours, buttons and knobs and channel pages are kept.`, ['Restore']) === 0) set('restore');
 };
 $('standard-jobs').onclick = () => set('standardJobs');
+$('page-set').onchange = e => { const v = e.target.value; e.target.blur(); pageSet = v; pageN = 0; show() };
+$('page-n').onchange = e => { const v = Number(e.target.value); e.target.blur(); pageN = v; show() };
+$('page-name').onkeydown = e => { if (e.key === 'Enter') e.target.blur() };
+$('page-name').onchange = e => setPage('pageName', { name: e.target.value });
+$('page-add').onclick = () => { leave(); setPage('pageAdd'); pageN++ };
+$('page-remove').onclick = () => { leave(); setPage('pageRemove') };
+$('standard-pages').onclick = () => { leave(); setPage('standardPages') };
 $('reconnect').onclick = () => ask({ what: 'reconnect' });
 $('resend').onclick = () => ask({ what: 'resend' });
 async function readLog() {

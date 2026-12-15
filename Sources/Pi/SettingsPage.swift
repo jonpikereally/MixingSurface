@@ -23,7 +23,9 @@ final class SettingsPage {
     struct ChannelPick: Encodable { let id, name: String, mixerName: String?, mixerColour: Int? }
     struct Found: Encodable { let mixer, name, address: String }
     struct SavedOne: Encodable { let name, mixer, address: String, current, changed, leaves: Bool }
-    struct Words: Encodable { let mixer, strips, readNames, readNamesNote, meters, metersNote, softKeys, softKeysNote, keepLR, keepLRNote, follow, followNote, jobs, jobsNote: String }
+    struct Words: Encodable { let mixer, strips, readNames, readNamesNote, meters, metersNote, softKeys, softKeysNote, keepLR, keepLRNote, follow, followNote, jobs, jobsNote, pages, pagesNote: String }
+    /// Inputs, or auxes and LR: the pages of one that's open, and what its knobs can do.
+    struct PagesRow: Encodable { let set, title: String, standard: Bool, pages: [ChannelPage], choices: [Pick] }
     /// One of Buttons and Knobs: `key` as `Gesture.key`, `job` as `StripJob`.
     struct JobRow: Encodable { let key, title, job, standard: String }
     struct State: Encodable {
@@ -34,9 +36,12 @@ final class SettingsPage {
         let readsNames, showsMeters, metersAllowed, softKeys, keepLR, standardLayers: Bool
         /// Wanted, and whether `layers` are the mixer's own now.
         let follow, followsMixer: Bool
+        /// What stealing the SQ's layers would do; nil when there are none to steal.
+        let steal: String?
         let layers: [Layout.Layer], layerHeads, layerTitles, recs: [String], buses: [String], labels: [String: Layout.Label]
         let channels: [ChannelPick], busNames: [Pick], colours: [String]
         let jobs: [JobRow], jobChoices: [Pick]
+        let channelPages: [PagesRow], mostPages: Int
         let spilled: String?
         let configurations: [SavedOne]
         let searching: Bool, found: [Found], searchProblem: Problem?
@@ -57,11 +62,17 @@ final class SettingsPage {
             readsNames: bridge.readsNames, showsMeters: bridge.showsMeters, metersAllowed: m == .sq || bridge.readsNames,
             softKeys: l.soloPressesSoftKeys, keepLR: l.keepLROnStrip8, standardLayers: bridge.hasStandardLayers,
             follow: l.followsMixer && m == .sq, followsMixer: c.followsMixer,
+            steal: c.stealable?.explained(keepLR: l.keepLROnStrip8) { id in m.channel(id).map(c.name) ?? id },
             layers: c.layers, layerHeads: c.layers.indices.map(c.layerHead), layerTitles: c.layers.indices.map(c.layerTitle), recs: (0..<MCU.strips).map(c.recTag), buses: l.buses, labels: l.labels,
             channels: m.channels.map { .init(id: $0.id, name: m.defaultName($0), mixerName: c.mixerLabels[$0.id]?.name.nonEmpty, mixerColour: c.mixerLabels[$0.id]?.colour) },
             busNames: m.buses.map { .init(id: $0.id, name: m.busName($0)) }, colours: Layout.colours,
             jobs: Gesture.all.map { .init(key: $0.key, title: $0.title, job: l.job($0, on: m).rawValue, standard: m.standardJob($0).rawValue) },
             jobChoices: m.jobs.map { .init(id: $0.rawValue, name: $0.title) },
+            channelPages: PageSet.allCases.map { p in
+                .init(set: p.rawValue, title: p.title, standard: l.hasStandardPages(p), pages: l.channelPages(p, on: m),
+                      choices: KnobItem.list(for: p, on: m).map { .init(id: $0.id, name: $0.title) })
+            },
+            mostPages: ChannelPage.most,
             spilled: c.spilled.map(c.name),
             configurations: saved.list.map { .init(name: $0.name, mixer: $0.mixer?.name ?? "", address: $0.address, current: $0.name == now, changed: $0.name == now && changed, leaves: saved.leavesMixer($0)) },
             searching: finder.searching, found: finder.found.map { .init(mixer: $0.model.rawValue, name: $0.name, address: $0.address) },
@@ -72,7 +83,7 @@ final class SettingsPage {
                          meters: m.metersTitle, metersNote: m.metersNote, softKeys: m.softKeysTitle, softKeysNote: MixerModel.softKeysNote,
                          keepLR: Layout.keepLRTitle, keepLRNote: l.keepLRNote, follow: Layout.followTitle,
                          followNote: l.followsMixer && !c.followsMixer ? Layout.followWaiting : Layout.followNote,
-                         jobs: MixerModel.jobsTitle, jobsNote: m.jobsNote),
+                         jobs: MixerModel.jobsTitle, jobsNote: m.jobsNote, pages: Layout.pagesTitle, pagesNote: Layout.pagesNote),
             refused: refused.map(Problem.init))
     }
 
@@ -152,12 +163,36 @@ final class SettingsPage {
         case "follow":
             guard m == .sq, let on = c.on else { return no("on or off, on an SQ") }
             l.followsMixer = on
+        case "steal":
+            guard let s = bridge.controller.stealable else { return no("the mixer hasn't sent any layers") }
+            bridge.controller.steal(s)
+            return nil
         case "restore": l = l.restored(for: m)
         case "job":
             guard let g = c.text.flatMap(Gesture.init(key:)) else { return no("no such button") }
             guard let j = c.job.flatMap(StripJob.init(rawValue:)), m.jobs.contains(j) else { return no("not a job for the \(m.name)") }
             l.jobs[g.key] = j == m.standardJob(g) ? nil : j.rawValue
         case "standardJobs": l.jobs = [:]
+        case "pageKnob", "pageName", "pageAdd", "pageRemove", "standardPages":      // `text` is whose, `number` which page
+            guard let set = c.text.flatMap(PageSet.init(rawValue:)) else { return no("input or mix") }
+            if c.what == "standardPages" { l.pages[set.rawValue] = nil; break }
+            let all = l.channelPages(set, on: m)
+            guard let n = c.number, all.indices.contains(n) else { return no("no such page") }
+            switch c.what {
+            case "pageKnob":
+                guard let k = c.strip, (0..<ChannelPage.knobCount).contains(k) else { return no("no such knob") }
+                guard let id = c.name, id.isEmpty || KnobItem.list(for: set, on: m).contains(where: { $0.id == id }) else { return no("the \(m.name) has no such setting there") }
+                l.editPages(set, on: m) { $0[n].knobs[k] = id }
+            case "pageName":
+                guard let name = c.name else { return no("no name") }
+                l.editPages(set, on: m) { $0[n].name = name }
+            case "pageAdd":                             // after that one
+                guard all.count < ChannelPage.most else { return no("that's the most there can be") }
+                l.editPages(set, on: m) { $0.insert(.new, at: n + 1) }
+            default:
+                guard all.count > 1 else { return no("there must be one") }
+                l.editPages(set, on: m) { $0.remove(at: n) }
+            }
         case "layerName":
             guard !bridge.controller.followsMixer else { return no("these are the mixer's layers") }
             guard let i = c.layer, l.layers.indices.contains(i), let t = c.text else { return no("no such layer") }

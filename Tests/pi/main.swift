@@ -192,11 +192,29 @@ do {
     same(sq("layerName") { $0.layer = 0; $0.text = "x" }, .changeRefused, "page: or renamed")
     same(sq("strip") { $0.layer = 1; $0.strip = 0; $0.name = "Tom" }, nil, "page: but a name can"); same(b.layout.labels["ip8"]?.name, "Tom", "page: strip 1 of the second part is Ip 8")
     same(make(.init(what: "follow", mixer: "cq", on: true)), .changeRefused, "page: not on a CQ")
+    let unstolen = b.layout
+    check(page.state().steal?.contains("into this app's layers 1-5") == true, "page: what stealing them would do")
+    same(sq("steal"), nil, "page: Steal SQ Layers"); check(!b.layout.followsMixer && !page.state().followsMixer, "page: then they're the app's own")
+    same(page.state().layers.map(\.name).prefix(6), ["SQ A", "SQ A 2", "SQ A 3", "SQ A 4", "SQ A 5", "Custom"], "page: by the SQ's letters"); same(b.configuration.sq.layout.layers, b.layout.layers, "page: and saved")
+    b.layout = unstolen
     same(sq("follow") { $0.on = false }, nil, "page: off again"); check(!page.state().followsMixer && page.state().layers == b.layout.layers, "page: the app's own layers")
+    b.controller.layersHeard([]); same(page.state().steal, nil, "page: nothing to steal"); same(sq("steal"), .changeRefused, "page: so it can't")
     func job(_ key: String) -> String? { page.state().jobs.first { $0.key == key }?.job }
     same(page.state().jobs.count, 6, "page: Buttons and Knobs, press and hold of SELECT, a knob and REC"); same(job("select hold"), "sends", "page: holding SELECT puts its bus's sends on the faders")
     same(sq("job") { $0.text = "knob press"; $0.job = "spill" }, nil, "page: a knob press spills"); same(b.layout.jobs, ["knob press": "spill"], "page: and it's kept")
     same(job("knob press"), "spill", "page: and shown"); same(b.controller.layout.job(Gesture(.knob, held: false), on: .sq), .spill, "page: and used")
+    func pages(_ set: String) -> SettingsPage.PagesRow? { page.state().channelPages.first { $0.set == set } }
+    same(pages("input")?.pages.count, 3, "page: an input's channel pages"); same(pages("mix")?.standard, true, "page: auxes and LR have their own"); check(pages("input")?.choices.contains { $0.id == "compGain" } == true && pages("input")?.choices.contains { $0.id == "g31" } == false, "page: with what an input has")
+    same(sq("pageKnob") { $0.text = "input"; $0.number = 1; $0.strip = 6; $0.name = "compGain" }, nil, "page: a knob gets another setting"); same(pages("input")?.pages[1].knobs.last, "compGain", "page: and shows it"); same(pages("input")?.standard, false, "page: not the standard ones now")
+    same(b.configuration.sq.layout.pages["input"]?[1].knobs.last, "compGain", "page: and it's saved")
+    same(sq("pageAdd") { $0.text = "input"; $0.number = 0 }, nil, "page: a new page"); same(pages("input")?.pages.map(\.name), ["main settings", "New page", "high-pass and gate", "compressor"], "page: after the one shown")
+    same(sq("pageName") { $0.text = "input"; $0.number = 1; $0.name = "Vocals" }, nil, "page: named"); same(pages("input")?.pages[1].name, "Vocals", "page: as typed")
+    same(sq("pageRemove") { $0.text = "input"; $0.number = 2 }, nil, "page: one removed"); same(pages("input")?.pages.map(\.name), ["main settings", "Vocals", "compressor"], "page: and gone")
+    for (why, bad) in [("an input has no graphic EQ", SettingsPage.Change(what: "pageKnob", mixer: "sq", text: "input", number: 0, strip: 0, name: "g31")), ("knob 9", .init(what: "pageKnob", mixer: "sq", text: "input", number: 0, strip: 7, name: "hpf")),
+                       ("page 9", .init(what: "pageName", mixer: "sq", text: "input", number: 8, name: "x")), ("no such channels", .init(what: "pageAdd", mixer: "sq", text: "dca", number: 0)), ("no page", .init(what: "pageRemove", mixer: "sq", text: "mix"))] {
+        same(make(bad), .changeRefused, "page: refuses \(why)")
+    }
+    same(sq("standardPages") { $0.text = "input" }, nil, "page: the standard pages again"); check(b.layout.pages.isEmpty && pages("input")?.standard == true, "page: as they were")
     same(sq("job") { $0.text = "mute press"; $0.job = "spill" }, .changeRefused, "page: MUTE always mutes")
     same(sq("job") { $0.text = "knob press"; $0.job = "dance" }, .changeRefused, "page: no such job")
     same(make(.init(what: "job", mixer: "cq", text: "select press", job: "select")), .changeRefused, "page: not for another mixer")

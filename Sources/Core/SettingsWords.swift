@@ -33,7 +33,7 @@ extension Layout {
             : "All 8 strips can be assigned independently on each layer."
     }
     static let followTitle = "Use SQ Layers"
-    static let followNote = "The strips come from the SQ's own layers, set on it under Setup → Strip Assign. Picking the layer (REC, unless changed under Buttons and Knobs) goes to A–F on strips 1–6, and back and on along a layer on 7 and 8. Pressing a layer key on the SQ moves the Extender too."
+    static let followNote = "The strips come from the SQ's own layers, set on it under Setup → Strip Assign. Picking the layer (REC, unless changed under Buttons and Knobs) goes to A–F on strips 1–6, and back and on along a layer on 7 and 8. Pressing a layer key on the SQ moves the Extender too. REC 7 and 8 together copy these layers into this app's own (Steal SQ Layers)."
     static let followWaiting = "The SQ hasn't sent its layers yet. Until it does, the strips use the layers below."
     /// Standard layers and sends buses again. Names, colours and the other choices stay.
     func restored(for m: MixerModel) -> Layout {
@@ -42,6 +42,7 @@ extension Layout {
         l.soloPressesSoftKeys = soloPressesSoftKeys
         l.followsMixer = followsMixer
         l.jobs = jobs
+        l.pages = pages
         return l
     }
 }

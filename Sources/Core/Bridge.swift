@@ -292,6 +292,10 @@ final class Bridge {
             }
         }
         controller.onPaint = { [weak self] in self?.onSurfacePaint($0) }
+        controller.toKeep = { [weak self] l in
+            guard let self else { return }
+            self.aroundLayersMove { self.layout = l }
+        }
         controller.toSolo = { [weak self] c, on in
             guard let self, let r = self.names, r.keeps else { return false }
             if case .aux(let n) = c, n > self.controller.mixerAuxes ?? 0 { return false }

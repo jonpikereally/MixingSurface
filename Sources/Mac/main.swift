@@ -177,15 +177,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             for p in AppPresence.allCases { add(p.title, #selector(pickPresence(_:)), to: sub, on: p == bridge.appPresence).representedObject = p.rawValue }
             return sub
         }
-        /// The Settings menu: the menu bar's own, and a submenu of the menu bar item's.
-        func addSettings(to m: NSMenu) {
-            // ⌘, is the app menu's Settings… already, when there is a menu bar of its own.
-            add("All Settings…", #selector(openSettings), to: m, key: menu === statusMenu ? "," : "")
-            m.addItem(.separator())
-            add(Bridge.opensSurfaceTitle, #selector(toggleOpensSurface), to: m, on: bridge.opensVirtualSurface, tip: Bridge.opensSurfaceNote)
-            add("Show App In", nil, to: m).submenu = presenceSubmenu()
+        /// The quick settings: in the menu bar's Settings menu, and a section of the menu bar item's menu.
+        func addQuickSettings() {
+            add(Bridge.opensSurfaceTitle, #selector(toggleOpensSurface), on: bridge.opensVirtualSurface, tip: Bridge.opensSurfaceNote)
+            add("Show App In", nil).submenu = presenceSubmenu()
         }
-        if menu === settingsMenu { addSettings(to: menu); return }
+        if menu === settingsMenu {
+            add("All Settings…", #selector(openSettings))       // ⌘, is the app menu's Settings… already
+            menu.addItem(.separator())
+            addQuickSettings()
+            return
+        }
         func addMixerSection() {
             let c = bridge.controller
             info(c.mixerOnline ? "\(bridge.mixer.name): connected at \(bridge.mixerAddress)"
@@ -225,7 +227,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 for n in c.layers.indices { add(c.layerTitle(n), #selector(pickLayer(_:)), to: layers, tag: n, on: n == c.layer) }
             }
             layers.addItem(.separator())
-            if c.model == .sq { add(Layout.followTitle, #selector(toggleFollow), to: layers, on: c.layout.followsMixer, tip: Layout.followNote) }
+            if c.model == .sq {
+                add(Layout.followTitle, #selector(toggleFollow), to: layers, on: c.layout.followsMixer, tip: Layout.followNote)
+                add(Layout.stealTitle, c.stealable == nil ? nil : #selector(stealLayers), to: layers, tip: Layout.stealNote)
+            }
             add("Edit Layers…", #selector(editLayers), to: layers, tip: "Names, and what each strip controls on each layer")
             add("Main Mix (LR)", #selector(pickBus(_:)), to: sends, tag: -1, on: c.bus == nil && c.spilled == nil)
             for n in 0..<MCU.strips { if let b = c.layout.bus(n, on: c.model) { add("Sends to \(c.name(b.master))", #selector(pickBus(_:)), to: sends, tag: n, on: c.bus == b) } }
@@ -241,20 +246,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             add("Network\(bridge.extenderAddress.nonEmpty.map { " (\($0))" } ?? "…")", #selector(pickNetwork), to: ports, on: bridge.extenderOnNetwork, tip: "An Extender on the network, at the address in Settings")
             ports.addItem(.separator())
             for p in SurfaceMIDI.portNames() { add(p, #selector(pickPort(_:)), to: ports, on: !bridge.extenderOnNetwork && bridge.extenderPort == p).representedObject = p }
-            add("Configurations", nil, tip: "Save everything that's set now under a name, or load one you saved").submenu = configurations.menu()
-            add("Format", nil, tip: "Which kind of mixer to control").submenu = formats
-            add("Mixer", nil, tip: "Mixers of that format on this network").submenu = picker.menu()
+            // No tooltips on these: one would cover the top of the menu it opens.
+            add("Configurations", nil).submenu = configurations.menu()
+            add("Format", nil).submenu = formats
+            add("Mixer", nil).submenu = picker.menu()
             add("Extender Port", nil).submenu = ports
             /// Which press does it, as Settings has it now.
             func by(_ j: StripJob) -> String { c.layout.gesture(doing: j, on: c.model).map { " (\($0.menuTitle))" } ?? "" }
             add("Layer" + by(.layer), nil).submenu = layers
             add("Faders Control" + by(.sends), nil).submenu = sends
             add(VirtualSurfaceWindow.name, #selector(openVirtualSurface), on: bridge.virtualSurfaceOpen)
-            if menu === statusMenu {
-                let sub = NSMenu()
-                addSettings(to: sub)
-                add("Settings", nil).submenu = sub
-            }
             add("Reconnect", #selector(reconnect), tip: "Reopen the connections to the mixer and the Extender. No levels are sent to the mixer.")
             add("Resend Everything to the Extender", #selector(resend), tip: "Redraw the displays and lights, and put the motors back on the mixer's levels.")
         }
@@ -278,6 +279,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         addMixerSection()
         if menu === statusMenu {
+            menu.addItem(.separator())
+            add("Settings…", #selector(openSettings), key: ",")
+            addQuickSettings()
             menu.addItem(.separator())
             add(checking ? "Checking for Updates…" : Updater.shared.available.map { "⬆︎ Install Update to v\($0.version)…" } ?? "Check for Updates…",
                 checking ? nil : #selector(checkForUpdates))
@@ -307,6 +311,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let turn = { self.bridge.layout.followsMixer.toggle() }
         if let s = settings { s.layersMove(turn) } else { turn() }
     }
+    @objc private func stealLayers() { SettingsWindow.askToSteal(bridge) }
     @objc private func pickBus(_ s: NSMenuItem) { bridge.controller.show(bus: bridge.controller.layout.bus(s.tag, on: bridge.controller.model)) }
     @objc private func spillSelected() { if let c = bridge.controller.selected { bridge.controller.show(spill: c) } }
     @objc private func pickPort(_ s: NSMenuItem) {

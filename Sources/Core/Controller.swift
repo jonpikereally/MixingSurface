@@ -77,35 +77,7 @@ final class Controller {
         case onOff([String], MixerControl)
         case empty
     }
-    private static let hpf = KnobJob.dynamics(["HPF", "HP"], on: .hpf, value: .hpfFreq)
-    private static let gate = KnobJob.dynamics(["Gate", "Gt"], on: .gate, value: .gateThreshold)
-    private static let comp = KnobJob.dynamics(["Comp", "Cmp", "Cp"], on: .comp, value: .compThreshold)
-    private static let eq: [KnobJob] = [
-        .band("LF", [.lfGain, .lfFreq, .lfWidth, .lfShape]), .band("LM", [.lmGain, .lmFreq, .lmWidth]),
-        .band("HM", [.hmGain, .hmFreq, .hmWidth]), .band("HF", [.hfGain, .hfFreq, .hfWidth, .hfShape]),
-    ]
     typealias Page = (title: String, knobs: [KnobJob])
-    private static let compressor: Page = ("compressor", [
-        .back, comp, .detail(["Ratio", "Rat", "Ra"], on: .comp, value: .compRatio),
-        .detail(["Att", "A"], on: .comp, value: .compAttack), .detail(["Rel", "R"], on: .comp, value: .compRelease),
-        .detail(["Gain", "Gn"], on: .comp, value: .compGain),
-    ])
-    /// Turning knob 1 changes page. The labels get shorter to make room for the value.
-    private static let inputPages: [Page] = [
-        ("main settings", [.back, hpf, gate, comp] + eq),
-        ("high-pass and gate", [
-            .back, hpf, .detail(["Slp"], on: .hpf, value: .hpfSlope),
-            gate, .detail(["Dep"], on: .gate, value: .gateDepth), .detail(["Att", "A"], on: .gate, value: .gateAttack),
-            .detail(["Hold", "H"], on: .gate, value: .gateHold), .detail(["Rel", "R"], on: .gate, value: .gateRelease),
-        ]),
-        compressor,
-    ]
-    /// For an aux or LR: the same knobs where it has the same things, then the graphic EQ, seven bands at a time.
-    private static let mixPages: [Page] = [("main settings", [.back, .onOff(["GEQ"], .geq), .empty, comp] + eq), compressor]
-        + stride(from: 0, to: MixerControl.graphic.count, by: 7).map { from in
-            let bands = MixerControl.graphic[from..<min(from + 7, MixerControl.graphic.count)]
-            return ("graphic EQ, \(bands.first?.label ?? "") to \(bands.last?.label ?? "")", [.back] + bands.map { .detail([$0.label], on: .geq, value: $0) })
-        }
     /// The open channel's pages, leaving out what this mixer doesn't have.
     var pageInfo: (page: Int, count: Int, title: String)? {
         guard opened != nil else { return nil }
@@ -113,20 +85,23 @@ final class Controller {
         guard p.indices.contains(page) else { return nil }
         return (page + 1, p.count, p[page].title)
     }
+    /// As chosen in Settings. Pages with nothing on them are left out, but knob 1 always has its way back.
     private var pages: [Page] {
         guard let c = opened else { return [] }
         let has = Set(MixerControl.list(for: c, on: model))
-        func real(_ j: KnobJob) -> KnobJob {
-            switch j {
-            case .back, .empty, .band: return j
-            case .dynamics(_, _, let s), .detail(_, _, let s), .onOff(_, let s): return has.contains(s) ? j : .empty
-            }
-        }
-        var all = Self.mixPages
-        if case .input = c { all = Self.inputPages }
-        return all.map { ($0.title, $0.knobs.map(real)) }.filter { p in
-            p.knobs.contains { if case .back = $0 { return false }; if case .empty = $0 { return false }; return true }
-        }
+        let all = layout.channelPages(PageSet(c), on: model).map { p -> Page in
+            (p.name, [.back] + p.knobs.map { id in
+                guard let item = KnobItem.find(id), has.contains(item.control) else { return .empty }
+                let labels = item.labels(clashes: item.twin.map(p.knobs.contains) ?? false)
+                switch item.job {
+                case .dynamics(let on, let value): return .dynamics(labels, on: on, value: value)
+                case .detail(let on): return .detail(labels, on: on, value: item.control)
+                case .band(let parts): return .band(labels[0], parts)
+                case .onOff: return .onOff(labels, item.control)
+                }
+            })
+        }.filter { $0.knobs.dropFirst().contains { if case .empty = $0 { return false }; return true } }
+        return all.isEmpty ? [("nothing chosen", [.back])] : all
     }
     private func job(_ i: Int) -> KnobJob {
         let p = pages
@@ -237,9 +212,59 @@ final class Controller {
         }.joined(separator: " · ")
     }
 
+    // MARK: Steal SQ Layers
+
+    /// The SQ's layers as they'd be copied into the app's own, if there's anything on them.
+    var stealable: StolenLayers? { model == .sq ? StolenLayers(wholeLayers, keepLR: layout.keepLROnStrip8) : nil }
+    /// Saves the new layout as well as using it.
+    var toKeep: ((Layout) -> Void)?
+    /// While the Extender asks: SELECT 7 is yes and SELECT 8 is no.
+    private var asking: (steal: StolenLayers, until: TimeInterval)?
+    private static let yes = 6, no = 7
+    static let askFor: TimeInterval = 10
+    private var recDown: Set<Int> = []
+    /// The layer before the first of REC 7 and 8 went down, which may have moved along it.
+    private var layerBefore = 0
+
+    func steal(_ s: StolenLayers) {
+        let l = layout.taking(s)
+        if let toKeep { toKeep(l) } else { layout = l }
+        show(layer: 0)
+        say("SQ layers\nnow on \(s.places)")
+        paint()
+    }
+
+    /// REC 7 and 8 together, with the SQ's layers in use and REC picking them.
+    private func asksToSteal(_ i: Int, _ down: Bool) -> Bool {
+        guard down else { recDown.remove(i); return false }
+        if asking != nil { asking = nil; paint() }          // any REC is an answer: no
+        if recDown.isDisjoint(with: [Self.back, Self.on]) { layerBefore = layer }
+        recDown.insert(i)
+        guard i == Self.back || i == Self.on, recDown.isSuperset(of: [Self.back, Self.on]), followsMixer, mixerOnline,
+              layout.job(Gesture(.rec, held: false), on: model) == .layer else { return false }
+        downAt = downAt.filter { $0.key.button != .rec }    // neither does anything else
+        if layer != layerBefore { show(layer: layerBefore) }
+        flash = nil
+        if let s = stealable { asking = (s, now() + Self.askFor) } else { say("Nothing on the SQ's layers to steal") }
+        paint()
+        return true
+    }
+    private func answered(_ i: Int) -> Bool {
+        guard let a = asking, i == Self.yes || i == Self.no else { return false }
+        asking = nil
+        if i == Self.yes { steal(a.steal) } else { say("Layers left as they were"); paint() }
+        return true
+    }
+
     /// Change it with `use(_:layout:)`.
     private(set) var model = MixerModel.sq
-    var layout: Layout = .standard(.sq) { didSet { if layout != oldValue { layoutChanged() } } }
+    var layout: Layout = .standard(.sq) {
+        didSet {
+            var same = oldValue
+            same.pages = layout.pages
+            if layout != same { layoutChanged() } else if layout != oldValue { pagesChanged() }
+        }
+    }
     var midiChannel = 1 { didSet { reader = NRPNReader(channel: midiChannel) } }
     /// Nil works it out from what the mixer sends.
     var lawChoice: FaderLaw? { didSet { updateLaw(); paint() } }
@@ -345,7 +370,7 @@ final class Controller {
         guard mixerOnline else { return }
         mixerOnline = false
         values = [:]; received = [:]; held = [:]; toAsk = []
-        askedSince = nil; opened = nil; knobDown = [:]; downAt = [:]; selected = nil
+        askedSince = nil; opened = nil; knobDown = [:]; downAt = [:]; selected = nil; asking = nil
         sqLayers = SQLayerGuess(); selectAsked = nil              // it may change layer while we're away
         softKeyDown = Array(repeating: false, count: MCU.strips)
         paint(); onChange()
@@ -427,6 +452,7 @@ final class Controller {
         for (i, until) in justTurned where until <= t { justTurned[i] = nil; repaint = true }
         for (i, n) in notes where n.until <= t { notes[i] = nil; repaint = true }
         if let f = flash, f.until <= t { flash = nil; repaint = true }
+        if let a = asking, a.until <= t { asking = nil; repaint = true }
         if repaint { paint() }
         if surfaceOnline { sendMeters() }
     }
@@ -465,7 +491,7 @@ final class Controller {
     func surfaceDisconnected() {
         surfaceOnline = false
         releaseSoftKeys()
-        opened = nil; knobDown = [:]; downAt = [:]
+        opened = nil; knobDown = [:]; downAt = [:]; asking = nil; recDown = []
         touched = Array(repeating: false, count: MCU.strips)
         mustLift = touched
         onChange()
@@ -504,9 +530,9 @@ final class Controller {
                 pressed(.knob, i, down)
             }
         case .rec(let i, let down):
-            pressed(.rec, i, down)
+            if !asksToSteal(i, down) { pressed(.rec, i, down) }
         case .select(let i, let down):
-            pressed(.select, i, down)
+            if !(down && answered(i)) { pressed(.select, i, down) }
         case .solo(let i, let down):
             if down, !layout.soloPressesSoftKeys {
                 solo(i)
@@ -687,11 +713,18 @@ final class Controller {
         if case .back = job(i) { return turnPage(clicks) }
         guard let s = turns(i), let c = opened else { return }
         guard let set = settings[c.id], let old = set[s] else { return }
-        guard s.works(with: set) else { say("Only a bell has a width: press for shape"); return paint() }
+        guard s.works(with: set) else { say("Only a bell has a width\({ if case .band = job(i) { return ": press for shape" }; return "" }())"); return paint() }
         let new = s.turned(old, by: clicks)
         justTurned[i] = now() + 1.5
         flash = nil
         if new != old { change(s, to: new) } else { paint() }
+    }
+
+    /// Other things on the pages: a channel that's open stays open, to see them.
+    private func pagesChanged() {
+        page = min(page, max(pages.count - 1, 0))
+        bandPart = [:]; justTurned = [:]; knobDown = [:]
+        paint(); onChange()
     }
 
     /// One page per flick, however many clicks it was.
@@ -858,7 +891,7 @@ final class Controller {
     /// trusted, so the faders wait for fresh ones (a tenth of a second or so).
     private func jobsChanged() {
         liftTouched()
-        opened = nil; knobDown = [:]; downAt = [:]
+        opened = nil; knobDown = [:]; downAt = [:]; asking = nil
         notes = [:]; snapBack = [:]
         let keep = held
         values = values.filter { keep[$0.key] != nil }
@@ -913,6 +946,7 @@ final class Controller {
             let text = !mixerOnline ? "Waiting for the \(model.name)" : flash?.text
             return text.map(Self.message)
         }()
+        let question = asking.map { (top: Self.message("Steal SQ layers?"), bottom: Self.message($0.steal.short)) }
         return (0..<MCU.strips).map { i in
             var v = StripView()
             v.rec = recLit(i)
@@ -943,6 +977,12 @@ final class Controller {
                 if !touched[i] { v.bottom = o.text }    // a touched fader still shows its level
             }
             if let message { v.bottom = message[i] }
+            if let question, mixerOnline {
+                let answer = i == Self.yes ? "YES" : i == Self.no ? "NO" : nil
+                v.top = answer ?? question.top[i]; v.bottom = answer == nil ? question.bottom[i] : "SELECT"
+                v.colour = i == Self.yes ? 2 : i == Self.no ? 1 : 7
+                v.select = answer != nil
+            }
             return v
         }
     }

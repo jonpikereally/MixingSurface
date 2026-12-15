@@ -371,6 +371,63 @@ do {    // the SQ's own layers, as "Use SQ Layers"
     r.c.layersHeard(heard); check(r.c.followsMixer, "SQ layers: back")
     r.c.use(.sq, layout: r.c.layout); check(!r.c.followsMixer && r.c.mixerLayers.isEmpty, "SQ layers: forgotten with the mixer")
     r.c.layersHeard(heard); r.c.layout.followsMixer = false; check(!r.c.followsMixer && r.c.layer == 0, "SQ layers: turned off")
+
+    // Stealing them: how they're dealt onto the app's 8 layers
+    func ips(_ r: ClosedRange<Int>) -> [String] { r.map { "ip\($0)" } }
+    func stolen(_ l: [[String]], keepLR: Bool = true) -> StolenLayers? { StolenLayers(l, keepLR: keepLR) }
+    let full = stolen(heard)
+    same(full?.layers.map(\.name), ["SQ A", "SQ A 2", "SQ A-B", "SQ B", "SQ B-C", "SQ C", "SQ C-D", "SQ D"], "steal: too many, so they run on into each other")
+    same(full?.layers[2].strips, ips(15...21) + ["lr"], "steal: the end of A, then B"); same(full?.layers[7].strips, (2...8).map { "aux\($0)" } + ["lr"], "steal: the last that fits")
+    same(full?.count, 75, "steal: 75 channels, LR not counted"); same(full?.used, 8, "steal: all 8 layers")
+    same(full?.left, (1...4).map { "grp\($0)" } + (1...4).map { "fxs\($0)" } + (1...3).map { "mtx\($0)" } + (1...8).map { "dca\($0)" }, "steal: what's left out, in order")
+    same(full?.short, "19 of 75\ndon't fit", "steal: and says so")
+    check(full?.explained(keepLR: true) { $0.uppercased() }.contains("19 of the SQ's 75 channels don't fit and are left out: GRP1, GRP2") == true, "steal: by name")
+    let eights = stolen(heard, keepLR: false)
+    same(eights?.left.count, 12, "steal: in eights more fit"); same(eights?.layers[0].strips, ips(1...8), "steal: with strip 8 free"); same(eights?.layers[7].strips.last, "fxs4", "steal: to the end of D")
+    let small = stolen([["ip3", "", "lr", "ip9"] + ips(11...18), ["ip3", "dca1"], Array(repeating: "", count: 32), ["lr"], [], []])
+    same(small?.layers.prefix(4).map(\.name), ["SQ A", "SQ A 2", "SQ B", "Custom"], "steal: when they fit, each of the SQ's starts a new one")
+    same(small?.layers[0].strips, ["ip3", "ip9"] + ips(11...15) + ["lr"], "steal: gaps are closed, and LR is on strip 8 already"); same(small?.layers[1].strips, ips(16...18) + ["", "", "", "", "lr"], "steal: the rest of A")
+    same(small?.layers[2].strips.prefix(2), ["ip3", "dca1"], "steal: a channel can be on two"); same(small?.used, 3, "steal: 3 layers"); same(small?.left, [], "steal: nothing left out")
+    same(small?.short, "Fills layers 1-3", "steal: where they go"); same(small?.layers.count, 8, "steal: always 8"); same(small?.layers[7].strips, ["", "", "", "", "", "", "", "lr"], "steal: the rest are empty")
+    let same6 = stolen(Array(repeating: ips(1...14), count: 6))
+    same(same6?.used, 2, "steal: repeats go in once when they wouldn't fit"); same(same6?.left, [], "steal: and then nothing's left out")
+    same(stolen([["lr"], []])?.used, nil, "steal: LR alone is nothing to steal"); same(stolen([["lr"], []], keepLR: false)?.layers[0].strips.first, "lr", "steal: unless strip 8 is free")
+    same(stolen([])?.used, nil, "steal: nothing heard")
+    same(stolen([["ip1"]])?.places, "layer 1", "steal: one layer")
+
+    // On the Extender
+    let s = Rig(); s.up()
+    func press(_ e: (Bool) -> SurfaceEvent) { s.c.handle(e(true)); s.c.handle(e(false)) }
+    func both() { s.c.handle(.rec(6, true)); s.c.handle(.rec(7, true)); s.c.handle(.rec(7, false)); s.c.handle(.rec(6, false)) }
+    func tops() -> [String] { s.c.views().map { $0.top.trimmingCharacters(in: .whitespaces) } }
+    same(s.c.stealable, nil, "steal: not before the SQ's layers are heard")
+    s.c.layersHeard(heard); let mine = s.c.layout
+    check(s.c.stealable != nil, "steal: from the menu with or without Use SQ Layers")
+    both(); check(tops()[6] != "YES", "steal: REC 7 and 8 only ask with Use SQ Layers"); same(s.c.layer, 7, "steal: they pick layers as ever")
+    s.c.layout.followsMixer = true; s.run(4)
+    press { .rec(1, $0) }; press { .rec(7, $0) }; same(s.c.layerTitle(s.c.layer), "B: faders 8-14", "steal: somewhere along B")
+    both(); same(tops(), ["Steal", "SQ", "layers?", "", "", "", "YES", "NO"], "steal: both together ask")
+    same(s.c.views().map { $0.bottom.trimmingCharacters(in: .whitespaces) }, ["19 of", "75", "don't", "fit", "", "", "SELECT", "SELECT"], "steal: saying what won't fit")
+    same(s.c.views().map(\.select), [false, false, false, false, false, false, true, true], "steal: SELECT 7 and 8 light"); same(s.c.views().map(\.colour).suffix(2), [2, 1], "steal: in green and red")
+    same(s.c.layerTitle(s.c.layer), "B: faders 8-14", "steal: the layer is where it was"); check(s.c.followsMixer, "steal: nothing has changed yet")
+    press { .select(7, $0) }; check(s.c.followsMixer && tops()[6] != "YES", "steal: SELECT 8 is no"); same(said(s.c), "Layers left as they were", "steal: and says so")
+    s.run(4); both(); s.run(Controller.askFor - 1); same(tops()[6], "YES", "steal: it waits"); s.run(1.5); check(tops()[6] != "YES" && s.c.followsMixer, "steal: for 10 seconds, then it's no")
+    both(); press { .rec(0, $0) }; check(tops()[6] != "YES", "steal: another REC is no as well"); same(s.c.layerTitle(s.c.layer), "A: faders 1-7", "steal: and picks its layer")
+    s.run(4); both(); s.c.mixerDisconnected(); s.c.mixerConnected(); check(tops()[6] != "YES", "steal: losing the mixer is no"); s.up(); s.run(1)
+    s.c.handle(.rec(6, true)); s.c.handle(.rec(6, false)); s.c.handle(.rec(7, true)); s.c.handle(.rec(7, false)); check(tops()[6] != "YES", "steal: one after the other isn't both")
+    // REC held does something too, so presses wait to be let go
+    s.c.layout.jobs = ["rec hold": "spill"]; s.run(4)
+    both(); same(tops()[6], "YES", "steal: asks when holding REC spills"); s.run(1); check(s.c.spilled == nil && tops()[6] == "YES", "steal: and nothing is spilled")
+    s.c.handle(.rec(6, true)); s.c.handle(.rec(6, false)); s.c.handle(.rec(6, true)); s.c.handle(.rec(7, true)); s.run(1); check(s.c.spilled == nil, "steal: not even holding both"); s.c.handle(.rec(6, false)); s.c.handle(.rec(7, false))
+    same(tops()[6], "YES", "steal: asking again")
+    s.sets = []; press { .select(6, $0) }
+    check(!s.c.followsMixer && !s.c.layout.followsMixer, "steal: SELECT 7 is yes, and the app's own layers are in use"); same(s.c.layers, full?.layers, "steal: which are the SQ's now")
+    same(s.c.layer, 0, "steal: starting on the first"); same(said(s.c), "SQ layers now on layers 1-8", "steal: and says so"); same(s.sets.count, 0, "steal: nothing is sent to the mixer")
+    same(s.c.layout.jobs, ["rec hold": "spill"], "steal: Buttons and Knobs are kept"); same(s.c.layout.buses, mine.buses, "steal: and the sends buses")
+    press { .rec(3, $0) }; same(s.c.target(0)?.channel, .input(22), "steal: one press to Ip 22")
+    s.c.layersHeard([]); same(s.c.layers, full?.layers, "steal: they stay without the SQ")
+    s.c.layout.jobs = ["rec press": "open"]; s.c.layersHeard(heard); s.c.layout.followsMixer = true; both(); check(tops()[6] != "YES", "steal: not when REC doesn't pick layers")
+    let cq = Rig(); cq.c.use(.cq, layout: .standard(.cq)); cq.c.layersHeard(heard); same(cq.c.stealable, nil, "steal: not on a CQ")
 }
 for (text, cells) in [("Waiting for the SQ", ["Waiting", "for the", "SQ"]), ("Layer 2\nIp 9-16", ["Layer 2", "Ip 9-16"]),
                       ("Kick drum\nopen. Knob 1: turn = pages, press = back", ["Kick", "drum", "open.", "Knob 1:", "turn =", "pages,", "press =", "back"]),
@@ -1038,6 +1095,66 @@ final class MemoryStore: SettingsStore {
     func object(forKey k: String) -> Any? { values[k] }
     func set(_ v: Any?, forKey k: String) { values[k] = v }
     func set(_ new: [String: Any?]) { for (k, v) in new { values[k] = v } }
+}
+do {    // Channel Pages: what's on the knobs of an open channel, as chosen in Settings
+    var l = Layout.standard(.sq)
+    same(l.channelPages(.input, on: .sq).map(\.name), ["main settings", "high-pass and gate", "compressor"], "pages: an input's standard ones")
+    same(l.channelPages(.mix, on: .sq).map(\.name), ["main settings", "compressor", "graphic EQ, 31 to 125", "graphic EQ, 160 to 630", "graphic EQ, 800 to 3k1", "graphic EQ, 4k to 16k"], "pages: an aux's and LR's")
+    same(l.channelPages(.mix, on: .cq).map(\.name), ["main settings", "compressor"], "pages: no graphic EQ on a CQ")
+    for m in MixerModel.allCases { for s in PageSet.allCases {
+        let items = KnobItem.list(for: s, on: m), ids = items.map(\.id)
+        same(Set(ids).count, ids.count, "pages: each choice once"); check(items.allSatisfy { !$0.title.isEmpty && !$0.labels(clashes: true)[0].isEmpty && $0.labels(clashes: false)[0].count <= 5 }, "pages: each has a name and a short label")
+        check(l.channelPages(s, on: m).allSatisfy { $0.knobs.count == 7 && $0.knobs.allSatisfy { $0.isEmpty || ids.contains($0) } && $0.name.clean(24) == $0.name }, "pages: the standard ones are all choices")
+        // Every setting the mixer has can be reached, whole or as part of another.
+        let reached = Set(items.flatMap { i -> [MixerControl] in
+            switch i.job { case .dynamics(let on, let v): return [on, v]; case .band(let p): return p; default: return [i.control] }
+        })
+        same(reached, Set(MixerControl.list(for: s.example, on: m)), "pages: everything on the \(m.name)'s \(s.title) can be put on a knob")
+    } }
+    check(l.hasStandardPages(.input) && l.pages.isEmpty, "pages: nothing's saved for the standard ones")
+    l.editPages(.input, on: .sq) { $0[0].knobs[6] = "compGain" }
+    check(!l.hasStandardPages(.input) && l.hasStandardPages(.mix), "pages: changing an input's leaves the others"); same(l.channelPages(.input, on: .sq)[0].knobs, ["hpf", "gate", "comp", "lf", "lm", "hm", "compGain"], "pages: as chosen")
+    same((try? JSONDecoder().decode(Layout.self, from: JSONEncoder().encode(l)))?.repaired(for: .sq), l, "pages: saved and read back")
+    same(l.restored(for: .sq).pages, l.pages, "pages: restoring the standard layers keeps them")
+    l.editPages(.input, on: .sq) { $0[0].knobs[6] = "hf" }; check(l.pages.isEmpty, "pages: put back by hand, they're the standard ones again")
+    var odd = l
+    odd.pages = ["input": [.init(name: " My\npage ", knobs: ["comp", "g31", "nonsense"])] + Array(repeating: .new, count: 20), "mix": [], "other": [.new]]
+    let tidy = odd.repaired(for: .sq)
+    same(tidy.pages.keys.sorted(), ["input"], "pages: only the two kinds, and no pages at all means the standard ones"); same(tidy.pages["input"]?.count, 10, "pages: ten at most")
+    same(tidy.pages["input"]?.first, ChannelPage(name: "Mypage", knobs: ["comp", "", "", "", "", "", ""]), "pages: without what an input hasn't got, and always 7 knobs")
+    same(try? JSONDecoder().decode(Layout.self, from: Data(#"{"layers":[],"buses":[]}"#.utf8)).pages, [:], "pages: a layout from before has none")
+
+    // On the Extender
+    let r = Rig(); r.up()
+    var sent: [(MixerControl, Channel, Int)] = []
+    r.c.toSet = { s, c, v in sent.append((s, c, v)); return true }
+    r.c.toSelect = { _, _ in true }
+    func all(_ c: Channel) -> [MixerControl: Int] {
+        var d = Dictionary(uniqueKeysWithValues: MixerControl.list(for: c, on: .sq).map { ($0, $0.range.lowerBound) })
+        for s in [MixerControl.hpf, .gate, .comp, .eq] where d[s] != nil { d[s] = 1 }
+        d[.lfFreq] = MixerControl.raw(hz: 100); d[.hfFreq] = MixerControl.raw(hz: 12500)
+        return d
+    }
+    r.c.settingsRead(["ip1": all(.input(1)), "ip2": all(.input(2)), "lr": all(.lr)])
+    func bottoms() -> [String] { r.c.views().map { $0.bottom.trimmingCharacters(in: .whitespaces) } }
+    func page(_ name: String, _ k: [String]) -> ChannelPage { .init(name: name, knobs: k + Array(repeating: "", count: 7 - k.count)) }
+    r.c.handle(.knobPress(0, true)); r.run(0.6); r.c.handle(.knobPress(0, false)); r.run(4); same(r.c.opened, .input(1), "pages: Ip 1 open")
+    r.c.handle(.knob(0, 1)); r.run(0.5); r.c.handle(.knob(0, 1)); r.run(4); same(r.c.pageInfo?.title, "compressor", "pages: on its third page")
+    r.c.layout.setPages([page("my EQ", ["lfGain", "lfFreq", "lfWidth", "hfFreq", "eq", "", "gateAttack"]), page("unused", []), page("both", ["gateAttack", "compAttack", "gateRelease", "compRelease", "comp"])], .input, on: .sq)
+    same(r.c.opened, .input(1), "pages: changing them in Settings leaves the channel open"); same(r.c.pageInfo?.count, 2, "pages: a page with nothing on it is skipped"); same(r.c.pageInfo?.title, "both", "pages: on the last there is")
+    same(bottoms().map { String($0.prefix(2)) }, ["<I", "GA", "CA", "GR", "CR", "Cm", "", ""], "pages: the gate's and compressor's attack can be told apart on one page")
+    r.c.handle(.knob(0, -1)); r.run(4); same(r.c.pageInfo?.title, "my EQ", "pages: knob 1 still turns them")
+    check(bottoms()[1].hasPrefix("LF") && bottoms()[1].hasSuffix("-15"), "pages: LF gain on knob 2: \(bottoms()[1])"); check(bottoms()[2].hasPrefix("LF") && bottoms()[2].hasSuffix("Hz"), "pages: and its frequency on knob 3: \(bottoms()[2])")
+    same(bottoms()[5], "EQ   on", "pages: the EQ's switch"); same(bottoms()[6], "", "pages: nothing on knob 7"); same(bottoms()[7], "A  50us", "pages: the usual label when there's only one")
+    r.c.handle(.knob(1, 2)); same(sent.last?.0, .lfGain, "pages: turning knob 2 sets LF gain"); r.c.handle(.knob(2, 1)); same(sent.last?.0, .lfFreq, "pages: knob 3 its frequency")
+    r.run(3); r.c.handle(.knobPress(1, true)); r.c.handle(.knobPress(1, false)); let n = sent.count; r.c.handle(.knob(1, 1)); check(sent.count == n + 1 && sent.last?.0 == .lfGain, "pages: pressing one that's a single setting does nothing")
+    r.run(3); r.c.handle(.knobPress(5, true)); r.c.handle(.knobPress(5, false)); check(sent.last?.0 == .eq && sent.last?.2 == 0, "pages: pressing knob 6 switches the EQ")
+    r.run(3); let m = sent.count; r.c.handle(.knob(6, 3)); r.c.handle(.knobPress(6, true)); r.c.handle(.knobPress(6, false)); same(sent.count, m, "pages: an empty knob does nothing")
+    r.c.handle(.select(7, true)); r.c.handle(.select(7, false)); r.run(4); same(r.c.opened, .lr, "pages: SELECT moves to LR"); same(r.c.pageInfo?.count, 6, "pages: which has its own")
+    r.c.handle(.knobPress(0, true)); r.c.handle(.knobPress(0, false)); same(r.c.opened, nil, "pages: knob 1 goes back")
+    r.c.layout.setPages([page("a", []), page("b", [])], .input, on: .sq)
+    r.c.handle(.knobPress(0, true)); r.run(0.6); r.c.handle(.knobPress(0, false)); r.run(4); check(r.c.opened == .input(1) && r.c.pageInfo?.title == "nothing chosen", "pages: with nothing on any page it still opens")
+    r.c.handle(.knobPress(0, true)); r.c.handle(.knobPress(0, false)); same(r.c.opened, nil, "pages: and closes")
 }
 do {    // opening the Virtual Extender Surface when the app starts: this Mac's setting, not a configuration's
     let s = MemoryStore(), b = Bridge(s)

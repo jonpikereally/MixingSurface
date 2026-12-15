@@ -31,6 +31,9 @@ struct Layout: Codable, Equatable {
     /// What SELECT, the knobs and REC do, by `Gesture.key` ("select hold") and
     /// `StripJob` name. A press that isn't here does what it always did (`Jobs.swift`).
     var jobs: [String: String] = [:]
+    /// What's on an open channel's pages, by `PageSet` ("input", "mix"). One that
+    /// isn't here has the standard ones (`Pages.swift`).
+    var pages: [String: [ChannelPage]] = [:]
 
     static let layerCount = 8
     static let colours = ["Off", "Red", "Green", "Yellow", "Blue", "Magenta", "Cyan", "White"]
@@ -52,6 +55,7 @@ struct Layout: Codable, Equatable {
         soloPressesSoftKeys = try c.decodeIfPresent(Bool.self, forKey: .soloPressesSoftKeys) ?? false
         followsMixer = try c.decodeIfPresent(Bool.self, forKey: .followsMixer) ?? false
         jobs = try c.decodeIfPresent([String: String].self, forKey: .jobs) ?? [:]
+        pages = try c.decodeIfPresent([String: [ChannelPage]].self, forKey: .pages) ?? [:]
         if let saved = try c.decodeIfPresent(Bool.self, forKey: .keepLROnStrip8) {
             keepLROnStrip8 = saved
         } else {
@@ -182,6 +186,7 @@ struct Layout: Codable, Equatable {
             return m.bus(id) == nil ? "" : id
         }
         l.jobs = tidyJobs()
+        l.pages = tidyPages(on: m)
         return l
     }
 }
