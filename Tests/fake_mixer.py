@@ -6,9 +6,10 @@ so a shared mistake is less likely. Answers 'get' messages, keeps levels, mutes
 and pans, and echoes nothing for 'set' messages (the document doesn't say
 whether the real mixer does).
 
-  python3 -I fake_mixer.py [port] [linear|audio] [--cq] [--echo] [--log FILE]
+  python3 -I fake_mixer.py [port] [linear|audio] [--cq] [--echo] [--one] [--at ADDRESS] [--log FILE]
 
 With --cq it knows only the parameters in cq_params.txt and uses audio taper.
+With --one it turns others away while somebody is connected, as a real SQ does.
 
 Lines typed on stdin act like somebody at the mixer:
   set MSB LSB COARSE FINE    (hex) change a value and announce it
@@ -16,7 +17,7 @@ Lines typed on stdin act like somebody at the mixer:
   drop                       close the connection
   mute-me / talk             stop / start answering
 """
-import os, socket, sys, threading
+import os, socket, struct, sys, threading
 
 args = [a for a in sys.argv[1:] if a.isdigit() or a in ("linear", "audio")]
 port = int(args[0]) if args else 51325
@@ -26,7 +27,8 @@ known = None
 if cq:
     rows = [l.split() for l in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "cq_params.txt")) if l[0] != "#"]
     known = {(int(r[3], 16), int(r[4], 16)) for r in rows}
-echo = "--echo" in sys.argv
+echo, one = "--echo" in sys.argv, "--one" in sys.argv
+at = sys.argv[sys.argv.index("--at") + 1] if "--at" in sys.argv else "127.0.0.1"
 log = open(sys.argv[sys.argv.index("--log") + 1], "w", buffering=1) if "--log" in sys.argv else None
 ZERO_DB = {"linear": (0x76, 0x5C), "audio": (0x62, 0x00)}[law]
 MINUS_20 = {"linear": (0x63, 0x49), "audio": (0x2E, 0x40)}[law]
@@ -93,9 +95,14 @@ def stdin_loop():
 
 threading.Thread(target=stdin_loop, daemon=True).start()
 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-s.bind(("127.0.0.1", port)); s.listen(1)
-print(f"pretend {'CQ' if cq else 'SQ'} on 127.0.0.1:{port}, {law} taper", flush=True)
+s.bind((at, port)); s.listen(1)
+print(f"pretend {'CQ' if cq else 'SQ'} on {at}:{port}, {law} taper", flush=True)
+def stay(c): serve(c); state["conn"] = None; note("CLOSED"); c.close()
 while True:
-    c, _ = s.accept()
+    c, who = s.accept()
+    if state["conn"]:                                       # only with --one
+        note("REFUSED"); c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)); c.close(); continue
     c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-    state["conn"] = c; note("CONNECTED"); serve(c); state["conn"] = None; note("CLOSED"); c.close()
+    state["conn"] = c; note(f"CONNECTED from {who[1]}" if one else "CONNECTED")
+    if one: threading.Thread(target=stay, args=(c,), daemon=True).start()
+    else: stay(c)

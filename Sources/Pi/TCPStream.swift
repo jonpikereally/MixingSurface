@@ -22,7 +22,7 @@ final class TCPStream {
     /// The mixer stopped taking anything in. A level kept this long is worse than none.
     static let mostWaiting = 1 << 18
 
-    private let host: String, port: UInt16, keepAlive: Bool
+    private let host: String, port: UInt16, keepAlive: Bool, from: UInt16
     private var fd: Int32 = -1
     private var reading: DispatchSourceRead?, writing: DispatchSourceWrite?
     private var waiting: [UInt8] = []
@@ -30,15 +30,36 @@ final class TCPStream {
     private var giveUp: DispatchWorkItem?
     private var buffer = [UInt8](repeating: 0, count: 65536)
 
-    init(host: String, port: UInt16, keepAlive: Bool) { self.host = host; self.port = port; self.keepAlive = keepAlive }
+    /// `from`: the port on this end, when it should be the same one every time.
+    /// With the power cut, the mixer isn't told, keeps the old connection and turns
+    /// the new one away (minutes, on a real SQ-Rack). But a new call from the same
+    /// port doesn't fit the old connection, so the mixer's system asks about it,
+    /// hears that it's gone and drops it at once (RFC 9293, 3.5.1).
+    init(host: String, port: UInt16, keepAlive: Bool, from: UInt16 = 0) {
+        self.host = host; self.port = port; self.keepAlive = keepAlive; self.from = from
+    }
     deinit { close() }
 
     func start() {
         // Never from inside start(): whoever called it isn't expecting an answer yet.
         func fail(_ why: String) { DispatchQueue.main.async { [weak self] in self?.end(why) } }
         guard let number = Net.number(host), port != 0 else { return fail("not an address") }
+        var problem = call(number, from: from)
+        if problem != 0, from != 0 {                            // that port is taken: any other will do
+            if fd >= 0 { Net.close(fd) }
+            problem = call(number, from: 0)
+        }
+        guard problem == 0 else { return fail(Net.why(problem)) }
+        whenWritable()
+        let w = DispatchWorkItem { [weak self] in self?.end("no answer within \(Int(Self.timeout)) seconds") }
+        giveUp = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.timeout, execute: w)
+    }
+
+    /// 0 when it's on its way, otherwise the error.
+    private func call(_ number: UInt32, from: UInt16) -> Int32 {
         fd = Net.socket(stream: true)
-        guard fd >= 0 else { return fail(Net.why(errno)) }
+        guard fd >= 0 else { return errno }
         Net.dontBlock(fd)
         Net.set(fd, Int32(IPPROTO_TCP), TCP_NODELAY, 1)         // a fader can't wait for a full packet
         if keepAlive {
@@ -52,15 +73,11 @@ final class TCPStream {
         #if canImport(Darwin)
         Net.set(fd, SOL_SOCKET, SO_NOSIGPIPE, 1)
         #endif
-        var to = Net.address(number, port)
-        let r = withUnsafePointer(to: &to) { p in
-            p.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        if from != 0 {
+            Net.set(fd, SOL_SOCKET, SO_REUSEADDR, 1)
+            guard Net.with(Net.address(0, from), { bind(fd, $0, $1) }) == 0 else { return errno }
         }
-        guard r == 0 || errno == EINPROGRESS else { return fail(Net.why(errno)) }
-        whenWritable()
-        let w = DispatchWorkItem { [weak self] in self?.end("no answer within \(Int(Self.timeout)) seconds") }
-        giveUp = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.timeout, execute: w)
+        return Net.with(Net.address(number, port)) { connect(fd, $0, $1) } == 0 || errno == EINPROGRESS ? 0 : errno
     }
 
     func cancel() { over = true; close() }
@@ -139,7 +156,15 @@ final class TCPStream {
         giveUp?.cancel(); giveUp = nil
         writing?.cancel(); writing = nil
         guard fd >= 0 else { return }
-        _ = shutdown(fd, Int32(SHUT_RDWR))      // tells the mixer now, whichever copy closes last
+        // Both tell the mixer now, whichever copy closes last.
+        #if !canImport(Darwin)
+        if from != 0 {                          // and this frees the port now, where a goodbye could hold it for a minute
+            var nowhere = sockaddr_in()
+            nowhere.sin_family = sa_family_t(AF_UNSPEC)
+            _ = Net.with(nowhere) { connect(fd, $0, $1) }
+        }
+        #endif
+        _ = shutdown(fd, Int32(SHUT_RDWR))
         if let reading { reading.cancel() } else { Net.close(fd) }
         reading = nil; fd = -1
     }

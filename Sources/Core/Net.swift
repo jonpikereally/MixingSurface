@@ -35,6 +35,13 @@ enum Net {
         #endif
     }
 
+    /// An address in the shape `bind` and `connect` want it.
+    static func with(_ a: sockaddr_in, _ f: (UnsafePointer<sockaddr>, socklen_t) -> Int32) -> Int32 {
+        withUnsafePointer(to: a) { p in
+            p.withMemoryRebound(to: sockaddr.self, capacity: 1) { f($0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+    }
+
     static func close(_ fd: Int32) {
         #if canImport(Glibc)
         _ = Glibc.close(fd)

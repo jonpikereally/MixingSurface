@@ -272,7 +272,13 @@ final class Controller {
     /// whose touch sensors fail: then a fader that moves by itself counts as touched
     /// until it has been still for a moment. The Extender doesn't report the moves
     /// its own motors make, so a move is a hand, or a bump.
-    var needsTouch = true { didSet { if needsTouch { for i in loose.keys.sorted() { handle(.touch(i, false)) } } } }
+    var needsTouch = true {
+        didSet {
+            guard needsTouch != oldValue else { return }
+            if needsTouch { for i in loose.keys.sorted() { handle(.touch(i, false)) } }
+            tellTouch()
+        }
+    }
     /// The faders that count as touched only because they moved, and when they last did.
     private var loose: [Int: TimeInterval] = [:]
     /// Where each fader was last said to be, by the Extender or to it.
@@ -280,7 +286,9 @@ final class Controller {
     /// Until then a move nobody is felt making is ignored: the motor may be pushing
     /// against a hand, which must not set the level of the channel that just landed there.
     private var motorUntil = Array(repeating: -TimeInterval.infinity, count: MCU.strips)
-    static let looseRest: TimeInterval = 0.4, motorTime: TimeInterval = 0.7, looseStart = 100
+    /// `looseRest` is short because the Extender pulls a fader it feels no finger on back
+    /// to where it was last told, so it has to be told the new place soon.
+    static let looseRest: TimeInterval = 0.15, fightRest: TimeInterval = 0.4, motorTime: TimeInterval = 0.7, looseStart = 100
 
     private(set) var layer = 0
     private(set) var bus: Bus? { didSet { blinkSince = now() } }
@@ -499,7 +507,16 @@ final class Controller {
         mustLift = touched; loose = [:]
         seat = Array(repeating: nil, count: MCU.strips)
         motorUntil = Array(repeating: now() + 2, count: MCU.strips)     // it may still be finding its feet
+        tellTouch()
         paint(); onChange()
+    }
+
+    /// Whether the Extender should send the moves of a fader it feels no finger on. Turned
+    /// on, it answers with where each fader is, and that isn't a move.
+    private func tellTouch() {
+        guard surfaceOnline else { return }
+        toSurface(MCU.touchless(!needsTouch), "touchless")
+        for i in 0..<MCU.strips { motorUntil[i] = max(motorUntil[i], now() + Self.motorTime) }
     }
 
     func surfaceDisconnected() {
@@ -862,7 +879,7 @@ final class Controller {
                 // Nudged without a finger on it, or the motor reporting its own
                 // move. Put it back if it ends up somewhere else.
                 snapBack[i] = off > 200 ? t + 0.5 : nil
-                if t < motorUntil[i] { motorUntil[i] = max(motorUntil[i], t + Self.looseRest) }     // still fighting the motor
+                if t < motorUntil[i] { motorUntil[i] = max(motorUntil[i], t + Self.fightRest) }     // still fighting the motor
                 if want == nil { painter.moved(i, to: nil) }        // it's told its place once that's known
                 return
             }
@@ -1031,12 +1048,12 @@ final class Controller {
     }
 
     /// Menu "Resend Everything to the Extender".
-    func repaintAll() { painter.forget(); paint() }
+    func repaintAll() { painter.forget(); tellTouch(); paint() }
 
-    /// Dark strips and buttons, for when the app quits. Motors stay put.
+    /// Dark strips and buttons and faders that need a touch again, for when the app quits. Motors stay put.
     static func blank() -> [[UInt8]] {
         var p = SurfacePainter()
         return p.paint(Array(repeating: StripView(), count: MCU.strips),
-                       touched: Array(repeating: false, count: MCU.strips)).map(\.bytes)
+                       touched: Array(repeating: false, count: MCU.strips)).map(\.bytes) + [MCU.touchless(false)]
     }
 }

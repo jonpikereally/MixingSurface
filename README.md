@@ -52,7 +52,7 @@ Each of the 8 layers has 8 strips: any input, group, FX return, LR, aux, FX send
 
 To change the app's own layers, choose **Edit Layers…** under Layer in the menu. **Edit Faders Control…**, under Faders Control, is where you pick each strip's sends bus.
 
-**If a fader moves but springs back without changing the mixer,** the Extender isn't sensing your finger on it. Turn off **Require touch to move faders** in Settings (or on the Raspberry Pi's page). Every fader then changes its level whenever it moves, so a bump does too. Moves are still ignored for a moment after the app has moved that fader itself, such as on a new layer. Try it with the PA down first.
+**If a fader moves but springs back without changing the mixer,** the Extender isn't sensing your finger on it. Turn off **Require touch to move faders** in Settings (or on the Raspberry Pi's page). From v0.23 this also tells the Extender to send moves it feels no finger on, which a real one needed. Every fader then changes its level whenever it moves, so a bump does too. Moves are still ignored for a moment after the app has moved that fader itself, such as on a new layer. Try it with the PA down first.
 
 **Buttons and Knobs** (in Settings, and on the Raspberry Pi's page) change what pressing and holding SELECT, a knob and REC do; the table above is the standard. Each can select the channel, put the strip's sends bus on the faders, spill the channel's sends, centre the pan, open the channel's settings, pick the layer, or nothing. When holding a button does something, its press happens as you let go; otherwise straight away. MUTE, SOLO, the faders and turning a knob don't change. The menu's Layer and Faders Control say which button does them now.
 
@@ -156,8 +156,14 @@ The message format comes from the notes in [allen-heath-sq-tools](https://github
 
 `Tests/fake_mixer.py` is a pretend SQ, or a CQ with `--cq`. Run it, set the address to 127.0.0.1, and you can try an Extender with no mixer.
 
-## Raspberry Pi (not ready to use)
+## Raspberry Pi (early)
 
-`Sources/Pi` is the same mixer logic for a Raspberry Pi with no screen, so the Extender can work without a computer, with a settings page you open from a phone. It passes the same tests on a Mac (`./test.sh --pi`), but has never run on a Raspberry Pi, and there's nothing to download for one yet.
+`Sources/Pi` is the same mixer logic for a Raspberry Pi with no screen, so the Extender can work without a computer, with a settings page you open from a phone at `http://mixingsurface.local`. It runs on a Raspberry Pi 4 (Raspberry Pi OS Lite, 64-bit) with a real SQ-Rack and Extender, by cable or Wi-Fi. There's no ready-made download yet: you build it on a Mac with `build-pi.sh`, then copy the program and the `pi` folder's files to the Raspberry Pi, where:
+
+- `sudo bash install.sh` installs or updates it. It starts with the Raspberry Pi.
+- `sudo bash add-wifi.sh "Network name"` saves another Wi-Fi network, such as the one you use at gigs. It asks for the password.
+- `sudo bash readonly.sh prepare`, then `sudo bash readonly.sh on`, makes the Raspberry Pi safe to unplug without shutting it down. The memory card is locked, except for the moment a changed setting is saved, so wait about 5 seconds after a change. `sudo bash readonly.sh off` undoes it.
+
+After a power cut the mixer lets the Raspberry Pi back in as soon as it has started. If a write-protected Raspberry Pi ever doesn't start, put its card in a computer, open `cmdline.txt` and take out `overlayroot=tmpfs` at the beginning.
 
 Errors are listed in [ERRORS.md](ERRORS.md). Not affiliated with Allen & Heath or Behringer.

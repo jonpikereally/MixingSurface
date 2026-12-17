@@ -23,6 +23,8 @@ until grep -q go "$CACHE/turn-$$"; do sleep 0.2; done
 rm -f "$CACHE/turn-$$"
 # A copy with Version.swift but no app (as after a release) still needs the app for the probe checks.
 [[ -f Sources/Core/Version.swift && -d MixingSurface.app ]] || ./build.sh >/dev/null
+# On Linux Timer(timeInterval:) goes off at once, then keeps time. These tests run on a Mac, where it waits.
+if grep -rn "Timer(timeInterval:[^)]*repeats" Sources/{Core,Pi} | grep -v "//.*Timer(timeInterval"; then echo "FAIL: use Timer(fire:interval:repeats:), because that goes off at once on a Raspberry Pi"; exit 1; fi
 BUILD=(swiftc -target arm64-apple-macos13 -module-cache-path "$CACHE")
 # The tests keep their own files, never the app's real settings and layouts.
 export MS_FOLDER="$CACHE/mac-data"; rm -rf "$MS_FOLDER"

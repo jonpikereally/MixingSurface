@@ -185,6 +185,7 @@ final class Bridge {
                 }
             }
             r.keeps = self.keeping
+            r.from = NativeReader.ownPort
             r.onSnapshot = { [weak self] in self?.namesRead($0) }
             r.onMeter = { [weak self] packet in
                 guard let self else { return }
@@ -332,6 +333,7 @@ final class Bridge {
             self.namesFailed = 0
             self.readNames()
         }
+        link.from = MixerLink.ownPort
         link.onDown = { [weak self] in
             guard let self else { return }
             ErrorReporter.note("\(self.mixer.name) disconnected")

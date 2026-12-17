@@ -435,7 +435,7 @@ struct SQLayerGuess: Equatable {
 }
 
 final class NativeReader {
-    static let port: UInt16 = 51326
+    static let port: UInt16 = 51326, ownPort: UInt16 = 21326        // as in MixerLink
     static let patience: TimeInterval = 10
 
     /// For the probe: every frame and meter packet, and how long to stay.
@@ -443,6 +443,7 @@ final class NativeReader {
     var onMeter: ([UInt8]) -> Void = { _ in }
     var stay: TimeInterval = 0
     var keeps = false
+    var from: UInt16 = 0
     var onSnapshot: (MixerSnapshot) -> Void = { _ in }
     static let silence: TimeInterval = 6
 
@@ -468,7 +469,7 @@ final class NativeReader {
     func start() {
         guard Net.number(host) != nil else { return finish(.failure(AppError(.badAddress, host))) }
         let meters = openUDP()
-        let c = TCPStream(host: host, port: portNumber, keepAlive: false)
+        let c = TCPStream(host: host, port: portNumber, keepAlive: false, from: from)
         connection = c
         c.onReady = { [weak self] in self?.send(.meterPort(meters)) }
         c.onBytes = { [weak self] in
@@ -520,7 +521,8 @@ final class NativeReader {
     }
 
     private func after(_ s: TimeInterval, _ f: @escaping (NativeReader) -> Void) {
-        let t = Timer(timeInterval: s, repeats: false) { [weak self] _ in if let self, !self.finished { f(self) } }
+        // Not Timer(timeInterval:), which goes off at once on Linux.
+        let t = Timer(fire: Date(timeIntervalSinceNow: s), interval: 0, repeats: false) { [weak self] _ in if let self, !self.finished { f(self) } }
         RunLoop.main.add(t, forMode: .common)
         timers.append(t)
     }

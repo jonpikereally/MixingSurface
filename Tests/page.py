@@ -38,7 +38,8 @@ for _ in range(50):                                             # it has just st
     if state["online"] and any(c.get("mixerName") for c in state["channels"]): break
     time.sleep(0.2)
 check(state["online"] and state["mixer"] == "sq" and state["address"] == "127.0.0.1", "the state says what's connected")
-check([p["code"] for p in state["problems"]] == ["MS-302"], f"and what's wrong: {state['problems']}")
+# On a Raspberry Pi with the app installed, that one may be using a real Extender: MS-303, resource busy.
+check([p["code"] for p in state["problems"] if "Resource busy" not in p["details"]] == ["MS-302"], f"and what's wrong: {state['problems']}")
 check(next(c for c in state["channels"] if c["id"] == "ip1")["mixerName"] == "Vox", "the mixer's names are in it")
 
 s = change("strip", mixer="sq", layer=0, strip=1, channel="ip9", name="<b>Kick</b>", colour=1)

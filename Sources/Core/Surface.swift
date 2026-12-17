@@ -75,6 +75,11 @@ enum MCU {
         [0xF0, 0x00, 0x00, 0x66, extender, 0x72] + (0..<strips).map { UInt8(($0 < c.count ? c[$0] : 0) & 7) } + [0xF7]
     }
 
+    /// Logic Control's "touchless movable faders". Once an Extender has been told where a
+    /// fader belongs, it says nothing about moves it feels no finger on, unless this is on.
+    /// It still doesn't report its motors' own moves.
+    static func touchless(_ on: Bool) -> [UInt8] { [0xF0, 0x00, 0x00, 0x66, extender, 0x0C, on ? 1 : 0, 0xF7] }
+
     /// Printable ASCII, cut or padded to `length`.
     static func ascii(_ text: String, _ length: Int) -> [UInt8] {
         let plain = text.folding(options: [.diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US"))

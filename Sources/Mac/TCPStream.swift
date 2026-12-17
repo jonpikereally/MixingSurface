@@ -19,7 +19,8 @@ final class TCPStream {
     private var over = false
     var isDenied: Bool { connection?.currentPath?.unsatisfiedReason == .localNetworkDenied }
 
-    init(host: String, port: UInt16, keepAlive: Bool) {
+    /// `from` is for the Raspberry Pi, which loses its power without warning.
+    init(host: String, port: UInt16, keepAlive: Bool, from: UInt16 = 0) {
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true                  // a fader can't wait for a full packet
         tcp.connectionTimeout = 4

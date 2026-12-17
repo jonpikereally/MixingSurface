@@ -3,7 +3,8 @@ import Foundation
 extension Timer {
     /// Repeating timer that keeps running while a menu or an alert is open.
     static func common(_ interval: TimeInterval, _ tick: @escaping () -> Void) -> Timer {
-        let t = Timer(timeInterval: interval, repeats: true) { _ in tick() }
+        // Says when to start, because on Linux Timer(timeInterval:) goes off at once (seen on a Pi).
+        let t = Timer(fire: Date(timeIntervalSinceNow: interval), interval: interval, repeats: true) { _ in tick() }
         t.tolerance = interval / 4
         RunLoop.main.add(t, forMode: .common)
         return t

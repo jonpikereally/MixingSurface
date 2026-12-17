@@ -20,6 +20,9 @@ struct Outbox {
 /// Callbacks arrive on the main thread; network work stays off it.
 final class MixerLink {
     static let port: UInt16 = 51325
+    /// The app's own end, the same every time (Pi/TCPStream.swift says why).
+    /// Below the numbers computers give out themselves.
+    static let ownPort: UInt16 = 21325
     enum State: Equatable { case off, connecting, up }
 
     var onUp: () -> Void = {}
@@ -27,6 +30,8 @@ final class MixerLink {
     var onBytes: ([UInt8]) -> Void = { _ in }
     var onProblem: (AppError) -> Void = { _ in }
 
+    /// `ownPort`, for the one link that stays. 0 is any, so a probe can run beside it.
+    var from: UInt16 = 0
     private(set) var state = State.off
     private(set) var host = ""
     private var portNumber = MixerLink.port
@@ -85,7 +90,7 @@ final class MixerLink {
 
     private func connect() {
         retry = nil
-        let c = TCPStream(host: host, port: portNumber, keepAlive: true)
+        let c = TCPStream(host: host, port: portNumber, keepAlive: true, from: from)
         connection = c
         state = .connecting
         c.onReady = { [weak self, weak c] in

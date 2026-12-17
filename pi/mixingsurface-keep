@@ -1,0 +1,49 @@
+#!/bin/bash
+# While the system is read-only (pi/readonly.sh), changes live in memory and are gone
+# after a restart. This copies the ones that matter through to the memory card, which
+# is writable only for that moment. Each file is swapped in whole, so a power cut
+# leaves the old one or the new one. When the system isn't read-only it does nothing.
+#
+#   mixingsurface-keep               the settings (mixingsurface-keep.path runs it)
+#   mixingsurface-keep PATH...       these files or folders
+set -euo pipefail
+TOP=${MS_TOP:-} CARD=${MS_CARD:-/media/root-ro}          # changed only by its test
+[[ "$(findmnt -no FSTYPE "${TOP:-/}")" == overlay ]] || exit 0
+[[ $# -gt 0 ]] || set -- /var/lib/mixingsurface
+for P in "$@"; do [[ -e "$TOP$P" ]] || { echo "There's no $P." >&2; exit 1; }; done
+exec 9> "${MS_LOCK:-/run/mixingsurface-keep.lock}"; flock 9
+
+locked() { findmnt -no FS-OPTIONS "$CARD" | grep -qE '(^|,)ro(,|$)'; }
+lock() {     # Linux refuses while a replaced file is still remembered by the running system, so it's told to forget
+  local N
+  sync -f "$CARD"
+  for N in 1 2 3 4 5 6; do
+    mount -o remount,ro "$CARD" 2>/dev/null && return 0
+    { echo 2 > /proc/sys/vm/drop_caches; } 2>/dev/null || true
+    sleep 0.5
+  done
+  echo "Saved, but the memory card is still writable. It's tried again at the next change." >&2
+}
+copy() {     # copy <more rsync options>: says what it changes
+  local P
+  for P in "${WHAT[@]}"; do
+    local -a HOW=(-a --checksum --omit-dir-times --itemize-changes --exclude=/lock --exclude='*.new' "$@")
+    if [[ -d "$TOP$P" ]]; then
+      [[ -d "$CARD$P" || " $* " == *" --dry-run "* ]] || mkdir -p "$CARD$P"
+      rsync "${HOW[@]}" --delete "$TOP$P/" "$CARD$P/"
+    else
+      rsync "${HOW[@]}" "$TOP$P" "$CARD$P"
+    fi
+  done
+}
+WHAT=("$@")
+for TRY in 1 2 3 4 5; do                                 # something may change while it copies
+  if [[ -z "$(copy --dry-run)" ]]; then
+    [[ $TRY -gt 1 ]] || locked || lock
+    exit 0
+  fi
+  trap lock EXIT
+  [[ $TRY -gt 1 ]] || mount -o remount,rw "$CARD"
+  copy --fsync
+  sleep 0.2
+done

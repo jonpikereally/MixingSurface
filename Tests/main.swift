@@ -1,4 +1,9 @@
 import Foundation
+#if os(macOS)
+let computer = "Mac"
+#else
+let computer = "Raspberry Pi"          // build-pi.sh --tests: the same tests, run on one
+#endif
 
 // Test runner: ./test.sh. Offline checks first, then a real TCP conversation
 // with Tests/fake_mixer.py when a port is given.
@@ -124,7 +129,9 @@ parser.feed(hex("02 F8 F7 C0 05 90 10 7F F0 01 90 11 00")) { got.append($0) }
 same(got, [hex("B0 63 40"), hex("B0 62 00"), hex("B0 06 76"), hex("B0 26 5C"), hex("F0 00 01 02 F7"), hex("C0 05"), hex("90 10 7F"), hex("90 11 00")], "running status, real time, split SysEx")
 var reader = NRPNReader(channel: 1)
 check(reader.read(hex("B0 26 11")) == nil && reader.read(hex("B1 63 40")) == nil, "stray data ignored")
+#if os(macOS)
 same(SurfaceMIDI.bytes(fromUMP: [0x20E30A0B, 0x30160000, 0x66151200, 0x30314142, 0x00000000]), hex("E3 0A 0B F0 00 00 66 15 12 00 41 F7"), "UMP to bytes")
+#endif
 
 // MARK: Extender messages
 same(MCU.decode(hex("E3 00 62")), .fader(3, 0x62 << 7), "fader"); same(MCU.decode(hex("E8 00 62")), nil, "no ninth fader")
@@ -311,6 +318,29 @@ do {    // an Extender whose touch sensors fail: faders that work without one
     check(r.sets.isEmpty && near(Levels.position(raw: r.value(two), law: .linear), 8000) && near(r.motors(1).last, 8000), "touch: nor one moved while the mixer was away")
 }
 
+do {    // the Extender only sends moves it feels no finger on when it's told to (a real one, 2026-12-16)
+    let r = Rig(); r.c.surfaceConnected()
+    func said() -> [[UInt8]] { defer { r.surface = [] }; return r.surface.filter { $0.0 == "touchless" }.map(\.1) }
+    let off = hex("F0 00 00 66 15 0C 00 F7"), on = hex("F0 00 00 66 15 0C 01 F7")
+    same(r.surface.first?.1, off, "touchless: off first of all, in case another app left it on"); _ = said()
+    r.c.mixerConnected(); r.run(3)
+    let two = Channel.input(2).level, zero = Levels.raw(db: 0, law: .linear), at0 = Levels.position(raw: zero, law: .linear)
+    r.change(two, zero); r.run(2); same(said(), [], "touchless: not said again for nothing")
+    r.sets = []; r.c.needsTouch = false; same(said(), [on], "touchless: on when faders may move without a touch")
+    for i in 0..<MCU.strips { r.c.handle(.fader(i, 2000 + i * 900)) }       // it answers with where they are
+    r.run(3); check(r.sets.isEmpty && r.value(two) == zero, "touchless: its answer moves nothing on the mixer")
+    check(r.motors(1).last.map { abs($0 - at0) <= 64 } ?? false, "touchless: and a fader that's somewhere else goes back")
+    r.surface = []; r.c.needsTouch = false; same(said(), [], "touchless: the same choice again says nothing")
+    for p in [11000, 9000, 7000] { r.c.handle(.fader(1, p)); r.run(0.05) }
+    check(r.motors(1).isEmpty, "touchless: a moving fader is left alone"); r.run(0.2)
+    check(r.motors(1).last.map { abs($0 - 7000) <= 64 } ?? false, "touchless: told its new place within 0.25 s, before the Extender pulls it back")
+    r.run(1); r.surface = []; r.c.repaintAll(); same(said(), [on], "touchless: said again by Resend Everything")
+    r.c.surfaceDisconnected(); r.c.needsTouch = true; r.c.needsTouch = false; same(said(), [], "touchless: nothing while it's away")
+    r.c.surfaceConnected(); same(said(), [on], "touchless: said to an Extender that comes back")
+    r.c.needsTouch = true; same(said(), [off], "touchless: off when a touch is needed again")
+    same(Controller.blank().last, off, "touchless: off when the app quits")
+}
+
 do {    // stereo pairs on an SQ: one strip each
     let rights: Set<Int> = [6, 18, 20, 22, 24, 28, 42, 44, 46, 48]
     func ids(_ n: ClosedRange<Int>, without: [Int] = []) -> [String] { n.filter { !without.contains($0) }.map { "ip\($0)" } }
@@ -350,10 +380,10 @@ do {    // stereo pairs on an SQ: one strip each
 
 do {    // a mixer on another network, as after turning its DHCP off
     let here = [(address: Net.number("10.1.0.20") ?? 0, mask: Net.number("255.255.252.0") ?? 0)]
-    same(MixerFinder.offNetwork("10.9.9.9", on: here), "this Mac is on 10.1.0.0 to 10.1.3.255", "network: a mixer elsewhere is MS-211, with this Mac's range")
+    same(MixerFinder.offNetwork("10.9.9.9", on: here), "this \(computer) is on 10.1.0.0 to 10.1.3.255", "network: a mixer elsewhere is MS-211, with this Mac's range")
     same(MixerFinder.offNetwork("10.1.3.200", on: here), nil, "network: one in range isn't")
     same(MixerFinder.offNetwork("127.0.0.1", on: []), nil, "network: nor is this computer")
-    same(MixerFinder.offNetwork("10.9.9.9", on: []), "this Mac isn't on a network", "network: none at all")
+    same(MixerFinder.offNetwork("10.9.9.9", on: []), "this \(computer) isn't on a network", "network: none at all")
     same(MixerFinder.offNetwork("mixer", on: here), nil, "network: a name isn't an address, which is another problem")
     same(MixerFinder.broadcasts().contains(0x7FFF_FFFF), false, "network: never asks the loopback")
 }
@@ -1123,6 +1153,7 @@ do {    // layout file
         let decoded8 = try JSONDecoder().decode(Layout.self, from: JSONSerialization.data(withJSONObject: dict8))
         same(decoded8.keepLROnStrip8, false, "legacy layout with custom strip 8 infers keepLR off")
     } catch { check(false, "legacy layout decode: \(error)") }
+#if os(macOS)
     same(AppPresence.allCases.map(\.showsInDock), [false, true, true], "presence: dock modes")
     same(AppPresence.allCases.map(\.showsInMenuBar), [true, false, true], "presence: menu bar modes")
     let prevPresence = UserDefaults.standard.object(forKey: "appPresence")
@@ -1134,6 +1165,7 @@ do {    // layout file
     pb.appPresence = .both; same(pb.appPresence, .both, "presence: persists both"); same(presenceNotified, 1, "presence: notifies change")
     pb.appPresence = .dock; same(pb.appPresence, .dock, "presence: persists dock"); same(presenceNotified, 2, "presence: notifies dock")
     if let prevPresence { UserDefaults.standard.set(prevPresence, forKey: "appPresence") } else { UserDefaults.standard.removeObject(forKey: "appPresence") }
+#endif
 }
 final class MemoryStore: SettingsStore {
     var values: [String: Any] = [:]
@@ -1231,6 +1263,7 @@ do {    // Require touch to move faders: this Extender's setting, not a configur
     check(!b.controller.needsTouch && s.values["needsTouch"] as? Bool == false, "touch: the setting is kept, and used at once")
     let again = Bridge(s); again.start(); check(!again.controller.needsTouch, "touch: and after starting again"); again.mixer = .cq; check(!again.controller.needsTouch, "touch: on another mixer too"); again.stop()
 }
+#if os(macOS)
 do {    // opening the Virtual Extender Surface when the app starts: this Mac's setting, not a configuration's
     let s = MemoryStore(), b = Bridge(s)
     var told = 0
@@ -1248,6 +1281,7 @@ do {    // opening the Virtual Extender Surface when the app starts: this Mac's 
     same(told, 5, "opens surface: each change is told once, and nothing for choosing it again")
     same(b.configuration.sqRack, nil, "opens surface: configurations are unchanged")
 }
+#endif
 do {    // configurations: the file, and the Mac's menu. Loading one is tested with the Raspberry Pi's parts.
     func wait(_ s: TimeInterval, until done: () -> Bool) {
         let end = Date().addingTimeInterval(s)
@@ -1267,10 +1301,13 @@ do {    // configurations: the file, and the Mac's menu. Loading one is tested w
         same(try Configuration.read(mine.data), mine, "configurations: the same when it's read back")
         do { _ = try Configuration.read(Data(count: Configuration.biggest + 1)); check(false, "configurations: too big") } catch { same((error as? AppError)?.code, .configurationUnreadable, "configurations: too big is MS-506") }
         let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory()).appendingPathComponent("ms-configurations-\(UUID().uuidString)")
-        let saved = Configurations(b, folder: dir), menu = ConfigurationsMenu(saved, bridge: b), m = menu.menu()
+        let saved = Configurations(b, folder: dir)
+#if os(macOS)
+        let menu = ConfigurationsMenu(saved, bridge: b), m = menu.menu()
         func rows() -> [String] { menu.menuNeedsUpdate(m); return m.items.map(\.title) }
         let rest = ["", "Save Configuration…", "Load from File…", "Show in Finder"]
         same(rows(), ["None saved yet"] + rest, "configurations: the menu, empty")
+#endif
         var done = 0
         saved.save(as: "Café") { check($0 == nil, "configurations: saved"); done += 1 }
         saved.save(as: "another") { check($0 == nil, "configurations: saved again"); done += 1 }
@@ -1278,11 +1315,15 @@ do {    // configurations: the file, and the Mac's menu. Loading one is tested w
         try Data("{oops".utf8).write(to: dir.appendingPathComponent("Broken.json"))
         try Data("x".utf8).write(to: dir.appendingPathComponent("Notes.txt"))
         saved.refresh { done += 1 }; wait(3) { done == 3 }
+#if os(macOS)
         same(rows(), ["another", "Broken", "Café"] + rest, "configurations: the menu lists them"); same(m.items.prefix(3).map(\.state), [.on, .off, .off], "configurations: and ticks the last one")
+#endif
         check(saved.has("CAFÉ") && saved.has("cafe\u{301}") && !saved.has("Notes"), "configurations: the same name however it's typed")
         store.values["midiChannel"] = 9
+#if os(macOS)
         same(rows().first, "another  (changed since)", "configurations: says it was changed"); same(m.items.first?.state, .mixed, "configurations: with a dash")
         same(m.items.first?.toolTip, "Load this one: SQ at 10.0.0.5", "configurations: says which mixer")
+#endif
         var code: ErrorCode?; saved.load("Broken") { code = $0?.code; done += 1 }; wait(3) { done == 4 }
         same(code, .configurationUnreadable, "configurations: a damaged one is MS-506"); same(b.midiChannel, 9, "configurations: and nothing changed")
         check(!saved.has(Configurations.before), "configurations: nothing to keep either")
@@ -1382,12 +1423,15 @@ do {
     same(MixerFinder.broadcast(0xC0A80134, mask: 0xFFFFFC00).map(MixerFinder.text), "192.168.3.255", "find: everyone on a /22")
     check(MixerFinder.broadcast(0xC0A80134, mask: 0xFFFFFFFF) == nil && MixerFinder.broadcast(1, mask: 0) == nil, "find: not one machine, or the whole internet")
     let sq = FoundMixer(model: .sq, name: "Stage", address: "10.0.0.5"), rack = FoundMixer(model: .sq, name: "Rack", address: "10.0.0.9"), cq = FoundMixer(model: .cq, name: "CQ18T", address: "10.0.0.6")
+#if os(macOS)
     func rows(_ m: MixerModel, _ a: String, _ f: [FoundMixer], searching: Bool = false, problem: Bool = false) -> [MixerPicker.Row] {
         let r = MixerPicker.rows(m, address: a, found: f, searching: searching, problem: problem)
         same(Array(r.suffix(2)), [.line, .enter], "mixer menu: an address can always be typed")
         return Array(r.dropLast(2))
     }
+#endif
     same(MixerFinder.sorted([sq, rack]), [rack, sq], "find: by name")
+#if os(macOS)
     same(rows(.sq, "", [], searching: true), [.note("Searching…")], "mixer menu: searching")
     same(rows(.sq, "", []), [.note("No SQ found on this network")], "mixer menu: none")
     same(rows(.sq, "10.0.0.5", [rack, sq, cq]), [.mixer(rack, current: false), .mixer(sq, current: true), .note("CQ18T also found: choose CQ under Format")], "mixer menu: this format's mixers, and a word about the rest")
@@ -1395,6 +1439,8 @@ do {
     same(rows(.cq, "10.0.0.5", [sq]), [.typed("10.0.0.5", missing: true), .note("No CQ found on this network"), .note("Stage also found: choose SQ under Format")], "mixer menu: an SQ's address doesn't count as a CQ")
     same(rows(.sq, "10.0.0.7", [], searching: true), [.typed("10.0.0.7", missing: false), .note("Searching…")], "mixer menu: not missing until the search ends")
     same(rows(.sq, "10.0.0.7", [], problem: true), [.typed("10.0.0.7", missing: false), .problem], "mixer menu: couldn't search")
+#endif
+    _ = cq
     check(MixerLink.isAddress("192.168.1.60") && !MixerLink.isAddress("mixer") && !MixerLink.isAddress("192.168.1.600") && !MixerLink.isAddress(""), "addresses")
 }
 print("offline: \(passed) passed, \(failures) failed")
@@ -1405,19 +1451,28 @@ if let i = CommandLine.arguments.firstIndex(of: "--find"), CommandLine.arguments
         while Date() < end, !done() { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
     }
     UserDefaults.standard.register(defaults: ["mixer": "sq", "mixerAddress": "10.255.255.1"])
-    let b = Bridge(), f = MixerFinder(port: port, targets: { [0x7F000001] }), p = MixerPicker(bridge: b, finder: f), menu = p.menu()
+    let b = Bridge(), f = MixerFinder(port: port, targets: { [0x7F000001] })
+#if os(macOS)
+    let p = MixerPicker(bridge: b, finder: f), menu = p.menu()
     func titles() -> [String] { menu.items.map(\.title) }
     p.menuNeedsUpdate(menu); p.menuWillOpen(menu)
     same(titles(), ["10.255.255.1", "Searching…", "", "Enter Address…"], "find: the menu opens at once")
+#else
+    _ = b; f.search()
+#endif
     wait(2) { !f.found.isEmpty }
     same(f.found, [FoundMixer(model: .cq, name: "CQ18T_0001", address: "127.0.0.1")], "find: one answer is enough, and two are one mixer")
     wait(2) { f.found.count == 2 }
+#if os(macOS)
     same(titles(), ["Stage SQ  (127.0.0.1)", "10.255.255.1", "Searching…", "CQ18T_0001 also found: choose CQ under Format", "", "Enter Address…"], "find: an open menu fills in, even when the first question is lost")
+#endif
     wait(4) { !f.searching }
     check(f.problem == nil && f.found.count == 2, "find: the search ends")
+#if os(macOS)
     same(titles().dropFirst().first, "10.255.255.1  (didn't answer the search)", "find: and says who didn't answer")
     same(menu.items.map(\.state), [.off, .on, .off, .off, .off], "find: the current address is ticked")
     p.menuDidClose(menu)
+#endif
 
     let nobody = MixerFinder(port: port + 1, targets: { [0x7F000001] }); nobody.search(); wait(4) { !nobody.searching }
     check(nobody.found.isEmpty && nobody.problem == nil, "find: nobody there isn't an error")
