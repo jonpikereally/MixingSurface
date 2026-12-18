@@ -6,6 +6,7 @@ final class Bridge {
     let controller = Controller()
     let link = MixerLink()
     let surface = SurfaceMIDI(), network = NetworkExtender()
+    let activity = ActivityLog()
     var onChange: () -> Void = {}
     var onSurfacePaint: ([StripView]) -> Void = { _ in }
     var onMeterStep: (Int, Int) -> Void = { _, _ in }
@@ -24,7 +25,11 @@ final class Bridge {
     private var keeping = false
     private var clock: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
-    init(_ settings: SettingsStore = UserDefaults.standard) { self.settings = settings }
+    init(_ settings: SettingsStore = UserDefaults.standard) {
+        self.settings = settings
+        controller.activity = activity
+        controller.showLocked = showLocked
+    }
 
     static let silentAfter: TimeInterval = 5
     static let missingAfter: TimeInterval = 4
@@ -96,6 +101,44 @@ final class Bridge {
     }
     static let needsTouchTitle = "Require touch to move faders"
     static let needsTouchNote = "Turn this off if a fader springs back because the Extender doesn't sense your finger on it. Every fader then moves its level whenever it moves, so a bump does too."
+    /// Locks disruptive setup and configuration changes during a show.
+    /// Belongs to this computer, not to a saved configuration.
+    var showLocked: Bool {
+        get { settings.object(forKey: "showLocked") as? Bool ?? false }
+        set {
+            guard newValue != showLocked else { return }
+            settings.set(newValue, forKey: "showLocked")
+            controller.showLocked = newValue
+            ErrorReporter.note(newValue ? "Show Lock turned on" : "Show Lock turned off")
+            activity.record(.sys, .bridge, .status, newValue ? "Show Lock ON" : "Show Lock OFF")
+            onChange()
+        }
+    }
+    static let showLockTitle = "Show Lock"
+    static let showLockNote = "Locks mixer, connection, layout and configuration changes during a show. Faders, mutes, sends, Reconnect, Resend and Live Monitor keep working."
+    /// Session-only: disconnects from the mixer without quitting so another app
+    /// can use its MIDI port. Never persisted across restarts so a power cut always reconnects.
+    var mixerPaused = false {
+        didSet {
+            guard mixerPaused != oldValue else { return }
+            controller.mixerPaused = mixerPaused
+            if mixerPaused {
+                for c in [ErrorCode.mixerUnreachable, .offNetwork, .mixerSilent, .mixerBusy, .badAddress, .noAddress, .localNetworkDenied] { clear(c) }
+                stopNames()
+                link.stop()
+                ErrorReporter.note("\(mixer.name) link paused")
+                activity.record(.sys, .bridge, .status, "\(mixer.name) link paused")
+                onChange()
+            } else {
+                ErrorReporter.note("\(mixer.name) link resumed")
+                activity.record(.sys, .bridge, .status, "\(mixer.name) link resumed")
+                connectMixer()
+            }
+        }
+    }
+    static let pauseTitle = "Pause Mixer Link"
+    static let resumeTitle = "Resume Mixer Link"
+    static let pauseNote = "Disconnects from the mixer without stopping MixingSurface, so another app can use its MIDI connection. The mix stays as it is."
     /// The Extender is at `extenderAddress` on the network, instead of on a MIDI port.
     var extenderOnNetwork: Bool {
         get { settings.object(forKey: "extenderOnNetwork") as? Bool ?? false }
@@ -163,9 +206,9 @@ final class Bridge {
     private func readNames(after delay: TimeInterval = 0) {
         namesAgain?.cancel(); namesAgain = nil
         keeping = listens
-        guard readsNames || keeping, !mixerAddress.isEmpty else { names?.cancel(); names = nil; return }
+        guard !mixerPaused, readsNames || keeping, !mixerAddress.isEmpty else { names?.cancel(); names = nil; return }
         let w = DispatchWorkItem { [weak self] in
-            guard let self, self.readsNames || self.listens else { return }
+            guard let self, !self.mixerPaused, self.readsNames || self.listens else { return }
             self.names?.cancel()
             let model = self.mixer
             let r = NativeReader(model, host: self.mixerAddress, port: self.namesPort) { [weak self] result in
@@ -186,17 +229,41 @@ final class Bridge {
             }
             r.keeps = self.keeping
             r.from = NativeReader.ownPort
-            r.onSnapshot = { [weak self] in self?.namesRead($0) }
+            r.onSnapshot = { [weak self] in
+                guard let self else { return }
+                self.activity.record(.rx, .native, .poll, "\(model.name) snapshot", advanced: true)
+                self.namesRead($0)
+            }
             r.onMeter = { [weak self] packet in
                 guard let self else { return }
                 if model == .cq, let s = MixerSnapshot.cqSolos(packet) { self.controller.solosHeard(s) }
                 else if self.showsMeters, let m = MixerMeters(packet, from: model) { self.controller.metersHeard(m) }
             }
-            r.onFrame = { [weak self] in if model == .sq, let (c, on) = MixerSnapshot.solo($0) { self?.controller.soloHeard(c, on) }
-                else if model == .sq, let n = MixerSnapshot.layerKey($0) { self?.controller.layerKeyHeard(n) }
-                else if model == .sq, let (s, c) = MixerSnapshot.selKey($0) { self?.controller.selKeyHeard(strip: s, c) }
-                else if model.selects, let c = MixerSnapshot.selected($0) { self?.controller.selectionHeard(c) }
-                else if let (s, c, v) = MixerSnapshot.changed($0, on: model) { self?.controller.settingHeard(s, c, v) } }
+            r.onFrame = { [weak self] frame in
+                guard let self else { return }
+                let raw = [frame.kind] + frame.body
+                if model == .sq, let (c, on) = MixerSnapshot.solo(frame) {
+                    self.activity.record(.rx, .native, .button, "\(ParamLookup.label(c, on: model, name: self.controller.name)) solo \(on ? "ON" : "OFF")", bytes: raw)
+                    self.controller.soloHeard(c, on)
+                } else if model == .sq, let n = MixerSnapshot.layerKey(frame) {
+                    let letter = String(UnicodeScalar(UInt8(65 + n)))
+                    self.activity.record(.rx, .native, .control, "SQ layer \(letter)", bytes: raw)
+                    self.controller.layerKeyHeard(n)
+                } else if model == .sq, let (s, c) = MixerSnapshot.selKey(frame) {
+                    let who = c.map { ParamLookup.label($0, on: model, name: self.controller.name) } ?? "?"
+                    self.activity.record(.rx, .native, .control, "SQ Sel strip \(s + 1) (\(who))", bytes: raw, advanced: true)
+                    self.controller.selKeyHeard(strip: s, c)
+                } else if model.selects, let c = MixerSnapshot.selected(frame) {
+                    if c != self.controller.selected {
+                        let text = c.map { "Selected \(ParamLookup.label($0, on: model, name: self.controller.name))" } ?? "Selection cleared"
+                        self.activity.record(.rx, .native, .control, text, bytes: raw)
+                    }
+                    self.controller.selectionHeard(c)
+                } else if let (s, c, v) = MixerSnapshot.changed(frame, on: model) {
+                    self.activity.record(.rx, .native, .control, "\(ParamLookup.label(c, on: model, name: self.controller.name)) \(s.name) → \(s.text(v))", bytes: raw)
+                    self.controller.settingHeard(s, c, v)
+                }
+            }
             self.names = r
             r.start()
         }
@@ -307,20 +374,35 @@ final class Bridge {
         controller.toSolo = { [weak self] c, on in
             guard let self, let r = self.names, r.keeps else { return false }
             if case .aux(let n) = c, n > self.controller.mixerAuxes ?? 0 { return false }
-            return r.solo(c, on)
+            guard r.solo(c, on) else { return false }
+            let raw = self.mixer.place(c).map { p -> [UInt8] in
+                self.mixer == .cq ? NativeRequest.toggleSolo(place: UInt8(p)).bytes : NativeRequest.solo(place: UInt8(p), on: on).bytes
+            } ?? []
+            self.activity.record(.tx, .native, .button, "\(ParamLookup.label(c, on: self.mixer, name: self.controller.name)) solo \(on ? "ON" : "OFF")", bytes: raw)
+            return true
         }
         controller.toSelect = { [weak self] c, strip in
             guard let self, let r = self.names, r.keeps else { return false }
             if case .aux(let n) = c, n > self.controller.mixerAuxes ?? 0 { return false }
-            return r.select(c, strip: strip)
+            guard r.select(c, strip: strip) else { return false }
+            let raw = self.mixer.place(c).map { NativeRequest.select(strip: UInt8(strip), place: UInt8($0)).bytes } ?? []
+            self.activity.record(.tx, .native, .control, "Select \(ParamLookup.label(c, on: self.mixer, name: self.controller.name)) (strip \(strip + 1))", bytes: raw)
+            return true
         }
         controller.toShowLayer = { [weak self] l in
-            guard let r = self?.names, r.keeps else { return false }
-            return r.showLayer(l)
+            guard let self, let r = self.names, r.keeps, r.showLayer(l) else { return false }
+            let letter = String(UnicodeScalar(UInt8(65 + l)))
+            self.activity.record(.tx, .native, .control, "SQ-Rack layer \(letter)", bytes: NativeRequest.layer(UInt8(l)).bytes)
+            return true
         }
         controller.toSet = { [weak self] s, c, v in
-            guard let r = self?.names, r.keeps else { return false }
-            return r.set(s, c, v)
+            guard let self, let r = self.names, r.keeps, r.set(s, c, v) else { return false }
+            let raw: [UInt8] = {
+                guard let p = self.mixer.place(c), let spot = s.spot(for: c, on: self.mixer) else { return [] }
+                return NativeRequest.set(spot, place: UInt8(p), v).bytes
+            }()
+            self.activity.record(.tx, .native, .control, "\(ParamLookup.label(c, on: self.mixer, name: self.controller.name)) \(s.name) → \(s.text(v))", bytes: raw)
+            return true
         }
         controller.onChange = { [weak self] in self?.onChange() }
         controller.onScene = { [weak self] in if let self, !self.keeping { self.readNames(after: 1.5) } }      // a scene can rename channels
@@ -328,6 +410,7 @@ final class Bridge {
         link.onUp = { [weak self] in
             guard let self else { return }
             ErrorReporter.note("\(self.mixer.name) connected")
+            self.activity.record(.sys, .bridge, .status, "\(self.mixer.name) connected (\(self.mixerAddress))")
             for c in [ErrorCode.mixerUnreachable, .offNetwork, .localNetworkDenied, .badAddress, .noAddress] { self.clear(c) }
             self.controller.mixerConnected()
             self.namesFailed = 0
@@ -337,6 +420,7 @@ final class Bridge {
         link.onDown = { [weak self] in
             guard let self else { return }
             ErrorReporter.note("\(self.mixer.name) disconnected")
+            self.activity.record(.sys, .bridge, .status, "\(self.mixer.name) disconnected")
             self.controller.mixerDisconnected()
         }
         link.onBytes = { [weak self] in self?.controller.mixerSent($0) }
@@ -363,6 +447,8 @@ final class Bridge {
         controller.midiChannel = midiChannel
         controller.lawChoice = faderLaw
         controller.needsTouch = needsTouch
+        controller.showLocked = showLocked
+        controller.mixerPaused = mixerPaused
         controller.use(mixer, layout: l)
         controller.sqIsRack = mixer == .sq && sqRack
     }
@@ -374,6 +460,7 @@ final class Bridge {
         if !controller.rightHalves.isEmpty { aroundLayersMove { controller.pairsHeard([]) } }
         // The same mixer's layers stay in use until it sends them again, so the faders don't run off and back.
         if !controller.mixerLayers.isEmpty, layersFrom != mixerAddress { aroundLayersMove { controller.layersHeard([]) } }
+        if mixerPaused { link.stop(); onChange(); return }
         if mixerAddress.isEmpty { link.stop(); report(AppError(.noAddress)) } else { link.start(host: mixerAddress) }
         onChange()
     }
@@ -382,12 +469,17 @@ final class Bridge {
         if hasSurface {
             surfaceMissingSince = nil
             clear(.extenderNotFound); clear(.extenderSendFailed); if hasExtender { clear(.extenderNoAnswer) }
-            if !controller.surfaceOnline { controller.surfaceConnected() }
-            else { controller.repaintAll() }
+            if !controller.surfaceOnline {
+                activity.record(.sys, .bridge, .status, "Surface connected (\(extenderName ?? "Virtual Surface"))")
+                controller.surfaceConnected()
+            } else { controller.repaintAll() }
             if controller.mixerOnline, listens != keeping || (listens && names == nil) { namesFailed = 0; readNames() }
         } else {
             surfaceMissingSince = clock
-            if controller.surfaceOnline { controller.surfaceDisconnected() }
+            if controller.surfaceOnline {
+                activity.record(.sys, .bridge, .status, "Surface disconnected")
+                controller.surfaceDisconnected()
+            }
         }
         onChange()
     }
@@ -415,7 +507,7 @@ final class Bridge {
 
     func reconnect() {
         if extenderOnNetwork { network.reconnect() } else { surface.reconnect() }
-        connectMixer()
+        if mixerPaused { mixerPaused = false } else { connectMixer() }
     }
 
     /// Dark displays and buttons when the app quits. The faders don't move.
@@ -430,7 +522,10 @@ final class Bridge {
     }
 
     func report(_ e: AppError, logged: Bool = false) {
-        if problems[e.code] == nil, !logged { ErrorReporter.log(e) }        // once, not on every retry
+        if problems[e.code] == nil, !logged {
+            ErrorReporter.log(e)        // once, not on every retry
+            activity.record(.sys, .bridge, .status, "\(e.code.rawValue): \(e.code.summary)")
+        }
         problems[e.code] = e
         onChange()
     }

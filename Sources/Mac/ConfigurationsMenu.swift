@@ -27,20 +27,22 @@ final class ConfigurationsMenu: NSObject, NSMenuDelegate {
             i.target = self; i.state = on; i.representedObject = what; i.toolTip = tip; i.isEnabled = a != nil
             menu.addItem(i)
         }
+        let locked = bridge.showLocked
         if saved.list.isEmpty { add("None saved yet", nil) }
         for s in saved.list {
             let mine = s.name == saved.current
-            add(s.name + (mine && saved.isChanged ? "  (changed since)" : ""), #selector(load(_:)), on: !mine ? .off : saved.isChanged ? .mixed : .on, s.name,
-                tip: s.mixer.map { "Load this one: \($0.name)\(s.address.isEmpty ? "" : " at \(s.address)")" } ?? "This file can't be read.")
+            add(s.name + (mine && saved.isChanged ? "  (changed since)" : ""), locked ? nil : #selector(load(_:)), on: !mine ? .off : saved.isChanged ? .mixed : .on, s.name,
+                tip: locked ? "Show Lock is on — unlock Show Lock to load a configuration."
+                : s.mixer.map { "Load this one: \($0.name)\(s.address.isEmpty ? "" : " at \(s.address)")" } ?? "This file can't be read.")
         }
         menu.addItem(.separator())
         add("Save Configuration…", #selector(save), tip: "The mixer, its address and options, and the layers, names and colours for both SQ and CQ")
-        add("Load from File…", #selector(openFile), tip: "One from another Mac, or from a Raspberry Pi's settings page")
+        add("Load from File…", locked ? nil : #selector(openFile), tip: locked ? "Show Lock is on — unlock Show Lock to load a configuration." : "One from another Mac, or from a Raspberry Pi's settings page")
         add("Show in Finder", #selector(showFolder), tip: "To copy, rename or delete them")
     }
 
     @objc private func load(_ i: NSMenuItem) {
-        guard let name = i.representedObject as? String, let s = saved.list.first(where: { $0.name == name }) else { return }
+        guard !bridge.showLocked, let name = i.representedObject as? String, let s = saved.list.first(where: { $0.name == name }) else { return }
         beforeUse()
         guard mayLeave(saved.leavesMixer(s), "Load “\(name)”?", to: s.address) else { return }
         saved.load(name) { [weak self] in self?.finished($0) }
@@ -83,6 +85,7 @@ final class ConfigurationsMenu: NSObject, NSMenuDelegate {
     }
 
     @objc private func openFile() {
+        guard !bridge.showLocked else { return }
         beforeUse()
         let p = NSOpenPanel()
         p.allowedContentTypes = [.json]

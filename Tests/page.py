@@ -26,7 +26,7 @@ def raw(data, wait=8):
     finally: s.close()
     return got
 
-for path, kind in [("/", "text/html"), ("/page.css", "text/css"), ("/page.js", "text/javascript"), ("/icon.svg", "image/svg+xml"), ("/state", "application/json"), ("/log", "text/plain")]:
+for path, kind in [("/", "text/html"), ("/page.css", "text/css"), ("/page.js", "text/javascript"), ("/icon.svg", "image/svg+xml"), ("/state", "application/json"), ("/monitor", "application/json"), ("/monitor/all", "application/json"), ("/log", "text/plain")]:
     s, d, h = ask("GET", path)
     check(s == 200 and h["Content-Type"].startswith(kind) and len(d) == int(h["Content-Length"]), f"GET {path}: {s}")
     check("default-src 'none'" in h["Content-Security-Policy"] and h["X-Content-Type-Options"] == "nosniff" and h["X-Frame-Options"] == "DENY" and h["Cache-Control"] == "no-store", f"{path}: security headers")
@@ -46,6 +46,30 @@ s = change("strip", mixer="sq", layer=0, strip=1, channel="ip9", name="<b>Kick</
 check(s["layers"][0]["strips"][1] == "ip9" and s["labels"]["ip9"] == {"name": "<b>Kick</b>", "colour": 1} and "refused" not in s, "a change is made and shown")
 s = change("strip", mixer="cq", layer=0, strip=1, channel="ip2")
 check(s["refused"]["code"] == "MS-402" and s["layers"][0]["strips"][1] == "ip9", "a change for another mixer is refused")
+
+# Live Monitor, Show Lock and Pause Mixer Link over HTTP
+mon = json.loads(ask("GET", "/monitor")[1])
+mon_all = json.loads(ask("GET", "/monitor/all")[1])
+check(isinstance(mon["events"], list) and len(mon_all["events"]) >= len(mon["events"]), "monitor endpoints return decoded events")
+s = change("showLock", on=True)
+check(s["showLocked"] is True, "Show Lock turns on")
+s = change("strip", mixer="sq", layer=0, strip=1, channel="ip2")
+check(s["refused"]["code"] == "MS-402" and "Show Lock" in s["refused"]["details"] and s["layers"][0]["strips"][1] == "ip9", "Show Lock refuses strip edits")
+s = change("pauseMixer", on=True)
+check(s["refused"]["code"] == "MS-402" and not s["paused"], "Show Lock refuses pausing the mixer link")
+s = change("reconnect")
+check("refused" not in s, "Show Lock still allows Reconnect")
+s = change("showLock", on=False)
+check(s["showLocked"] is False, "Show Lock turns off")
+s = change("pauseMixer", on=True)
+check(s["paused"] is True and s["online"] is False, "Pause Mixer Link disconnects from the mixer")
+s = change("pauseMixer", on=False)
+check(s["paused"] is False, "Resume Mixer Link resumes connecting")
+for _ in range(50):
+    state = json.loads(ask("GET", "/state")[1])
+    if state["online"]: break
+    time.sleep(0.2)
+check(state["online"], "mixer reconnects after resuming")
 s = change("saveConfiguration", name="Café 100%")
 check([(c["name"], c["current"]) for c in s["configurations"]] == [("Café 100%", True)], "a configuration is saved")
 st, file, _ = ask("GET", "/configurations/Caf%C3%A9%20100%25")

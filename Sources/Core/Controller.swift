@@ -13,6 +13,16 @@ final class Controller {
     var onChange: () -> Void = {}
     var onPaint: ([StripView]) -> Void = { _ in }
     var onScene: () -> Void = {}
+    var activity: ActivityLog?
+    /// True while the user paused the mixer link on purpose (freeing the mixer's MIDI port).
+    var mixerPaused = false { didSet { if mixerPaused != oldValue { paint(); onChange() } } }
+    /// True while Show Lock is on: blocks hardware REC 7+8 Steal SQ Layers during a gig.
+    var showLocked = false
+    /// Last scene recalled over MIDI (1-based on SQ), cleared on disconnect.
+    private(set) var currentScene: Int?
+    private var sceneBank = 0
+    private var noTouchLogged: [Int: TimeInterval] = [:]
+    private var offlineFaderLogged: [Int: TimeInterval] = [:]
     /// By channel id, read from the mixer. What's set in Settings wins.
     var mixerLabels: [String: Layout.Label] = [:] { didSet { if mixerLabels != oldValue { paint() } } }
 
@@ -231,6 +241,7 @@ final class Controller {
         if let toKeep { toKeep(l) } else { layout = l }
         show(layer: 0)
         say("SQ layers\nnow on \(s.places)")
+        activity?.record(.sys, .bridge, .status, "Stole SQ layers into \(s.places)")
         paint()
     }
 
@@ -240,7 +251,7 @@ final class Controller {
         if asking != nil { asking = nil; paint() }          // any REC is an answer: no
         if recDown.isDisjoint(with: [Self.back, Self.on]) { layerBefore = layer }
         recDown.insert(i)
-        guard i == Self.back || i == Self.on, recDown.isSuperset(of: [Self.back, Self.on]), followsMixer, mixerOnline,
+        guard !showLocked, i == Self.back || i == Self.on, recDown.isSuperset(of: [Self.back, Self.on]), followsMixer, mixerOnline,
               layout.job(Gesture(.rec, held: false), on: model) == .layer else { return false }
         downAt = downAt.filter { $0.key.button != .rec }    // neither does anything else
         if layer != layerBefore { show(layer: layerBefore) }
@@ -366,6 +377,7 @@ final class Controller {
         mixerDisconnected()
         model = m
         bus = nil; spilled = nil; layer = 0; flash = nil
+        currentScene = nil; sceneBank = 0; noTouchLogged = [:]; offlineFaderLogged = [:]
         mixerLayers = []; mixerLayer = nil; sqLayers = SQLayerGuess(); selectAsked = nil
         mixerLabels = [:]; mixerAuxes = nil; rightHalves = []; solos = []; soloHeld = [:]; settings = [:]; settingHeld = [:]
         law = .audio
@@ -390,6 +402,7 @@ final class Controller {
         mixerOnline = false
         values = [:]; received = [:]; held = [:]; toAsk = []
         askedSince = nil; opened = nil; knobDown = [:]; downAt = [:]; selected = nil; asking = nil
+        currentScene = nil; sceneBank = 0; noTouchLogged = [:]; offlineFaderLogged = [:]
         sqLayers = SQLayerGuess(); selectAsked = nil              // it may change layer while we're away
         softKeyDown = Array(repeating: false, count: MCU.strips)
         paint(); onChange()
@@ -398,15 +411,42 @@ final class Controller {
     func mixerSent(_ bytes: [UInt8]) {
         guard mixerOnline else { return }
         var changed = false, sceneChanged = false
+        let ch = UInt8((midiChannel - 1) & 0x0F)
         parser.feed(bytes) { m in
-            if m.count == 2, m[0] == 0xC0 | UInt8((midiChannel - 1) & 0x0F) { sceneChanged = true; return }
+            if m.count == 3, m[0] == 0xB0 | ch, m[1] == 0 { sceneBank = Int(m[2]); return }
+            if m.count == 2, m[0] == 0xC0 | ch {
+                let scene = sceneBank * 128 + Int(m[1]) + 1
+                currentScene = scene
+                sceneChanged = true
+                activity?.record(.rx, .mixer, .scene, "Scene \(scene) recall", bytes: m)
+                return
+            }
             guard let (p, v) = reader.read(m) else { return }
             lastHeard = now(); askedSince = nil
             received[p] = v
-            if held[p] != nil { return }
-            if values[p] != v { values[p] = v; changed = true }
+            let wasKnown = values[p] != nil
+            let wasDifferent = values[p] != v
+            if held[p] != nil {
+                if let a = activity {
+                    let d = ParamLookup.describe(p, value: v, on: model, law: law, name: self.name)
+                    a.record(.rx, .mixer, .poll, "\(d.text) (held)", bytes: NRPN.set(p, v, channel: midiChannel), advanced: true)
+                }
+                return
+            }
+            if wasDifferent {
+                values[p] = v; changed = true
+                if let a = activity {
+                    let d = ParamLookup.describe(p, value: v, on: model, law: law, name: self.name)
+                    let raw = NRPN.set(p, v, channel: midiChannel)
+                    if wasKnown { a.record(.rx, .mixer, d.kind, d.text, bytes: raw, advanced: false) }
+                    else { a.record(.rx, .mixer, .poll, "Read \(d.text)", bytes: raw, advanced: true) }
+                }
+            } else if let a = activity {
+                let d = ParamLookup.describe(p, value: v, on: model, law: law, name: self.name)
+                a.record(.rx, .mixer, .poll, "\(d.text) (unchanged)", bytes: NRPN.set(p, v, channel: midiChannel), advanced: true)
+            }
         }
-        if sceneChanged { askVisible(); onScene() }
+        if sceneChanged { askVisible(); onScene(); onChange() }
         if changed { updateLaw(); paint(); onChange() }
     }
 
@@ -414,10 +454,14 @@ final class Controller {
     var silentFor: TimeInterval { askedSince.map { now() - $0 } ?? 0 }
 
     private func updateLaw() {
-        if let lawChoice { law = lawChoice; return }
-        guard model.findsLaw else { law = .audio; return }
-        let levels = (0..<MCU.strips).compactMap { target($0).flatMap { received[$0.level] } }
-        if let found = Levels.detect(levels) { law = found }
+        let before = law
+        if let lawChoice { law = lawChoice }
+        else if !model.findsLaw { law = .audio }
+        else {
+            let levels = (0..<MCU.strips).compactMap { target($0).flatMap { received[$0.level] } }
+            if let found = Levels.detect(levels) { law = found }
+        }
+        if law != before { activity?.record(.sys, .bridge, .status, "Fader law: \(law.rawValue) taper") }
     }
 
     private func askVisible() {
@@ -429,7 +473,14 @@ final class Controller {
 
     private func askSome() {
         guard mixerOnline, !toAsk.isEmpty else { return }
-        for p in toAsk.prefix(Self.asksPerTick) { toMixer(NRPN.get(p, channel: midiChannel), "get\(p.number)") }
+        for p in toAsk.prefix(Self.asksPerTick) {
+            let msg = NRPN.get(p, channel: midiChannel)
+            toMixer(msg, "get\(p.number)")
+            if let a = activity {
+                let d = ParamLookup.describe(p, value: nil, on: model, law: law, name: self.name)
+                a.record(.tx, .mixer, .poll, "Poll \(d.text)", bytes: msg, advanced: true)
+            }
+        }
         toAsk.removeFirst(min(Self.asksPerTick, toAsk.count))
         if askedSince == nil { askedSince = now() }
     }
@@ -437,7 +488,12 @@ final class Controller {
     private func set(_ p: Param, _ v: Int) {
         values[p] = v
         held[p] = now() + Self.holdFor
-        toMixer(NRPN.set(p, v, channel: midiChannel), "set\(p.number)")
+        let msg = NRPN.set(p, v, channel: midiChannel)
+        toMixer(msg, "set\(p.number)")
+        if let a = activity {
+            let d = ParamLookup.describe(p, value: v, on: model, law: law, name: self.name)
+            a.record(.tx, .mixer, d.kind, d.text, bytes: msg, advanced: false)
+        }
     }
 
     // MARK: - Timer (about 20 times a second)
@@ -515,7 +571,9 @@ final class Controller {
     /// on, it answers with where each fader is, and that isn't a move.
     private func tellTouch() {
         guard surfaceOnline else { return }
-        toSurface(MCU.touchless(!needsTouch), "touchless")
+        let msg = MCU.touchless(!needsTouch)
+        toSurface(msg, "touchless")
+        activity?.record(.tx, .extender, .control, ParamLookup.describeSurfaceOut(key: "touchless", bytes: msg), bytes: msg, advanced: true)
         for i in 0..<MCU.strips { motorUntil[i] = max(motorUntil[i], now() + Self.motorTime) }
     }
 
@@ -529,7 +587,38 @@ final class Controller {
     }
 
     func surfaceSent(_ bytes: [UInt8]) {
-        surfaceParser.feed(bytes) { m in if let e = MCU.decode(m) { handle(e) } }
+        surfaceParser.feed(bytes) { m in
+            if let e = MCU.decode(m) {
+                if let a = activity {
+                    let strip: Int = {
+                        switch e {
+                        case .touch(let i, _), .fader(let i, _), .knob(let i, _), .knobPress(let i, _),
+                             .rec(let i, _), .solo(let i, _), .mute(let i, _), .select(let i, _): return i
+                        }
+                    }()
+                    let who = target(strip).map { name($0.channel) }
+                    let d = ParamLookup.describeSurface(e, stripName: who, touched: touched[strip])
+                    if !mixerOnline {
+                        if case .fader(let i, _) = e {
+                            let t = now()
+                            if t - (offlineFaderLogged[i] ?? -1) >= 0.15 {
+                                offlineFaderLogged[i] = t
+                                a.record(.rx, .extender, d.kind, d.text, bytes: m, advanced: false)
+                            } else {
+                                a.record(.rx, .extender, d.kind, d.text, bytes: m, advanced: true)
+                            }
+                        } else {
+                            a.record(.rx, .extender, d.kind, d.text, bytes: m, advanced: false)
+                        }
+                    } else {
+                        a.record(.rx, .extender, d.kind, d.text, bytes: m, advanced: true)
+                    }
+                }
+                handle(e)
+            } else {
+                activity?.record(.rx, .extender, .raw, "Unused MIDI", bytes: m, advanced: true)
+            }
+        }
     }
 
     func handle(_ e: SurfaceEvent) {
@@ -571,10 +660,14 @@ final class Controller {
             } else if down {
                 guard mixerOnline, i < model.softKeys else { return }
                 softKeyDown[i] = true
-                toMixer(NRPN.softKey(i + 1, down: true, channel: midiChannel), nil)
+                let msg = NRPN.softKey(i + 1, down: true, channel: midiChannel)
+                toMixer(msg, nil)
+                activity?.record(.tx, .mixer, .button, "SoftKey \(i + 1) press", bytes: msg)
             } else if softKeyDown[i] {
                 softKeyDown[i] = false
-                toMixer(NRPN.softKey(i + 1, down: false, channel: midiChannel), nil)
+                let msg = NRPN.softKey(i + 1, down: false, channel: midiChannel)
+                toMixer(msg, nil)
+                activity?.record(.tx, .mixer, .button, "SoftKey \(i + 1) release", bytes: msg)
             }
             paint()
         }
@@ -622,6 +715,7 @@ final class Controller {
         guard buses.contains(where: { model.level(c, to: $0) != nil }) else { say("\(name(c)) has no sends"); return paint() }
         bus = nil; spilled = c
         say("\(name(c)) sends\non faders")
+        activity?.record(.sys, .bridge, .status, "Spill \(name(c))'s sends")
         if model.selects, mixerOnline { selectOnMixer(c) }     // as its Sel key would, so the mixer shows it too
         jobsChanged()
     }
@@ -724,6 +818,7 @@ final class Controller {
     private func open(_ c: Channel) {
         opened = c; page = 0; notes = [:]; bandPart = [:]; justTurned = [:]; knobDown = [:]
         say("\(name(c))\nopen. Knob 1: turn = pages, press = back")
+        activity?.record(.sys, .bridge, .status, "Open \(name(c)) settings")
     }
 
     private func openedPress(_ i: Int, _ down: Bool) {
@@ -878,6 +973,11 @@ final class Controller {
             if needsTouch || !mixerOnline || t < motorUntil[i] || off <= Self.looseStart {
                 // Nudged without a finger on it, or the motor reporting its own
                 // move. Put it back if it ends up somewhere else.
+                if needsTouch && mixerOnline && off > Self.looseStart, t - (noTouchLogged[i] ?? -1) >= 0.25 {
+                    noTouchLogged[i] = t
+                    let who = target(i).map { name($0.channel) } ?? "Strip \(i + 1)"
+                    activity?.record(.rx, .extender, .fader, "Strip \(i + 1) (\(who)) fader moved without touch (ignored)", bytes: MCU.fader(i, position))
+                }
                 snapBack[i] = off > 200 ? t + 0.5 : nil
                 if t < motorUntil[i] { motorUntil[i] = max(motorUntil[i], t + Self.fightRest) }     // still fighting the motor
                 if want == nil { painter.moved(i, to: nil) }        // it's told its place once that's known
@@ -905,7 +1005,11 @@ final class Controller {
     private func releaseSoftKeys() {
         for i in 0..<MCU.strips where softKeyDown[i] {
             softKeyDown[i] = false
-            if mixerOnline { toMixer(NRPN.softKey(i + 1, down: false, channel: midiChannel), nil) }
+            if mixerOnline {
+                let msg = NRPN.softKey(i + 1, down: false, channel: midiChannel)
+                toMixer(msg, nil)
+                activity?.record(.tx, .mixer, .button, "SoftKey \(i + 1) release", bytes: msg)
+            }
         }
     }
 
@@ -915,12 +1019,14 @@ final class Controller {
         guard layers.indices.contains(n) else { return }
         layer = n; spilled = nil
         say("Layer \(layerHead(n))\n\(layers[n].name)")
+        activity?.record(.sys, .bridge, .status, "Layer \(layerTitle(n))")
         jobsChanged()
     }
 
     func show(bus b: Bus?) {
         bus = b; spilled = nil
         say(b.map { "Sends on faders: \(name($0.master))" } ?? "Main mix")
+        activity?.record(.sys, .bridge, .status, b.map { "Sends on faders: \(name($0.master))" } ?? "Main mix")
         jobsChanged()
     }
 
@@ -986,7 +1092,7 @@ final class Controller {
 
     func views() -> [StripView] {
         let message: [String]? = {
-            let text = !mixerOnline ? "Waiting for the \(model.name)" : flash?.text
+            let text = mixerPaused ? "\(model.name) link paused" : !mixerOnline ? "Waiting for the \(model.name)" : flash?.text
             return text.map(Self.message)
         }()
         let question = asking.map { (top: Self.message("Steal SQ layers?"), bottom: Self.message($0.steal.short)) }
@@ -1040,6 +1146,7 @@ final class Controller {
         let v = views()
         for (key, bytes) in painter.paint(v, touched: touched) {
             toSurface(bytes, key)
+            activity?.record(.tx, .extender, .raw, ParamLookup.describeSurfaceOut(key: key, bytes: bytes), bytes: bytes, advanced: true)
             guard key.first == "f", let i = Int(key.dropFirst()), v.indices.contains(i), let f = v[i].fader else { continue }
             if seat[i].map({ abs($0 - f) > 200 }) ?? true { motorUntil[i] = max(motorUntil[i], now() + Self.motorTime) }
             seat[i] = f

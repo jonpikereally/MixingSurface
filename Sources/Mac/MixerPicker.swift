@@ -85,11 +85,13 @@ final class MixerPicker: NSObject, NSMenuDelegate {
 
     /// Choosing the current mixer again reconnects if it isn't connected.
     func use(_ address: String) {
+        guard !bridge.showLocked else { return }
         if address != bridge.mixerAddress { bridge.mixerAddress = address } else if !bridge.controller.mixerOnline { bridge.reconnect() }
         onPick()
     }
 
     @objc func enterAddress() {
+        guard !bridge.showLocked else { return }
         let alert = NSAlert()
         alert.messageText = "Enter the \(bridge.mixer.name)'s address"
         alert.informativeText = "It's on the mixer's network settings screen: four numbers with dots. Not \(bridge.mixer == .sq ? "an SQ" : "a CQ")? Change Format first."

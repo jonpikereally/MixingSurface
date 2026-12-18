@@ -23,6 +23,11 @@ static let html = #"""
 <main hidden id="main">
   <div id="problems" aria-live="polite"></div>
 
+  <section id="show-lock-bar" aria-labelledby="show-lock-t">
+    <label class="switch"><input type="checkbox" id="show-lock"><span id="show-lock-t">Show Lock</span></label>
+    <p class="note" id="show-lock-note"></p>
+  </section>
+
   <section id="configurations" aria-labelledby="configurations-h">
     <h2 id="configurations-h">Configurations</h2>
     <div id="saved"></div>
@@ -100,10 +105,45 @@ static let html = #"""
     <div class="row tall"><label for="port">Extender port</label><select id="port"></select></div>
     <label class="switch"><input type="checkbox" id="needs-touch"><span id="needs-touch-t"></span></label>
     <p class="note" id="needs-touch-note"></p>
+    <button id="pause-mixer" type="button" class="wide">Pause mixer link</button>
+    <p class="note" id="pause-note"></p>
     <button id="reconnect" type="button" class="wide">Reconnect</button>
     <p class="note">Reopens the connections to the mixer and the Extender. No levels are sent to the mixer.</p>
     <button id="resend" type="button" class="wide">Resend everything to the Extender</button>
     <p class="note">Redraws the displays and lights, and puts the motors back on the mixer's levels.</p>
+    <details id="monitor-box">
+      <summary>Live monitor</summary>
+      <div class="mon-bar">
+        <div class="pair" role="group" aria-label="Monitor detail">
+          <button id="mon-simple" type="button" aria-pressed="true">Simple</button>
+          <button id="mon-advanced" type="button" aria-pressed="false">Advanced</button>
+        </div>
+        <div class="pair">
+          <select id="mon-source" aria-label="Source">
+            <option value="">All sources</option>
+            <option value="extender">Extender</option>
+            <option value="mixer">Mixer</option>
+            <option value="native">Native</option>
+            <option value="bridge">Bridge</option>
+          </select>
+          <select id="mon-dir" aria-label="Direction">
+            <option value="">All directions</option>
+            <option value="tx">TX</option>
+            <option value="rx">RX</option>
+            <option value="sys">Status</option>
+          </select>
+        </div>
+        <input id="mon-search" type="search" placeholder="Filter events or hex…" autocomplete="off">
+        <div class="pair three">
+          <button id="mon-pause" type="button">Pause</button>
+          <button id="mon-clear" type="button">Clear</button>
+          <button id="mon-copy" type="button">Copy</button>
+        </div>
+        <p class="note" id="mon-stats">0 msg/s</p>
+      </div>
+      <div id="mon-list" role="listbox" aria-label="Live monitor events"></div>
+      <pre id="mon-raw">Tap an event to inspect raw bytes.</pre>
+    </details>
     <details id="log-box"><summary>Log</summary><pre id="log" tabindex="0"></pre><button id="copy-log" type="button">Copy log</button></details>
   </section>
 </main>
@@ -137,7 +177,7 @@ static let html = #"""
 """#
 
 static let css = #"""
-:root { color-scheme: dark; --ground: #121416; --panel: #1c1f23; --raised: #2a2e34; --line: #3a3f47; --ink: #f1f3f5; --soft: #adb4bd; --accent: #7cc7ff; --bad: #ff8f85; --good: #62dd8c }
+:root { color-scheme: dark; --ground: #121416; --panel: #1c1f23; --raised: #2a2e34; --line: #3a3f47; --ink: #f1f3f5; --soft: #adb4bd; --accent: #7cc7ff; --bad: #ff8f85; --good: #62dd8c; --warn: #f2ba49 }
 * { box-sizing: border-box; min-width: 0 }
 [hidden] { display: none !important }
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100% }
@@ -150,7 +190,23 @@ header { margin-bottom: 16px }
 #status b { font-weight: 600; color: var(--ink) }
 #status i { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 50%; background: var(--bad) }
 #status i.on { background: var(--good) }
+#status i.warn { background: var(--warn) }
 #status span { display: inline-block; margin-right: 16px }
+#show-lock-bar.locked { border: 1px solid var(--warn); background: #262115 }
+#show-lock-bar .note { margin-bottom: 0 }
+.mon-bar { display: grid; gap: 8px; margin-bottom: 10px }
+.mon-bar .note { margin: 0 }
+#mon-list { max-height: 280px; overflow: auto; margin-bottom: 10px; border-radius: 8px; background: #08090a; padding: 4px }
+#mon-list button { display: grid; grid-template-columns: 4.9em 1.9em 5em minmax(0, 1fr); gap: 6px; align-items: baseline; width: 100%; min-height: 32px; padding: 5px 8px; border: 0; border-radius: 6px; background: transparent; text-align: left; font: 13px/1.35 ui-monospace, Menlo, Consolas, monospace }
+#mon-list button:hover { background: #171a1f }
+#mon-list button[aria-selected=true] { background: #1d3a4f }
+#mon-list .adv { opacity: .65 }
+#mon-list .d-tx { color: var(--accent); font-weight: 600 }
+#mon-list .d-rx { color: var(--good); font-weight: 600 }
+#mon-list .d-sys { color: var(--warn); font-weight: 600 }
+#mon-list .src { color: var(--soft) }
+#mon-list .msg { font-family: -apple-system, system-ui, "Segoe UI", Roboto, sans-serif; overflow-wrap: anywhere }
+#mon-raw { max-height: 110px }
 main { display: grid; gap: 16px }
 section { padding: 16px; border-radius: 14px; background: var(--panel) }
 .row { display: grid; grid-template-columns: minmax(0, 8.5em) minmax(0, 1fr); align-items: center; gap: 10px; margin-block: 10px }
@@ -217,10 +273,11 @@ footer a { margin-left: 12px }
 }
 @media (min-width: 820px) {
   main { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: start }
-  main { grid-template-rows: auto auto auto auto 1fr }
+  main { grid-template-rows: auto auto auto auto auto 1fr }
   #problems { grid-area: 1 / 1 / 2 / -1 } #problems:empty { display: none }
-  #configurations { grid-area: 2 / 1 } #mixer { grid-area: 3 / 1 } #options { grid-area: 4 / 1 } #tools { grid-area: 5 / 1; align-self: start }
-  #faders { grid-area: 2 / 2 / span 4; align-self: start }
+  #show-lock-bar { grid-area: 2 / 1 / 3 / -1 }
+  #configurations { grid-area: 3 / 1 } #mixer { grid-area: 4 / 1 } #options { grid-area: 5 / 1 } #tools { grid-area: 6 / 1; align-self: start }
+  #faders { grid-area: 3 / 2 / span 4; align-self: start }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important } }
 """#
@@ -233,6 +290,7 @@ let said = '';              // the same, as text, to see whether anything change
 let layer = null;           // the layer being looked at
 let following = false;      // whether those are the mixer's own
 let turn = 0, misses = 0, timer = 0, editing = null;
+let monAdvanced = false, monPaused = false, monTimer = 0, monData = null, monSelected = null;
 
 function el(tag, set = {}, ...inside) {
   const e = document.createElement(tag);
@@ -264,7 +322,7 @@ async function ask(change) {
   if (!document.hidden) timer = setTimeout(ask, s && s.searching ? 400 : misses ? 1000 : 2000);
 }
 const set = (what, more) => ask({ what, mixer: s.mixer, ...more });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) ask() });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { ask(); if ($('monitor-box').open && !monPaused) readMonitor() } });
 
 let away = false;
 function offline(yes) {
@@ -345,48 +403,68 @@ function show() {
   // The mixer's own layers come in another number of parts, so start where the Extender is.
   if (layer === null || layer >= s.layers.length || following !== s.followsMixer) layer = s.layer;
   following = s.followsMixer;
+  const locked = !!s.showLocked;
   $('main').hidden = false;
-  redo('status', [s.online, s.mixerName, s.law, s.extender, s.sends, s.spilled, s.layer, s.layerTitles[s.layer]], () => [
-    el('span', {}, el('i', { className: s.online ? 'on' : '' }), el('b', {}, s.mixerName), s.online ? ` connected, ${s.law} taper` : ' not connected'),
-    el('span', {}, el('i', { className: s.extender ? 'on' : '' }), el('b', {}, 'Extender'), s.extender ? ` connected, layer ${s.followsMixer ? s.layerTitles[s.layer] : s.layer + 1}${s.sends ? ', sends to ' + s.sends : ''}${s.spilled ? ', ' + s.spilled + '’s sends spilled' : ''}` : ' not connected')]);
+  redo('status', [s.online, s.paused, locked, s.scene, s.mixerName, s.law, s.extender, s.sends, s.spilled, s.layer, s.layerTitles[s.layer]], () => {
+    const mixerDot = s.paused ? 'warn' : s.online ? 'on' : '';
+    const mixerState = s.paused ? ' paused' : s.online ? ` connected, ${s.law} taper${s.scene ? ', Scene ' + s.scene : ''}` : ' not connected';
+    const items = [
+      el('span', {}, el('i', { className: mixerDot }), el('b', {}, s.mixerName), mixerState),
+      el('span', {}, el('i', { className: s.extender ? 'on' : '' }), el('b', {}, 'Extender'), s.extender ? ` connected, layer ${s.followsMixer ? s.layerTitles[s.layer] : s.layer + 1}${s.sends ? ', sends to ' + s.sends : ''}${s.spilled ? ', ' + s.spilled + '’s sends spilled' : ''}` : ' not connected')
+    ];
+    if (locked) items.push(el('span', {}, el('i', { className: 'warn' }), el('b', {}, 'Show Lock'), ' on'));
+    return items;
+  });
   redo('problems', s.problems, () => s.problems.map(p => problem(p)));
+  tick('show-lock', locked, s.words.showLock, s.words.showLockNote);
+  $('show-lock-bar').classList.toggle('locked', locked);
 
-  for (const m of ['sq', 'sqrack', 'cq']) $(m).setAttribute('aria-pressed', s.format === m);
+  for (const m of ['sq', 'sqrack', 'cq']) { $(m).setAttribute('aria-pressed', s.format === m); $(m).disabled = locked }
   put('address', s.address);
+  $('address').disabled = locked;
+  $('connect').disabled = locked;
   $('find').disabled = s.searching;
   $('find').textContent = s.searching ? 'Searching…' : 'Find mixers';
-  redo('found', [s.found, s.searching, s.searchProblem, s.mixer, s.address], found);
+  redo('found', [s.found, s.searching, s.searchProblem, s.mixer, s.address, locked], found);
   redo('midi', 1, () => options(Array.from({ length: 16 }, (_, i) => [i + 1, i + 1])));
   put('midi', String(s.midiChannel));
-  $('midi').disabled = s.midiChannelFixed;
+  $('midi').disabled = locked || s.midiChannelFixed;
   put('law', s.lawChoice);
+  $('law').disabled = locked;
   $('mixer-note').textContent = s.words.mixer;
 
-  redo('saved', s.configurations, configurations);
+  $('open').disabled = locked;
+  redo('saved', [s.configurations, locked], configurations);
 
   redo('layers', [s.layerTitles, layer, s.layer, !!s.extender], () => s.layers.map((l, i) =>
     el('button', { type: 'button', className: s.extender && i === s.layer ? 'now' : '', 'aria-pressed': i === layer, title: s.extender && i === s.layer ? 'On the Extender now' : '',
       onclick: () => { leave(); layer = i; show() } }, el('b', {}, s.layerHeads[i]), l.name)));
   put('layer-name', s.layers[layer].name);
-  $('layer-name').disabled = s.followsMixer;
-  redo('strips', [layer, s.layers[layer], s.keepLR, s.labels, s.channels, s.buses], strips);
+  $('layer-name').disabled = locked || s.followsMixer;
+  redo('strips', [layer, s.layers[layer], s.keepLR, s.labels, s.channels, s.buses, locked], strips);
   tick('keep-lr', s.keepLR, s.words.keepLR, s.words.keepLRNote);
+  $('keep-lr').disabled = locked;
   $('follow-row').hidden = s.mixer !== 'sq';
   tick('follow', s.follow, s.words.follow, s.words.followNote);
-  $('steal').disabled = !s.steal;
+  $('follow').disabled = locked;
+  $('steal').disabled = locked || !s.steal;
+  $('restore').disabled = locked;
   $('strips-note').textContent = s.words.strips;
 
   tick('names', s.readsNames, s.words.readNames, s.words.readNamesNote);
+  $('names').disabled = locked;
   tick('meters', s.showsMeters, s.words.meters, s.words.metersNote);
-  $('meters').disabled = !s.metersAllowed;
+  $('meters').disabled = locked || !s.metersAllowed;
   tick('soft-keys', s.softKeys, s.words.softKeys, s.words.softKeysNote);
+  $('soft-keys').disabled = locked;
 
   $('buttons-h').textContent = s.words.jobs;
   redo('jobs', [s.jobs.map(r => [r.key, r.title, r.standard]), s.jobChoices], () => s.jobs.map(r => el('div', { className: 'row' },
     el('label', { htmlFor: jobId(r.key) }, r.title),
     el('select', { id: jobId(r.key), onchange: e => { e.target.blur(); set('job', { text: r.key, job: e.target.value }) } },
       ...options(s.jobChoices.map(c => [c.id, c.name + (c.id === r.standard ? ' (standard)' : '')]))))));
-  for (const r of s.jobs) put(jobId(r.key), r.job);
+  for (const r of s.jobs) { put(jobId(r.key), r.job); $(jobId(r.key)).disabled = locked }
+  $('standard-jobs').disabled = locked;
   $('jobs-note').textContent = s.words.jobsNote;
 
   const pages = pagesShown();
@@ -397,27 +475,33 @@ function show() {
   redo('page-n', pages.pages.map(p => p.name), () => options(pages.pages.map((p, i) => [String(i), `${i + 1}: ${p.name}`])));
   put('page-n', String(pageN));
   put('page-name', pages.pages[pageN].name);
+  $('page-name').disabled = locked;
   redo('page-knobs', [pages.set, pages.choices], () => pages.pages[0].knobs.map((_, i) => el('div', { className: 'row' },
     el('label', { htmlFor: 'page-knob-' + i }, 'Knob ' + (i + 2)),
     el('select', { id: 'page-knob-' + i, onchange: e => { e.target.blur(); setPage('pageKnob', { strip: i, name: e.target.value }) } },
       ...options([['', 'Nothing'], ...pages.choices.map(c => [c.id, c.name])])))));
-  pages.pages[pageN].knobs.forEach((id, i) => put('page-knob-' + i, id));
-  $('page-add').disabled = pages.pages.length >= s.mostPages;
-  $('page-remove').disabled = pages.pages.length < 2;
-  $('standard-pages').disabled = pages.standard;
+  pages.pages[pageN].knobs.forEach((id, i) => { put('page-knob-' + i, id); $('page-knob-' + i).disabled = locked });
+  $('page-add').disabled = locked || pages.pages.length >= s.mostPages;
+  $('page-remove').disabled = locked || pages.pages.length < 2;
+  $('standard-pages').disabled = locked || pages.standard;
   $('pages-note').textContent = s.words.pagesNote;
 
   const ports = [...new Set([...s.extenderPorts, ...(s.extenderPort ? [s.extenderPort] : [])])];
   if (!busy($('port'))) redo('port', ports, () => options([['', 'Automatic'], ...ports.map(p => [p, p])]));
   put('port', s.extenderPort);
+  $('port').disabled = locked;
   tick('needs-touch', s.needsTouch, s.words.needsTouch, s.words.needsTouchNote);
+  $('needs-touch').disabled = locked;
+  $('pause-mixer').textContent = s.paused ? s.words.resume : s.words.pause;
+  $('pause-mixer').disabled = locked && !s.paused;
+  $('pause-note').textContent = s.words.pauseNote;
   $('version').textContent = `MixingSurface ${s.version}, built ${s.built}`;
   $('error-list').href = s.errorList;
 }
 
 function found() {
   const mine = s.found.filter(f => f.mixer === s.mixer), others = s.found.length - mine.length, other = s.mixer === 'sq' ? 'CQ' : 'SQ';
-  const rows = mine.map(f => el('button', { type: 'button', 'aria-pressed': f.address === s.address, onclick: () => use(f.address, f.name) },
+  const rows = mine.map(f => el('button', { type: 'button', 'aria-pressed': f.address === s.address, disabled: !!s.showLocked, onclick: () => use(f.address, f.name) },
     el('span', {}, f.name), el('span', {}, f.address)));
   if (s.searchProblem) rows.push(problem(s.searchProblem));
   else if (!s.searching && searched && !mine.length) rows.push(el('p', { className: 'note' }, `No ${s.mixerName} found on this network.`));
@@ -430,7 +514,7 @@ function strips() {
   return Array.from({ length: 8 }, (_, i) => {
     const c = channel(at(layer, i)), bus = s.busNames.find(b => b.id === s.buses[i]);
     const tile = el('b', { className: 'c' + (c ? colourOf(c) : 0) }, c ? nameOf(c).slice(0, 7) : '');
-    return el('button', { type: 'button', 'aria-label': `Strip ${i + 1}: ${c ? nameOf(c) : 'nothing'}`, onclick: () => edit(i) },
+    return el('button', { type: 'button', disabled: !!s.showLocked, 'aria-label': `Strip ${i + 1}: ${c ? nameOf(c) : 'nothing'}`, onclick: () => edit(i) },
       el('small', {}, i + 1 + (s.keepLR && i === 7 ? ' locked' : '')), tile, el('small', {}, c ? c.name : 'Nothing'), el('small', {}, bus ? 'Sends: ' + bus.name : 'No sends'));
   });
 }
@@ -444,6 +528,11 @@ function configurations() {
 }
 async function pick(c) {
   leave();
+  if (s.showLocked) {
+    const n = await choose(c.name, 'Show Lock is on. Unlock Show Lock to load or delete a configuration.', ['Download']);
+    if (n === 0) el('a', { href: '/configurations/' + encodeURIComponent(c.name), download: c.name + '.json' }).click();
+    return;
+  }
   const text = c.leaves ? `If you load it, the Extender stops controlling the ${s.mixerName} at ${s.address} and connects to ${c.address || 'nothing yet'} instead. The ${s.mixerName}’s mix stays as it is.`
     : 'Loading it replaces what’s set now. Anything you haven’t saved is kept as “Before last load”.';
   const n = await choose(c.name, text, ['Load', 'Download', 'Delete']);
@@ -584,8 +673,64 @@ $('page-name').onchange = e => setPage('pageName', { name: e.target.value });
 $('page-add').onclick = () => { leave(); setPage('pageAdd'); pageN++ };
 $('page-remove').onclick = () => { leave(); setPage('pageRemove') };
 $('standard-pages').onclick = () => { leave(); setPage('standardPages') };
+$('show-lock').onchange = e => ask({ what: 'showLock', on: e.target.checked });
+$('pause-mixer').onclick = () => ask({ what: 'pauseMixer', on: !s.paused });
 $('reconnect').onclick = () => ask({ what: 'reconnect' });
 $('resend').onclick = () => ask({ what: 'resend' });
+
+// Live monitor
+
+function filterMonitor(events) {
+  const src = $('mon-source').value, dir = $('mon-dir').value, q = $('mon-search').value.trim().toLowerCase();
+  return events.filter(e => (!src || e.source === src) && (!dir || e.direction === dir)
+    && (!q || e.text.toLowerCase().includes(q) || (e.raw && e.raw.toLowerCase().includes(q)) || e.source.toLowerCase().includes(q)));
+}
+const dirLabel = d => d === 'tx' ? 'TX' : d === 'rx' ? 'RX' : '•';
+const srcLabel = x => x ? x[0].toUpperCase() + x.slice(1) : '';
+function drawMonitor() {
+  if (!monData) return;
+  const list = $('mon-list'), near = list.scrollHeight - list.scrollTop - list.clientHeight < 36;
+  const rows = filterMonitor(monData.events);
+  const stats = [monData.lastActivity, `${monData.rate} msg/s`, monData.scene ? `Scene ${monData.scene}` : ''].filter(Boolean).join(' · ');
+  $('mon-stats').textContent = stats || '0 msg/s';
+  list.replaceChildren(...(rows.length ? rows.map(e => el('button', {
+    type: 'button', className: e.advanced ? 'adv' : '', 'aria-selected': String(e.id === monSelected),
+    onclick: () => { monSelected = e.id; drawMonitor() }
+  },
+    el('span', { className: 'src' }, e.time),
+    el('span', { className: 'd-' + e.direction }, dirLabel(e.direction)),
+    el('span', { className: 'src' }, srcLabel(e.source)),
+    el('span', { className: 'msg' }, e.text)))
+    : [el('p', { className: 'note' }, 'No matching events yet.')]));
+  if (near) list.scrollTop = list.scrollHeight;
+  const picked = rows.find(e => e.id === monSelected);
+  $('mon-raw').textContent = picked
+    ? `${picked.time} ${dirLabel(picked.direction)} ${srcLabel(picked.source)}: ${picked.text}\nRaw: ${picked.raw || '(no wire bytes)'}`
+    : 'Tap an event to inspect raw bytes.';
+}
+async function readMonitor() {
+  clearTimeout(monTimer);
+  if (!$('monitor-box').open || monPaused) return;
+  try {
+    const r = await fetch(monAdvanced ? '/monitor/all' : '/monitor');
+    if (r.ok) { monData = await r.json(); drawMonitor() }
+  } catch { }
+  if ($('monitor-box').open && !monPaused && !document.hidden) monTimer = setTimeout(readMonitor, 1000);
+}
+$('monitor-box').ontoggle = () => { clearTimeout(monTimer); if ($('monitor-box').open && !monPaused) readMonitor() };
+$('mon-simple').onclick = () => { monAdvanced = false; $('mon-simple').setAttribute('aria-pressed', 'true'); $('mon-advanced').setAttribute('aria-pressed', 'false'); readMonitor() };
+$('mon-advanced').onclick = () => { monAdvanced = true; $('mon-simple').setAttribute('aria-pressed', 'false'); $('mon-advanced').setAttribute('aria-pressed', 'true'); readMonitor() };
+$('mon-source').onchange = drawMonitor;
+$('mon-dir').onchange = drawMonitor;
+$('mon-search').oninput = drawMonitor;
+$('mon-pause').onclick = () => { monPaused = !monPaused; $('mon-pause').textContent = monPaused ? 'Resume' : 'Pause'; if (!monPaused) readMonitor() };
+$('mon-clear').onclick = async () => { monSelected = null; await ask({ what: 'clearMonitor' }); readMonitor() };
+$('mon-copy').onclick = e => {
+  const rows = monData ? filterMonitor(monData.events) : [];
+  const text = rows.map(r => `${r.time}  ${dirLabel(r.direction).padEnd(2)}  ${srcLabel(r.source).padEnd(8)}  ${r.text}${r.raw ? '  [' + r.raw + ']' : ''}`).join('\n');
+  copy(text, e.currentTarget);
+};
+
 async function readLog() {
   try { const r = await fetch('/log'); if (r.ok) { $('log').textContent = await r.text(); $('log').scrollTop = $('log').scrollHeight } } catch { }
 }

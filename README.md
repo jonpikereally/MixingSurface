@@ -118,6 +118,9 @@ A lit ring means on and shows where it's set; `--` means off. Faders, MUTE and S
 - The mixer is always right. Connecting, changing layer or picking a bus never sends a level.
 - A fader sends only while a finger is on it, and only after the mixer has said where that level is. (With Require touch to move faders off, it sends whenever it moves.)
 - If a strip changes job under your finger, lift it before it controls the new channel.
+- **Show Lock** (menu, Settings, Live Monitor, and the top of the Raspberry Pi's page): locks mixer, connection, layout, configuration load/delete, Pause Mixer Link and hardware REC 7+8 Steal SQ Layers during a show. Live mixing, Reconnect, Resend, Resume Mixer Link and Live Monitor keep working.
+- **Pause Mixer Link** (menu, Live Monitor, and the Raspberry Pi's page): disconnects from the mixer without quitting so another app (such as Allen & Heath MIDI Control or `--sq-probe`) can use the mixer's single MIDI connection. Resumes automatically on Reconnect or restart.
+- **Live Monitor** (`⌘2`, menu, Virtual Extender Surface, and the Raspberry Pi's page): shows decoded MIDI, Extender and native mixer events in real time, with Simple/Advanced filtering (hiding periodic polling and display redraws by default), source/direction/text filters, pause, copy, and raw hex bytes on click. Untouched fader moves are flagged in Simple view so dead touch sensors show up immediately.
 
 ## Limits
 

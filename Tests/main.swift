@@ -1414,6 +1414,98 @@ do {    // meters
     r.c.surfaceDisconnected(); hear([7 * 3: -10]); same(sent(), [], "nothing without an Extender")
 }
 
+// MARK: Live Monitor, Pause Mixer Link and Show Lock
+do {
+    // Ring buffers: heavy polling in Advanced never pushes real events out of Simple.
+    var clockNow: TimeInterval = 100
+    let log = ActivityLog()
+    log.now = { clockNow }
+    log.record(.tx, .mixer, .fader, "Ip 1 fader → 0 dB", bytes: [0xB0, 0x63, 0x40])
+    for n in 0..<500 {
+        clockNow += 0.0625
+        log.record(.tx, .mixer, .poll, "Poll \(n)", bytes: [0xB0, 0x60, 0x7F], advanced: true)
+    }
+    same(log.events(advanced: false).map(\.text), ["Ip 1 fader → 0 dB"], "monitor: polling never evicts simple events")
+    same(log.events(advanced: true).count, 1 + ActivityLog.maxDetail, "monitor: advanced merges simple + capped detail")
+    check(log.events(advanced: true).first?.text == "Ip 1 fader → 0 dB", "monitor: chronological order preserved")
+    same(log.rate(at: clockNow), 17, "monitor: counts messages in the last second")
+    same(log.lastActivityText(at: clockNow), "active now", "monitor: active now")
+    same(log.lastActivityText(at: clockNow + 12), "12 s ago", "monitor: age in seconds")
+    same(ActivityLog.hex([0xF0, 0x00, 0x66], limit: 2), "F0 00 … (3 B)", "monitor: hex truncates cleanly")
+    log.clear()
+    same(log.events(advanced: true), [], "monitor: clear empties both buffers")
+
+    // Reverse NRPN lookup for SQ and CQ.
+    same(ParamLookup.describe(Channel.input(1).level, value: Levels.raw(db: 0, law: .linear), on: .sq, law: .linear) { _ in "Vox" }.text,
+         "Ip 1 (Vox) fader → 0.0 dB", "monitor: SQ fader decoded with channel name")
+    same(ParamLookup.describe(Channel.input(2).mute, value: 1, on: .sq, law: .linear) { $0.defaultName }.text,
+         "Ip 2 mute ON", "monitor: SQ mute decoded")
+    same(ParamLookup.describe(Channel.input(1).send(to: .aux(2)) ?? Param(0, 0), value: Levels.raw(db: -10, law: .audio), on: .cq, law: .audio) { MixerModel.cq.defaultName($0) }.text,
+         "Ip 1 → Out 2 send → -10.0 dB", "monitor: CQ send decoded")
+
+    // Controller + ActivityLog: Simple vs Advanced, scenes, no-touch warnings, Pause, Show Lock.
+    let r = Rig()
+    let act = ActivityLog()
+    act.now = { r.time }
+    r.c.activity = act
+    // Offline hardware check: Extender touch & fader show in Simple view even without a mixer.
+    r.c.surfaceConnected()
+    r.c.surfaceSent([0x90, 104, 127] + MCU.fader(0, 8192))
+    check(act.events(advanced: false).contains { $0.source == .extender && $0.text.contains("touch DOWN") }, "monitor: offline touch shows in simple view")
+    check(act.events(advanced: false).contains { $0.source == .extender && $0.text.contains("fader = 8192") }, "monitor: offline fader shows in simple view")
+    r.c.surfaceSent([0x90, 104, 0])
+
+    act.clear()
+    r.up()
+    // Initial polls and initial reads belong in Advanced, not Simple.
+    check(act.events(advanced: false).allSatisfy { $0.kind != .poll }, "monitor: initial reads and polls stay out of simple view")
+    check(act.events(advanced: true).contains { $0.kind == .poll && $0.direction == .tx }, "monitor: polls appear in advanced view")
+
+    // Mixer-side change and Extender-side change appear in Simple with raw bytes.
+    act.clear()
+    r.c.mixerSent(NRPN.set(Channel.input(1).level, Levels.raw(db: -6, law: .linear), channel: 1))
+    check(act.events(advanced: false).contains { $0.direction == .rx && $0.source == .mixer && $0.text.contains("Ip 1 fader → -6.0 dB") && !$0.raw.isEmpty }, "monitor: mixer change appears in simple view")
+    // Unchanged reply goes to Advanced only.
+    let countBefore = act.events(advanced: false).count
+    r.c.mixerSent(NRPN.set(Channel.input(1).level, Levels.raw(db: -6, law: .linear), channel: 1))
+    same(act.events(advanced: false).count, countBefore, "monitor: unchanged reply stays out of simple view")
+
+    // Scene recall decodes bank + PC (bank 1, PC 3 -> Scene 132).
+    r.c.mixerSent([0xB0, 0x00, 0x01, 0xC0, 0x03])
+    same(r.c.currentScene, 132, "monitor: bank + PC gives 1-based SQ scene")
+    check(act.events(advanced: false).contains { $0.kind == .scene && $0.text == "Scene 132 recall" }, "monitor: scene recall logged")
+
+    // Untouched fader move with Require touch ON is surfaced in Simple view (and throttled).
+    act.clear()
+    r.time += 1
+    r.c.handle(.fader(0, 12000))
+    r.c.handle(.fader(0, 12500))
+    same(act.events(advanced: false).filter { $0.text.contains("without touch") }.count, 1, "monitor: no-touch fader move logged and throttled")
+
+    // Pause Mixer Link: displays say "<model> link paused".
+    r.c.mixerDisconnected()
+    same(r.c.currentScene, nil, "monitor: scene clears on disconnect")
+    r.c.mixerPaused = true
+    same(said(r.c), "SQ link paused", "pause: Extender displays say SQ link paused")
+    r.c.mixerPaused = false
+    same(said(r.c), "Waiting for the SQ", "pause: unpaused goes back to Waiting")
+
+    // Show Lock: blocks hardware REC 7+8 Steal SQ Layers while mixing keeps working.
+    r.up()
+    r.c.layout.followsMixer = true
+    r.c.layersHeard([(1...16).map { "ip\($0)" }] + Array(repeating: Array(repeating: "", count: 32), count: 5))
+    r.run(0.5)
+    r.c.showLocked = true
+    r.c.handle(.rec(6, true)); r.c.handle(.rec(7, true))
+    check(!r.c.views().map(\.top).joined().contains("Steal"), "showLock: hardware REC 7+8 Steal is blocked")
+    r.c.handle(.rec(6, false)); r.c.handle(.rec(7, false))
+    r.run(0.5)
+    // Normal mute still works while Show Lock is on.
+    r.sets = []
+    r.c.handle(.mute(0, true))
+    check(!r.sets.isEmpty, "showLock: normal mixing still works")
+}
+
 // MARK: Finding mixers on the network
 do {
     same(MixerFinder.name(Array("CQ18T_0001\0\0\0\0".utf8)), "CQ18T_0001", "find: the name ends at the first zero")
@@ -1699,6 +1791,14 @@ if let i = CommandLine.arguments.firstIndex(of: "--bridge"), CommandLine.argumen
         check(b.controller.mixerOnline && b.controller.model == .cq && b.problems[.noAddress] == nil, "bridge: switches back to the CQ")
         UserDefaults.standard.removeObject(forKey: "mixer")
     }
+    // Pause Mixer Link releases the mixer cleanly and resumes without errors, and Live Monitor captured traffic.
+    check(b.activity.events(advanced: false).count > 0 && b.activity.events(advanced: true).count > b.activity.events(advanced: false).count, "bridge: Live Monitor recorded simple and advanced events")
+    b.mixerPaused = true
+    wait(1) { !b.controller.mixerOnline }
+    check(!b.controller.mixerOnline && b.mixerPaused && b.problems[.mixerUnreachable] == nil && b.problems[.mixerSilent] == nil, "bridge: Pause Mixer Link disconnects cleanly with no errors")
+    b.mixerPaused = false
+    wait(3) { b.controller.mixerOnline }
+    check(b.controller.mixerOnline && !b.mixerPaused, "bridge: Resume Mixer Link reconnects")
     b.stop()
     print("bridge: \(failures == 0 ? "ok" : "FAILED")")
     exit(failures == 0 ? 0 : 1)

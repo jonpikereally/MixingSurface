@@ -115,7 +115,9 @@ do {
     same(b.change(["sqRack=off"]), nil, "settings: not one"); SafeFile.finish()
     same(b.change(["needsTouch=off"]), nil, "settings: faders without touch"); SafeFile.finish(); check(!Bridge(FileSettings()).needsTouch, "settings: read back")
     same(b.change(["needsTouch=on"]), nil, "settings: with touch"); SafeFile.finish(); check(Bridge(FileSettings()).needsTouch, "settings: read back too")
-    for bad in ["needsTouch=no", "mixer=x32", "mixerAddress=10.0.0", "midiChannel=17", "faderLaw=log", "showsMeters=maybe", "volume=11", "mixer", "sqRack=yes", "mixer=sqrack"] {
+    same(b.change(["showLocked=on"]), nil, "settings: Show Lock on"); SafeFile.finish(); check(Bridge(FileSettings()).showLocked, "settings: Show Lock read back")
+    same(b.change(["showLocked=off"]), nil, "settings: Show Lock off"); SafeFile.finish(); check(!Bridge(FileSettings()).showLocked, "settings: Show Lock off read back")
+    for bad in ["needsTouch=no", "showLocked=yes", "mixer=x32", "mixerAddress=10.0.0", "midiChannel=17", "faderLaw=log", "showsMeters=maybe", "volume=11", "mixer", "sqRack=yes", "mixer=sqrack"] {
         check(b.change(["midiChannel=9", bad]) != nil, "settings: \(bad) is refused")
     }
     SafeFile.finish()
@@ -184,6 +186,37 @@ do {
     check(page.state().needsTouch && b.controller.needsTouch, "page: faders need a touch at first")
     same(sq("needsTouch") { $0.on = false }, nil, "page: faders without touch"); check(!page.state().needsTouch && !b.controller.needsTouch, "page: at once")
     same(sq("needsTouch") { _ in }, .changeRefused, "page: on or off"); _ = sq("needsTouch") { $0.on = true }
+    // Pause Mixer Link, Live Monitor and Show Lock
+    check(!page.state().paused && !page.state().showLocked, "page: unpaused and unlocked at start")
+    same(make(.init(what: "pauseMixer", on: true)), nil, "page: pause mixer link"); check(page.state().paused && b.mixerPaused && b.controller.mixerPaused, "page: paused")
+    same(make(.init(what: "pauseMixer", on: false)), nil, "page: resume mixer link"); check(!page.state().paused && !b.mixerPaused, "page: resumed")
+    same(make(.init(what: "pauseMixer")), .changeRefused, "page: pauseMixer needs on or off")
+    same(make(.init(what: "showLock")), .changeRefused, "page: showLock needs on or off")
+    check(!page.monitorState(advanced: false).events.isEmpty, "page: Live Monitor has events")
+    same(make(.init(what: "showLock", on: true)), nil, "page: Show Lock on"); check(page.state().showLocked && b.showLocked && b.controller.showLocked, "page: locked")
+    for (why, blocked) in [
+        ("pause while locked", SettingsPage.Change(what: "pauseMixer", on: true)),
+        ("format while locked", .init(what: "mixer", text: "cq")),
+        ("address while locked", .init(what: "address", mixer: "sq", text: "10.0.0.9")),
+        ("needsTouch while locked", .init(what: "needsTouch", on: false)),
+        ("strip while locked", .init(what: "strip", mixer: "sq", layer: 0, strip: 0, channel: "ip5")),
+        ("restore while locked", .init(what: "restore", mixer: "sq")),
+        ("load config while locked", .init(what: "loadConfiguration", name: "Any")),
+        ("remove config while locked", .init(what: "removeConfiguration", name: "Any"))
+    ] as [(String, SettingsPage.Change)] {
+        same(make(blocked), .changeRefused, "page: Show Lock refuses \(why)")
+    }
+    same(make(.init(what: "reconnect")), nil, "page: Show Lock still allows Reconnect")
+    same(make(.init(what: "resend")), nil, "page: Show Lock still allows Resend")
+    same(make(.init(what: "clearMonitor")), nil, "page: Show Lock still allows Clear Monitor")
+    same(page.monitorState(advanced: true).events, [], "page: Clear Monitor emptied events")
+    // Unlock, pause, lock, then verify Resume is STILL allowed while locked!
+    same(make(.init(what: "showLock", on: false)), nil, "page: Show Lock off")
+    same(make(.init(what: "pauseMixer", on: true)), nil, "page: paused while unlocked")
+    same(make(.init(what: "showLock", on: true)), nil, "page: locked while paused")
+    same(make(.init(what: "pauseMixer", on: false)), nil, "page: Resume is allowed even under Show Lock")
+    check(!b.mixerPaused, "page: resumed under Show Lock")
+    same(make(.init(what: "showLock", on: false)), nil, "page: unlocked again")
     same(sq("showsMeters") { $0.on = false }, nil, "page: meters"); check(!b.showsMeters, "page: meters off")
     same(sq("softKeys") { $0.on = true }, nil, "page: SoftKeys"); check(b.layout.soloPressesSoftKeys, "page: SoftKeys on")
     same(sq("keepLR") { $0.on = false; $0.number = 0 }, nil, "page: strip 8 free"); check(!b.layout.keepLROnStrip8 && b.layout.layers[0].strips[2] == "ip9", "page: my layers stay")

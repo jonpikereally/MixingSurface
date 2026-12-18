@@ -25,8 +25,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return c
     }()
     private var appliedPresence: AppPresence?
+    private var appliedPolicy: NSApplication.ActivationPolicy?
+    private var monitorOpen = false
     private var settings: SettingsWindow?
     private var virtualSurface: VirtualSurfaceWindow?
+    private var monitor: LiveMonitorWindow?
     private var checking = false
     private var noNap: NSObjectProtocol?
 
@@ -46,8 +49,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.applyPresence()
             self?.refreshTitle()
             self?.virtualSurface?.refresh()
-            if let s = self?.settings, s.window?.isVisible == true { s.refreshExtender() }
+            self?.monitor?.refreshStatus()
+            if let s = self?.settings, s.window?.isVisible == true { s.refreshExtender(); s.refreshLock() }
         }
+        bridge.activity.onEvent = { [weak self] in self?.monitor?.record($0) }
+        bridge.activity.onClear = { [weak self] in self?.monitor?.cleared() }
         bridge.onSurfacePaint = { [weak self] views in self?.virtualSurface?.refresh(views) }
         bridge.onMeterStep = { [weak self] strip, step in self?.virtualSurface?.meterStep(strip: strip, step: step) }
         bridge.aroundLayersMove = { [weak self] move in if let s = self?.settings { s.layersMove(move) } else { move() } }
@@ -76,7 +82,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         let menu = NSMenu()
         let c = bridge.controller
-        let status = NSMenuItem(title: c.mixerOnline ? "\(bridge.mixer.name): connected at \(bridge.mixerAddress)"
+        let status = NSMenuItem(title: bridge.mixerPaused ? "\(bridge.mixer.name): paused"
+                                : c.mixerOnline ? "\(bridge.mixer.name): connected at \(bridge.mixerAddress)"
                                 : bridge.mixerAddress.isEmpty ? "\(bridge.mixer.name): no address set" : "\(bridge.mixer.name): not connected",
                                 action: nil, keyEquivalent: "")
         status.isEnabled = false
@@ -85,35 +92,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let surface = NSMenuItem(title: VirtualSurfaceWindow.name, action: #selector(openVirtualSurface), keyEquivalent: "")
         surface.target = self; surface.state = bridge.virtualSurfaceOpen ? .on : .off
         menu.addItem(surface)
+        let mon = NSMenuItem(title: LiveMonitorWindow.name, action: #selector(openMonitor), keyEquivalent: "")
+        mon.target = self; mon.state = monitorOpen ? .on : .off
+        menu.addItem(mon)
         let prefs = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: "")
         prefs.target = self
         menu.addItem(prefs)
         let reconn = NSMenuItem(title: "Reconnect", action: #selector(reconnect), keyEquivalent: "")
         reconn.target = self
         menu.addItem(reconn)
+        let pause = NSMenuItem(title: bridge.mixerPaused ? Bridge.resumeTitle : Bridge.pauseTitle, action: #selector(togglePauseMixer), keyEquivalent: "")
+        pause.target = self; pause.isEnabled = bridge.mixerPaused || !bridge.showLocked
+        menu.addItem(pause)
+        let lock = NSMenuItem(title: Bridge.showLockTitle, action: #selector(toggleShowLock), keyEquivalent: "")
+        lock.target = self; lock.state = bridge.showLocked ? .on : .off
+        menu.addItem(lock)
         return menu
     }
 
     private func applyPresence(launching: Bool = false) {
         let p = bridge.appPresence
-        guard launching || p != appliedPresence else { return }
+        let wantDock = p.showsInDock || monitorOpen
+        let policy: NSApplication.ActivationPolicy = wantDock ? .regular : .accessory
+        let presenceChanged = launching || p != appliedPresence
+        let policyChanged = launching || policy != appliedPolicy
+        guard presenceChanged || policyChanged else { return }
         appliedPresence = p
-        if p.showsInMenuBar {
-            if item == nil {
-                let i = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-                i.menu = statusMenu
-                item = i
+        appliedPolicy = policy
+        if presenceChanged {
+            if p.showsInMenuBar {
+                if item == nil {
+                    let i = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+                    i.menu = statusMenu
+                    item = i
+                }
+                refreshTitle()
+            } else if let i = item {
+                NSStatusBar.system.removeStatusItem(i)
+                item = nil
             }
-            refreshTitle()
-        } else if let i = item {
-            NSStatusBar.system.removeStatusItem(i)
-            item = nil
         }
-        let policy: NSApplication.ActivationPolicy = p.showsInDock ? .regular : .accessory
-        let hadWindow = (settings?.window?.isVisible == true) || (virtualSurface?.window?.isVisible == true)
+        let hadWindow = (settings?.window?.isVisible == true) || (virtualSurface?.window?.isVisible == true) || monitorOpen
         if launching || NSApp.activationPolicy() != policy { NSApp.setActivationPolicy(policy) }
         guard !launching else { return }
-        if p == .dock, !hadWindow {
+        if presenceChanged, p == .dock, !hadWindow {
             if bridge.mixerAddress.isEmpty { openSettings() } else { openVirtualSurface() }
         } else if hadWindow {
             DispatchQueue.main.async { NSApp.activate(ignoringOtherApps: true) }
@@ -141,6 +163,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let win = NSMenu(title: "Window")
         let surfItem = NSMenuItem(title: VirtualSurfaceWindow.name, action: #selector(openVirtualSurface), keyEquivalent: "1")
         surfItem.target = self; win.addItem(surfItem)
+        let monItem = NSMenuItem(title: LiveMonitorWindow.name, action: #selector(openMonitor), keyEquivalent: "2")
+        monItem.target = self; win.addItem(monItem)
         let setItem = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: "")
         setItem.target = self; win.addItem(setItem)
         win.addItem(.separator())
@@ -155,7 +179,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func refreshTitle() {
         let ok = bridge.controller.mixerOnline && bridge.controller.surfaceOnline && bridge.problems.isEmpty
-        let title = "\(bridge.mixer.name) \(ok ? "●" : bridge.problems.isEmpty ? "○" : "⚠︎")" + (Updater.shared.available != nil ? " ⬆︎" : "")
+        let mark = !bridge.problems.isEmpty ? "⚠︎" : bridge.mixerPaused ? "⏸" : ok ? "●" : "○"
+        let lock = bridge.showLocked ? " 🔒" : ""
+        let title = "\(bridge.mixer.name) \(mark)\(lock)" + (Updater.shared.available != nil ? " ⬆︎" : "")
         guard let b = item?.button, b.title != title else { return }
         b.title = title
         b.toolTip = bridge.problems.isEmpty ? "MixingSurface" : ErrorReporter.hover
@@ -189,10 +215,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         func addMixerSection() {
-            let c = bridge.controller
-            info(c.mixerOnline ? "\(bridge.mixer.name): connected at \(bridge.mixerAddress)"
+            let c = bridge.controller, locked = bridge.showLocked
+            info(bridge.mixerPaused ? "\(bridge.mixer.name): paused" + (bridge.mixerAddress.isEmpty ? "" : " (\(bridge.mixerAddress))")
+                 : c.mixerOnline ? "\(bridge.mixer.name): connected at \(bridge.mixerAddress)"
                  : bridge.mixerAddress.isEmpty ? "\(bridge.mixer.name): no address set" : "\(bridge.mixer.name): not connected (\(bridge.mixerAddress))")
-            if c.mixerOnline { info("    \(c.law == .linear ? "Linear" : "Audio") taper\(bridge.faderLaw == nil ? " (automatic)" : "") · MIDI channel \(bridge.midiChannel)") }
+            if c.mixerOnline {
+                let scene = c.currentScene.map { " · Scene \($0)" } ?? ""
+                info("    \(c.law == .linear ? "Linear" : "Audio") taper\(bridge.faderLaw == nil ? " (automatic)" : "") · MIDI channel \(bridge.midiChannel)\(scene)")
+            }
             let ext: String
             switch (bridge.extenderName, bridge.virtualSurfaceOpen) {
             case (let p?, true): ext = "\(p) + Virtual Surface"
@@ -201,6 +231,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case (nil, false): ext = "not connected"
             }
             info("Extender: \(ext)")
+            if locked { info("🔒 Show Lock is on — setup changes are locked") }
+            if let last = bridge.activity.latestSimple {
+                let text = last.text.count > 48 ? String(last.text.prefix(47)) + "…" : last.text
+                info("Last: \(last.time) \(text)")
+            }
             if !bridge.problems.isEmpty {
                 menu.addItem(.separator())
                 for e in bridge.problems.values.sorted(by: { $0.code.rawValue < $1.code.rawValue }) {
@@ -228,8 +263,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             layers.addItem(.separator())
             if c.model == .sq {
-                add(Layout.followTitle, #selector(toggleFollow), to: layers, on: c.layout.followsMixer, tip: Layout.followNote)
-                add(Layout.stealTitle, c.stealable == nil ? nil : #selector(stealLayers), to: layers, tip: Layout.stealNote)
+                add(Layout.followTitle, locked ? nil : #selector(toggleFollow), to: layers, on: c.layout.followsMixer, tip: locked ? "Unlock Show Lock to change this." : Layout.followNote)
+                add(Layout.stealTitle, (locked || c.stealable == nil) ? nil : #selector(stealLayers), to: layers, tip: locked ? "Unlock Show Lock to steal layers." : Layout.stealNote)
             }
             add("Edit Layers…", #selector(editLayers), to: layers, tip: "Names, and what each strip controls on each layer")
             add("Main Mix (LR)", #selector(pickBus(_:)), to: sends, tag: -1, on: c.bus == nil && c.spilled == nil)
@@ -248,14 +283,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             for p in SurfaceMIDI.portNames() { add(p, #selector(pickPort(_:)), to: ports, on: !bridge.extenderOnNetwork && bridge.extenderPort == p).representedObject = p }
             // No tooltips on these: one would cover the top of the menu it opens.
             add("Configurations", nil).submenu = configurations.menu()
-            add("Format", nil).submenu = formats
-            add("Mixer", nil).submenu = picker.menu()
-            add("Extender Port", nil).submenu = ports
+            let formatItem = add("Format", nil); formatItem.submenu = formats; formatItem.isEnabled = !locked
+            let mixerItem = add("Mixer", nil); mixerItem.submenu = picker.menu(); mixerItem.isEnabled = !locked
+            let portItem = add("Extender Port", nil); portItem.submenu = ports; portItem.isEnabled = !locked
             /// Which press does it, as Settings has it now.
             func by(_ j: StripJob) -> String { c.layout.gesture(doing: j, on: c.model).map { " (\($0.menuTitle))" } ?? "" }
             add("Layer" + by(.layer), nil).submenu = layers
             add("Faders Control" + by(.sends), nil).submenu = sends
             add(VirtualSurfaceWindow.name, #selector(openVirtualSurface), on: bridge.virtualSurfaceOpen)
+            add("\(LiveMonitorWindow.name)…", #selector(openMonitor), on: monitorOpen, tip: "Watch decoded MIDI, Extender and mixer messages live")
+            menu.addItem(.separator())
+            add(bridge.mixerPaused ? Bridge.resumeTitle : Bridge.pauseTitle,
+                (!bridge.mixerPaused && locked) ? nil : #selector(togglePauseMixer),
+                tip: (!bridge.mixerPaused && locked) ? "Show Lock is on — unlock Show Lock to pause the mixer link." : Bridge.pauseNote)
+            add(Bridge.showLockTitle, #selector(toggleShowLock), on: locked, tip: Bridge.showLockNote)
             add("Reconnect", #selector(reconnect), tip: "Reopen the connections to the mixer and the Extender. No levels are sent to the mixer.")
             add("Resend Everything to the Extender", #selector(resend), tip: "Redraw the displays and lights, and put the motors back on the mixer's levels.")
         }
@@ -298,7 +339,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ErrorReporter.show(e)
     }
     @objc private func pickFormat(_ s: NSMenuItem) {
-        guard let f = (s.representedObject as? String).flatMap(MixerFormat.init(rawValue:)), f != bridge.format else { return }
+        guard !bridge.showLocked, let f = (s.representedObject as? String).flatMap(MixerFormat.init(rawValue:)), f != bridge.format else { return }
         settings?.window?.makeFirstResponder(nil)       // save what's being typed to the mixer it was typed for
         bridge.format = f
         settings?.refresh()
@@ -308,21 +349,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func pickLayer(_ s: NSMenuItem) { bridge.controller.show(layer: s.tag) }
     @objc private func toggleFollow() {
+        guard !bridge.showLocked else { return }
         let turn = { self.bridge.layout.followsMixer.toggle() }
         if let s = settings { s.layersMove(turn) } else { turn() }
     }
-    @objc private func stealLayers() { SettingsWindow.askToSteal(bridge) }
+    @objc private func stealLayers() {
+        guard !bridge.showLocked else { return }
+        SettingsWindow.askToSteal(bridge)
+    }
     @objc private func pickBus(_ s: NSMenuItem) { bridge.controller.show(bus: bridge.controller.layout.bus(s.tag, on: bridge.controller.model)) }
     @objc private func spillSelected() { if let c = bridge.controller.selected { bridge.controller.show(spill: c) } }
     @objc private func pickPort(_ s: NSMenuItem) {
+        guard !bridge.showLocked else { return }
         bridge.extenderPort = s.representedObject as? String
         bridge.extenderOnNetwork = false
         settings?.refreshExtender()
     }
     /// Straight to the Extender on the network, or to Settings for its address.
     @objc private func pickNetwork() {
+        guard !bridge.showLocked else { return }
         bridge.extenderOnNetwork = true
         if bridge.extenderAddress.isEmpty { openSettings(); settings?.askExtenderAddress() } else { settings?.refreshExtender() }
+    }
+    @objc private func togglePauseMixer() {
+        if !bridge.mixerPaused, bridge.showLocked { return }
+        bridge.mixerPaused.toggle()
+        refreshTitle()
+    }
+    @objc private func toggleShowLock() {
+        bridge.showLocked.toggle()
+        settings?.refreshLock()
+        refreshTitle()
     }
     @objc private func pickPresence(_ s: NSMenuItem) {
         guard let raw = s.representedObject as? String, let p = AppPresence(rawValue: raw) else { return }
@@ -337,11 +394,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func resend() { bridge.controller.repaintAll() }
     @objc func openVirtualSurface() {
         if virtualSurface == nil {
-            virtualSurface = VirtualSurfaceWindow(bridge: bridge) { [weak self] in self?.openSettings() }
+            virtualSurface = VirtualSurfaceWindow(bridge: bridge, onOpenSettings: { [weak self] in self?.openSettings() },
+                                                  onOpenMonitor: { [weak self] in self?.openMonitor() })
             virtualSurface?.window?.center()
         }
         virtualSurface?.open()
         refreshTitle()
+    }
+    @objc func openMonitor() {
+        if monitor == nil {
+            monitor = LiveMonitorWindow(bridge: bridge) { [weak self] open in
+                guard let self else { return }
+                self.monitorOpen = open
+                self.applyPresence()
+            }
+            monitor?.window?.center()
+        }
+        monitor?.open()
     }
     @objc private func editLayers() { openSettings(); settings?.showLayers() }
     @objc private func editSends() { openSettings(); settings?.showSends() }

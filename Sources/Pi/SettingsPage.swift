@@ -23,14 +23,16 @@ final class SettingsPage {
     struct ChannelPick: Encodable { let id, name: String, mixerName: String?, mixerColour: Int? }
     struct Found: Encodable { let mixer, name, address: String }
     struct SavedOne: Encodable { let name, mixer, address: String, current, changed, leaves: Bool }
-    struct Words: Encodable { let mixer, strips, readNames, readNamesNote, meters, metersNote, softKeys, softKeysNote, keepLR, keepLRNote, follow, followNote, jobs, jobsNote, pages, pagesNote, needsTouch, needsTouchNote: String }
+    struct Words: Encodable { let mixer, strips, readNames, readNamesNote, meters, metersNote, softKeys, softKeysNote, keepLR, keepLRNote, follow, followNote, jobs, jobsNote, pages, pagesNote, needsTouch, needsTouchNote, showLock, showLockNote, pause, resume, pauseNote: String }
+    struct MonitorState: Encodable { let events: [ActivityEvent], rate: Int, lastActivity: String?, scene: Int?, total: Int }
     /// Inputs, or auxes and LR: the pages of one that's open, and what its knobs can do.
     struct PagesRow: Encodable { let set, title: String, standard: Bool, pages: [ChannelPage], choices: [Pick] }
     /// One of Buttons and Knobs: `key` as `Gesture.key`, `job` as `StripJob`.
     struct JobRow: Encodable { let key, title, job, standard: String }
     struct State: Encodable {
         let version, built, mixer, format, mixerName, address: String
-        let online: Bool, law: String, lawChoice: String, midiChannel: Int, midiChannelFixed: Bool
+        let online, paused, showLocked: Bool, law: String, lawChoice: String, midiChannel: Int, midiChannelFixed: Bool
+        let scene: Int?, rate: Int, lastActivity: String?
         let extender: String?, extenderPorts: [String], extenderPort: String
         let layer: Int, sends: String?
         let needsTouch, readsNames, showsMeters, metersAllowed, softKeys, keepLR, standardLayers: Bool
@@ -55,8 +57,9 @@ final class SettingsPage {
         let now = saved.current, changed = saved.isChanged
         return State(
             version: AppVersion.version, built: AppVersion.built, mixer: m.rawValue, format: bridge.format.rawValue, mixerName: m.name, address: bridge.mixerAddress,
-            online: c.mixerOnline, law: c.law.rawValue, lawChoice: bridge.faderLaw?.rawValue ?? "automatic",
+            online: c.mixerOnline, paused: bridge.mixerPaused, showLocked: bridge.showLocked, law: c.law.rawValue, lawChoice: bridge.faderLaw?.rawValue ?? "automatic",
             midiChannel: bridge.midiChannel, midiChannelFixed: m.fixedMIDIChannel != nil,
+            scene: c.currentScene, rate: bridge.activity.rate(), lastActivity: bridge.activity.lastActivityText(),
             extender: bridge.surface.portName, extenderPorts: SurfaceMIDI.portNames(), extenderPort: bridge.extenderPort ?? "",
             layer: c.layer, sends: c.bus.map(m.busName),
             needsTouch: bridge.needsTouch, readsNames: bridge.readsNames, showsMeters: bridge.showsMeters, metersAllowed: m == .sq || bridge.readsNames,
@@ -84,8 +87,17 @@ final class SettingsPage {
                          keepLR: Layout.keepLRTitle, keepLRNote: l.keepLRNote, follow: Layout.followTitle,
                          followNote: l.followsMixer && !c.followsMixer ? Layout.followWaiting : Layout.followNote,
                          jobs: MixerModel.jobsTitle, jobsNote: m.jobsNote, pages: Layout.pagesTitle, pagesNote: Layout.pagesNote,
-                         needsTouch: Bridge.needsTouchTitle, needsTouchNote: Bridge.needsTouchNote),
+                         needsTouch: Bridge.needsTouchTitle, needsTouchNote: Bridge.needsTouchNote,
+                         showLock: Bridge.showLockTitle, showLockNote: Bridge.showLockNote,
+                         pause: Bridge.pauseTitle, resume: Bridge.resumeTitle, pauseNote: Bridge.pauseNote),
             refused: refused.map(Problem.init))
+    }
+
+    func monitorState(advanced: Bool) -> MonitorState {
+        let a = bridge.activity
+        let list = Array(a.events(advanced: advanced).suffix(advanced ? 250 : 200))
+        return MonitorState(events: list, rate: a.rate(), lastActivity: a.lastActivityText(),
+                            scene: bridge.controller.currentScene, total: a.totalCount)
     }
 
     // MARK: What it may change
@@ -104,9 +116,14 @@ final class SettingsPage {
         let name = c.name ?? ""
         switch c.what {                             // these go to the disk and back
         case "saveConfiguration": saved.save(as: name, done)
-        case "loadConfiguration": saved.load(name, done)
-        case "openConfiguration": saved.open(Data((c.text ?? "").utf8), named: name, done)
+        case "loadConfiguration":
+            guard !bridge.showLocked else { return done(AppError(.changeRefused, "Show Lock is on")) }
+            saved.load(name, done)
+        case "openConfiguration":
+            guard !bridge.showLocked else { return done(AppError(.changeRefused, "Show Lock is on")) }
+            saved.open(Data((c.text ?? "").utf8), named: name, done)
         case "removeConfiguration":
+            guard !bridge.showLocked else { return done(AppError(.changeRefused, "Show Lock is on")) }
             guard saved.list.contains(where: { $0.name == name }) else { return done(AppError(.changeRefused, "there's no configuration called that")) }
             saved.remove(name, done)
         default: done(change(c))
@@ -115,24 +132,40 @@ final class SettingsPage {
     private func change(_ c: Change) -> AppError? {
         func no(_ why: String) -> AppError { AppError(.changeRefused, "\(c.what): \(why)") }
         switch c.what {                             // these don't depend on the kind of mixer
+        case "showLock":
+            guard let on = c.on else { return no("on or off") }
+            bridge.showLocked = on
+            return nil
+        case "pauseMixer":
+            guard let on = c.on else { return no("on or off") }
+            if on, bridge.showLocked { return AppError(.changeRefused, "Show Lock is on") }
+            bridge.mixerPaused = on
+            return nil
+        case "clearMonitor":
+            bridge.activity.clear()
+            return nil
         case "find": finder.search(); return nil
         case "reconnect": bridge.reconnect(); return nil
         case "resend": bridge.controller.repaintAll(); return nil
         case "extenderPort":
+            guard !bridge.showLocked else { return AppError(.changeRefused, "Show Lock is on") }
             let t = c.text ?? ""
             guard t.isEmpty || t == bridge.extenderPort || SurfaceMIDI.portNames().contains(t) else { return no("there's no port called that") }
             bridge.extenderPort = t.nonEmpty
             return nil
         case "needsTouch":
+            guard !bridge.showLocked else { return AppError(.changeRefused, "Show Lock is on") }
             guard let on = c.on else { return no("on or off") }
             bridge.needsTouch = on
             return nil
         case "mixer":
+            guard !bridge.showLocked else { return AppError(.changeRefused, "Show Lock is on") }
             guard let f = c.text.flatMap(MixerFormat.init(rawValue:)) else { return no("sq, sqrack or cq") }
             bridge.format = f
             return nil
         default: break
         }
+        guard !bridge.showLocked else { return AppError(.changeRefused, "Show Lock is on") }
         let m = bridge.mixer
         guard c.mixer == m.rawValue else { return no("the page was showing another kind of mixer") }
         var l = bridge.layout
@@ -259,6 +292,12 @@ final class SettingsPage {
                 }
             }
         }
+        func showMonitor(advanced: Bool, _ reply: @escaping (WebServer.Response) -> Void) {
+            DispatchQueue.main.async {
+                let m = self.monitorState(advanced: advanced)
+                server.later { reply(.init(json: (try? JSONEncoder().encode(m)) ?? Data())) }
+            }
+        }
         func make(_ c: Change, _ reply: @escaping (WebServer.Response) -> Void) {
             DispatchQueue.main.async { self.change(c) { refused in look(refused: refused) { last = nil; reply(.init(json: $0)) } } }
         }
@@ -271,6 +310,8 @@ final class SettingsPage {
             case ("GET", "/page.js"): reply(.init(file: WebPage.js, "text/javascript; charset=utf-8"))
             case ("GET", "/icon.svg"): reply(.init(file: WebPage.icon, "image/svg+xml"))
             case ("GET", "/state"): show(reply)
+            case ("GET", "/monitor"): showMonitor(advanced: false, reply)
+            case ("GET", "/monitor/all"): showMonitor(advanced: true, reply)
             case ("GET", "/log"): reply(.init(file: log(), "text/plain; charset=utf-8"))
             case ("GET", let p) where p.hasPrefix("/configurations/"):
                 // Only a name that could have been saved, so it can't lead out of the folder.

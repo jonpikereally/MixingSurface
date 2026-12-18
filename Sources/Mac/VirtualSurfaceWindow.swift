@@ -10,6 +10,7 @@ final class VirtualSurfaceWindow: NSWindowController, NSWindowDelegate {
 
     private let bridge: Bridge
     private let onOpenSettings: () -> Void
+    private let onOpenMonitor: () -> Void
     private var strips: [StripControlView] = []
 
     private let statusDot = NSView()
@@ -17,15 +18,17 @@ final class VirtualSurfaceWindow: NSWindowController, NSWindowDelegate {
     private let hint = NSTextField(labelWithString: "")
     private let modeBadge = NSTextField(labelWithString: "")
     private let backButton = NSButton(title: "◀ Back", target: nil, action: nil)
+    private let monitorButton = NSButton(title: "Monitor", target: nil, action: nil)
     private let settingsButton = NSButton(title: "Settings…", target: nil, action: nil)
 
     private var meterSteps = Array(repeating: 0, count: MCU.strips)
     private var clipLit = Array(repeating: false, count: MCU.strips)
     private var decayTimer: Timer?
 
-    init(bridge: Bridge, onOpenSettings: @escaping () -> Void = {}) {
+    init(bridge: Bridge, onOpenSettings: @escaping () -> Void = {}, onOpenMonitor: @escaping () -> Void = {}) {
         self.bridge = bridge
         self.onOpenSettings = onOpenSettings
+        self.onOpenMonitor = onOpenMonitor
         let size = NSSize(width: 860, height: 566)
         let w = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                          styleMask: [.titled, .closable, .miniaturizable],
@@ -69,19 +72,26 @@ final class VirtualSurfaceWindow: NSWindowController, NSWindowDelegate {
         mixerLabel.lineBreakMode = .byTruncatingTail
         header.addSubview(mixerLabel)
 
-        modeBadge.frame = NSRect(x: 288, y: 12, width: 390, height: 18)
+        modeBadge.frame = NSRect(x: 288, y: 12, width: 310, height: 18)
         modeBadge.font = .systemFont(ofSize: 12, weight: .medium)
         modeBadge.alignment = .center
         modeBadge.lineBreakMode = .byTruncatingTail
         header.addSubview(modeBadge)
 
-        backButton.frame = NSRect(x: 686, y: 9, width: 72, height: 24)
+        backButton.frame = NSRect(x: 604, y: 9, width: 72, height: 24)
         backButton.bezelStyle = .rounded
         backButton.controlSize = .small
         backButton.target = self
         backButton.action = #selector(closeOpenedChannel)
         backButton.isHidden = true
         header.addSubview(backButton)
+
+        monitorButton.frame = NSRect(x: 684, y: 9, width: 74, height: 24)
+        monitorButton.bezelStyle = .rounded
+        monitorButton.controlSize = .small
+        monitorButton.target = self
+        monitorButton.action = #selector(openMonitorClicked)
+        header.addSubview(monitorButton)
 
         settingsButton.frame = NSRect(x: 766, y: 9, width: 80, height: 24)
         settingsButton.bezelStyle = .rounded
@@ -143,15 +153,22 @@ final class VirtualSurfaceWindow: NSWindowController, NSWindowDelegate {
     func refresh(_ views: [StripView]? = nil) {
         let c = bridge.controller
         let current = views ?? c.views()
-        window?.title = "\(Self.name) — \(c.model.name)"
+        window?.title = "\(Self.name) — \(c.model.name)\(bridge.showLocked ? " (Show Lock)" : "")"
 
         let online = c.mixerOnline
-        statusDot.layer?.backgroundColor = (online
+        statusDot.layer?.backgroundColor = (bridge.mixerPaused
+            ? NSColor(srgbRed: 0.95, green: 0.72, blue: 0.22, alpha: 1)
+            : online
             ? NSColor(srgbRed: 0.22, green: 0.82, blue: 0.42, alpha: 1)
             : NSColor(srgbRed: 0.50, green: 0.52, blue: 0.56, alpha: 1)).cgColor
-        if online {
+        if bridge.mixerPaused {
+            mixerLabel.stringValue = bridge.mixerAddress.isEmpty
+                ? "\(c.model.name) · Paused"
+                : "\(c.model.name) · Paused (\(bridge.mixerAddress))"
+        } else if online {
             let taper = c.law == .linear ? "Linear" : "Audio"
-            mixerLabel.stringValue = [c.model.name, bridge.mixerAddress, taper].filter { !$0.isEmpty }.joined(separator: " · ")
+            let scene = c.currentScene.map { "Sc \($0)" } ?? ""
+            mixerLabel.stringValue = [c.model.name, bridge.mixerAddress, taper, scene].filter { !$0.isEmpty }.joined(separator: " · ")
         } else {
             mixerLabel.stringValue = bridge.mixerAddress.isEmpty
                 ? "\(c.model.name) · No address set"
@@ -231,6 +248,7 @@ final class VirtualSurfaceWindow: NSWindowController, NSWindowDelegate {
         bridge.controller.handle(.knobPress(0, false))
     }
 
+    @objc private func openMonitorClicked() { onOpenMonitor() }
     @objc private func openSettingsClicked() { onOpenSettings() }
 }
 

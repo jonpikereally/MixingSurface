@@ -61,14 +61,14 @@ final class FileSettings: SettingsStore {
             case "faderLaw":
                 guard v == "automatic" || FaderLaw(rawValue: v) != nil else { return "faderLaw is automatic, linear or audio" }
                 new.append((own(k), v == "automatic" ? nil : v))
-            case "sqRack", "needsTouch":
+            case "sqRack", "needsTouch", "showLocked":
                 guard v == "on" || v == "off" else { return "\(k) is on or off" }
                 new.append((k, v == "on"))
             case "readsNames", "showsMeters":
                 guard v == "on" || v == "off" else { return "\(k) is on or off" }
                 new.append((own(k), v == "on"))
             case "extenderPort": new.append((k, v.isEmpty ? nil : v))
-            default: return "There's no setting called \(k). There are mixer, mixerAddress, midiChannel, faderLaw, readsNames, showsMeters, needsTouch and extenderPort."
+            default: return "There's no setting called \(k). There are mixer, mixerAddress, midiChannel, faderLaw, readsNames, showsMeters, needsTouch, showLocked and extenderPort."
             }
         }
         set(Dictionary(new) { $1 })               // the last one counts if it's there twice

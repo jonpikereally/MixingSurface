@@ -7,8 +7,9 @@ private final class FlippedView: NSView { override var isFlipped: Bool { true } 
 
 final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDelegate {
     private let bridge: Bridge, picker: MixerPicker, configurations: ConfigurationsMenu
+    private let showLock = NSButton(checkboxWithTitle: Bridge.showLockTitle, target: nil, action: nil)
     private let mixer = NSPopUpButton(), mixerNote = NSTextField(labelWithString: ""), namesNote = NSTextField(labelWithString: "")
-    private let address = NSTextField(), channel = NSPopUpButton(), law = NSPopUpButton()
+    private let address = NSTextField(), findButton = NSButton(title: "Find Mixers", target: nil, action: nil), channel = NSPopUpButton(), law = NSPopUpButton()
     private let extender = NSPopUpButton(), extenderAddress = NSTextField(), extenderNote = NSTextField(labelWithString: "")
     private let layerPicker = NSPopUpButton(), layerName = NSTextField()
     private let layerTitle = NSTextField(labelWithString: "Layer"), selectTitle = NSTextField(labelWithString: "Sends bus")
@@ -28,10 +29,13 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     private let opensSurface = NSButton(checkboxWithTitle: Bridge.opensSurfaceTitle, target: nil, action: nil)
     private var content: NSView?
     private var jobPopups: [Gesture: NSPopUpButton] = [:]
+    private let standardJobsButton = NSButton(title: "Standard", target: nil, action: nil)
     private let jobsNote = NSTextField(labelWithString: "")
     /// Channel Pages: which of them is being edited, and what the knobs' menus were filled for.
     private let pageSet = NSPopUpButton(), pagePicker = NSPopUpButton(), pageName = NSTextField(), pagesNote = NSTextField(labelWithString: Layout.pagesNote)
+    private let standardPagesButton = NSButton(title: "Standard", target: nil, action: nil)
     private let addPage = NSButton(title: "Add Page", target: nil, action: nil), removePage = NSButton(title: "Remove Page", target: nil, action: nil)
+    private let resetButton = NSButton(title: "Restore Standard Layers…", target: nil, action: nil)
     private var knobs: [NSPopUpButton] = []
     private var editing: (set: PageSet, page: Int) = (.input, 0)
     private var knobsFor: (mixer: MixerModel, set: PageSet)?
@@ -81,12 +85,16 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         stack.spacing = 10
         stack.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
 
+        showLock.target = self; showLock.action = #selector(showLockChanged)
+        stack.addArrangedSubview(showLock)
+        stack.addArrangedSubview(label(Bridge.showLockNote, small: true))
+
         mixer.addItems(withTitles: MixerFormat.allCases.map(\.title))
         mixer.target = self; mixer.action = #selector(mixerPicked)
         address.placeholderString = "192.168.1.60"
         address.delegate = self
         address.widthAnchor.constraint(equalToConstant: 150).isActive = true
-        let find = NSButton(title: "Find Mixers", target: self, action: #selector(findMixers))
+        findButton.target = self; findButton.action = #selector(findMixers)
         channel.addItems(withTitles: (1...16).map(String.init))
         law.addItems(withTitles: ["Automatic", "Linear Taper", "Audio Taper"])
         for p in [channel, law] { p.target = self; p.action = #selector(mixerSettingChanged) }
@@ -101,7 +109,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         let top = NSGridView(views: [
             [label("Mixer", bold: true), NSGridCell.emptyContentView, label("Extender", bold: true), NSGridCell.emptyContentView],
             [label("Format"), mixer, label("Location"), extender],
-            [label("IP address"), NSStackView(views: [address, find]), label("IP address"), extenderAddress],
+            [label("IP address"), NSStackView(views: [address, findButton]), label("IP address"), extenderAddress],
             [label("MIDI channel"), channel, extenderNote, NSGridCell.emptyContentView],
             [label("NRPN fader law"), law, NSGridCell.emptyContentView, NSGridCell.emptyContentView]])
         top.rowSpacing = 6; top.rowAlignment = .firstBaseline
@@ -163,10 +171,10 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         makeSmall(stripsNote)
         stack.addArrangedSubview(stripsNote)
 
-        let standardJobs = NSButton(title: "Standard", target: self, action: #selector(standardJobs))
-        standardJobs.controlSize = .small
-        standardJobs.toolTip = "What these did before they could be changed"
-        stack.addArrangedSubview(NSStackView(views: [label(MixerModel.jobsTitle, bold: true), standardJobs]))
+        standardJobsButton.target = self; standardJobsButton.action = #selector(standardJobs)
+        standardJobsButton.controlSize = .small
+        standardJobsButton.toolTip = "What these did before they could be changed"
+        stack.addArrangedSubview(NSStackView(views: [label(MixerModel.jobsTitle, bold: true), standardJobsButton]))
         var jobRows: [[NSView]] = [[NSGridCell.emptyContentView, label("Press"), label("Hold for half a second")]]
         for b in StripButton.allCases {
             var row: [NSView] = [label(b == .knob ? "Knob" : b.title)]
@@ -185,10 +193,10 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         makeSmall(jobsNote)
         stack.addArrangedSubview(jobsNote)
 
-        let standardPages = NSButton(title: "Standard", target: self, action: #selector(standardPages))
-        standardPages.controlSize = .small
-        standardPages.toolTip = "These channels' pages as they were before they could be changed"
-        stack.addArrangedSubview(NSStackView(views: [label(Layout.pagesTitle, bold: true), standardPages]))
+        standardPagesButton.target = self; standardPagesButton.action = #selector(standardPages)
+        standardPagesButton.controlSize = .small
+        standardPagesButton.toolTip = "These channels' pages as they were before they could be changed"
+        stack.addArrangedSubview(NSStackView(views: [label(Layout.pagesTitle, bold: true), standardPagesButton]))
         pageSet.addItems(withTitles: PageSet.allCases.map(\.title))
         pageSet.target = self; pageSet.action = #selector(pagePicked)
         pagePicker.target = self; pagePicker.action = #selector(pagePicked)
@@ -232,10 +240,10 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         opensSurface.target = self; opensSurface.action = #selector(opensSurfaceChanged)
         opensSurface.toolTip = Bridge.opensSurfaceNote
         stack.addArrangedSubview(opensSurface)
-        let reset = NSButton(title: "Restore Standard Layers…", target: self, action: #selector(restore))
+        resetButton.target = self; resetButton.action = #selector(restore)
         let saved = NSButton(title: "Configurations ▾", target: self, action: #selector(showConfigurations(_:)))
         saved.toolTip = "Save everything that's set now under a name, or load one you saved."
-        stack.addArrangedSubview(NSStackView(views: [reset, saved]))
+        stack.addArrangedSubview(NSStackView(views: [resetButton, saved]))
         return stack
     }
 
@@ -297,6 +305,45 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         refreshExtender()
         if mixerChanged { fit() }                   // the notes differ in length
         explain()
+        refreshLock()
+    }
+    /// Disables setup and layout edits while Show Lock is on.
+    func refreshLock() {
+        let locked = bridge.showLocked, open = !locked
+        showLock.state = locked ? .on : .off
+        mixer.isEnabled = open
+        address.isEnabled = open
+        findButton.isEnabled = open
+        channel.isEnabled = open && bridge.mixer.fixedMIDIChannel == nil
+        law.isEnabled = open
+        extender.isEnabled = open
+        extenderAddress.isEnabled = open && bridge.extenderOnNetwork
+        keepLR.isEnabled = open
+        follow.isEnabled = open
+        steal.isEnabled = open && bridge.controller.stealable != nil
+        needsTouch.isEnabled = open
+        layerName.isEnabled = open && !listsMixers
+        let l = bridge.layout
+        for i in 0..<MCU.strips {
+            let lockedLR = l.keepLROnStrip8 && i == MCU.strips - 1
+            let c = bridge.controller.channel(layer: layer, strip: i)
+            strips[i].isEnabled = open && !lockedLR && !listsMixers
+            names[i].isEnabled = open && c != nil
+            colours[i].isEnabled = open && c != nil
+            buses[i].isEnabled = open
+        }
+        for p in jobPopups.values { p.isEnabled = open }
+        standardJobsButton.isEnabled = open
+        let pages = bridge.layout.channelPages(editing.set, on: bridge.mixer)
+        pageName.isEnabled = open
+        for p in knobs { p.isEnabled = open }
+        addPage.isEnabled = open && pages.count < ChannelPage.most
+        removePage.isEnabled = open && pages.count > 1
+        standardPagesButton.isEnabled = open
+        readNames.isEnabled = open
+        meters.isEnabled = open && (bridge.mixer == .sq || bridge.readsNames)
+        softKeys.isEnabled = open
+        resetButton.isEnabled = open
     }
     private func fit() {
         guard let w = window, let v = content else { return }
@@ -311,7 +358,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     /// Where the Extender is, and whether it's there. Called whenever that may
     /// have changed, so it leaves an address being typed alone.
     func refreshExtender() {
-        steal.isEnabled = bridge.controller.stealable != nil         // the SQ may have just connected
+        steal.isEnabled = !bridge.showLocked && bridge.controller.stealable != nil         // the SQ may have just connected
         let ports = SurfaceMIDI.portNames(), missing = bridge.extenderPort.map { ports.contains($0) ? [] : [$0] } ?? []
         let choices = ports + missing
         if choices != extenderChoices || extender.numberOfItems == 0 {
@@ -328,7 +375,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         }
         if bridge.extenderOnNetwork { extender.selectItem(withTag: 1) }
         else { extender.selectItem(at: max(bridge.extenderPort.map { extender.indexOfItem(withRepresentedObject: $0) } ?? 0, 0)) }
-        extenderAddress.isEnabled = bridge.extenderOnNetwork
+        extenderAddress.isEnabled = !bridge.showLocked && bridge.extenderOnNetwork
         let here = bridge.extenderName != nil
         extenderNote.stringValue = here ? "● Connected"
             : bridge.extenderOnNetwork ? (NetworkExtender.Place(bridge.extenderAddress) == nil ? "Type the address the Extender shows on its displays. Set it to MC, Network and SLAVE."
@@ -338,7 +385,13 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     }
     func askExtenderAddress() { refreshExtender(); window?.makeFirstResponder(extenderAddress) }
 
+    @objc private func showLockChanged() {
+        window?.makeFirstResponder(nil)
+        bridge.showLocked = showLock.state == .on
+        refreshLock()
+    }
     @objc private func extenderPicked() {
+        guard !bridge.showLocked else { refreshExtender(); return }
         guard let i = extender.selectedItem else { return }
         window?.makeFirstResponder(nil)
         if i.tag == 1 {
@@ -393,7 +446,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     private func explain() {
         let l = bridge.layout, on = l.followsMixer && bridge.mixer == .sq
         follow.isHidden = bridge.mixer != .sq; steal.isHidden = follow.isHidden
-        steal.isEnabled = bridge.controller.stealable != nil
+        steal.isEnabled = !bridge.showLocked && bridge.controller.stealable != nil
         follow.state = on ? .on : .off
         let text = l.keepLRNote + (!on ? "" : "\n" + (bridge.controller.followsMixer ? Layout.followNote : Layout.followWaiting))
         let strips = bridge.mixer.stripsNote(followingMixer: on)
@@ -406,12 +459,13 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         let l = bridge.layout
         let all = bridge.controller.layers
         guard all.indices.contains(layer) else { return }
-        layerName.stringValue = all[layer].name; layerName.isEnabled = !listsMixers
+        let open = !bridge.showLocked
+        layerName.stringValue = all[layer].name; layerName.isEnabled = open && !listsMixers
         for i in 0..<MCU.strips {
             let lockedLR = l.keepLROnStrip8 && i == MCU.strips - 1
             let c = bridge.controller.channel(layer: layer, strip: i)
             strips[i].selectItem(at: max(strips[i].indexOfItem(withRepresentedObject: c?.id ?? ""), 0))
-            strips[i].isEnabled = !lockedLR && !listsMixers
+            strips[i].isEnabled = open && !lockedLR && !listsMixers
             if i == MCU.strips - 1 {
                 strips[i].isHidden = lockedLR
                 pinnedLRBadge.isHidden = !lockedLR
@@ -420,14 +474,16 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
             }
             names[i].stringValue = c.flatMap { l.labels[$0.id]?.name } ?? ""
             names[i].placeholderString = c.map { bridge.controller.mixerLabels[$0.id]?.name.nonEmpty ?? bridge.mixer.defaultName($0) } ?? ""
-            names[i].isEnabled = c != nil; colours[i].isEnabled = c != nil
+            names[i].isEnabled = open && c != nil; colours[i].isEnabled = open && c != nil
             colours[i].selectItem(at: c.flatMap { l.pickedColour($0) }.map { $0 + 1 } ?? 0)
             colours[i].item(at: 0)?.title = c.flatMap { bridge.controller.mixerLabels[$0.id]?.colour }.map { "Auto (\(Layout.colours[$0]))" } ?? "Automatic"
             buses[i].selectItem(at: max(buses[i].indexOfItem(withRepresentedObject: l.bus(i, on: bridge.mixer)?.id ?? ""), 0))
+            buses[i].isEnabled = open
         }
     }
 
     @objc private func mixerPicked() {
+        guard !bridge.showLocked else { refresh(); return }
         let f = MixerFormat.allCases[max(mixer.indexOfSelectedItem, 0)]
         window?.makeFirstResponder(nil)             // save what's being typed to the mixer it was typed for
         bridge.format = f
@@ -435,6 +491,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     }
     /// The same list as Mixer in the menu.
     @objc private func findMixers(_ b: NSButton) {
+        guard !bridge.showLocked else { return }
         window?.makeFirstResponder(nil)
         picker.menu().popUp(positioning: nil, at: NSPoint(x: 0, y: b.isFlipped ? b.bounds.maxY + 4 : -4), in: b)
     }
@@ -447,11 +504,13 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         }
     }
     @objc private func mixerSettingChanged() {
+        guard !bridge.showLocked else { refresh(); return }
         bridge.midiChannel = channel.indexOfSelectedItem + 1
         bridge.faderLaw = [nil, .linear, .audio][max(law.indexOfSelectedItem, 0)]
     }
     @objc private func layerPicked() { refreshLayer() }
     @objc private func keepLRChanged() {
+        guard !bridge.showLocked else { refresh(); return }
         let want = keepLR.state == .on
         guard want != bridge.layout.keepLROnStrip8 else { return }
         if bridge.hasStandardLayers || listsMixers {              // own layers that aren't in use stay as they are
@@ -478,15 +537,18 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         refresh()
     }
     @objc private func followChanged() {
+        guard !bridge.showLocked else { refresh(); return }
         let on = follow.state == .on
         layersMove { bridge.layout.followsMixer = on }
     }
     @objc private func stealLayers() {
+        guard !bridge.showLocked else { return }
         window?.makeFirstResponder(nil)
         Self.askToSteal(bridge)
     }
     /// From here and from the Layer menu.
     static func askToSteal(_ bridge: Bridge) {
+        guard !bridge.showLocked else { return }
         let c = bridge.controller
         guard let s = c.stealable else { return }
         let a = NSAlert()
@@ -498,22 +560,24 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         c.steal(s)
     }
     @objc private func stripChanged(_ p: NSPopUpButton) {
+        guard !bridge.showLocked else { refreshLayer(); return }
         if listsMixers || bridge.layout.keepLROnStrip8 && p.tag == MCU.strips - 1 { refreshLayer(); return }
         bridge.layout.layers[layer].strips[p.tag] = p.selectedItem?.representedObject as? String ?? ""
         refreshLayer()
     }
-    @objc private func colourChanged(_ p: NSPopUpButton) { relabel(p.tag) }
-    @objc private func busChanged(_ p: NSPopUpButton) { bridge.layout.buses[p.tag] = p.selectedItem?.representedObject as? String ?? "" }
-    @objc private func readNamesChanged() { bridge.readsNames = readNames.state == .on; refresh() }
-    @objc private func needsTouchChanged() { bridge.needsTouch = needsTouch.state == .on }
-    @objc private func metersChanged() { bridge.showsMeters = meters.state == .on }
-    @objc private func softKeysChanged() { bridge.layout.soloPressesSoftKeys = softKeys.state == .on }
+    @objc private func colourChanged(_ p: NSPopUpButton) { guard !bridge.showLocked else { refreshLayer(); return }; relabel(p.tag) }
+    @objc private func busChanged(_ p: NSPopUpButton) { guard !bridge.showLocked else { refreshLayer(); return }; bridge.layout.buses[p.tag] = p.selectedItem?.representedObject as? String ?? "" }
+    @objc private func readNamesChanged() { guard !bridge.showLocked else { refresh(); return }; bridge.readsNames = readNames.state == .on; refresh() }
+    @objc private func needsTouchChanged() { guard !bridge.showLocked else { refresh(); return }; bridge.needsTouch = needsTouch.state == .on }
+    @objc private func metersChanged() { guard !bridge.showLocked else { refresh(); return }; bridge.showsMeters = meters.state == .on }
+    @objc private func softKeysChanged() { guard !bridge.showLocked else { refresh(); return }; bridge.layout.soloPressesSoftKeys = softKeys.state == .on }
     /// Only what differs from the standard is kept, so the file says what was changed.
     @objc private func jobChanged(_ p: NSPopUpButton) {
+        guard !bridge.showLocked else { refresh(); return }
         guard let g = jobPopups.first(where: { $0.value === p })?.key, let j = (p.selectedItem?.representedObject as? String).flatMap(StripJob.init(rawValue:)) else { return }
         bridge.layout.jobs[g.key] = j == bridge.mixer.standardJob(g) ? nil : j.rawValue
     }
-    @objc private func standardJobs() { bridge.layout.jobs = [:]; refresh() }
+    @objc private func standardJobs() { guard !bridge.showLocked else { return }; bridge.layout.jobs = [:]; refresh() }
     // MARK: Channel Pages
 
     private func refreshPages() {
@@ -539,10 +603,14 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         guard all.indices.contains(editing.page) else { return }
         pageName.stringValue = all[editing.page].name
         for (p, id) in zip(knobs, all[editing.page].knobs) { p.selectItem(at: max(p.indexOfItem(withRepresentedObject: id), 0)) }
-        addPage.isEnabled = all.count < ChannelPage.most
-        removePage.isEnabled = all.count > 1
+        let open = !bridge.showLocked
+        pageName.isEnabled = open
+        for p in knobs { p.isEnabled = open }
+        addPage.isEnabled = open && all.count < ChannelPage.most
+        removePage.isEnabled = open && all.count > 1
     }
     private func editPages(_ edit: (inout [ChannelPage]) -> Void) {
+        guard !bridge.showLocked else { refreshPages(); return }
         bridge.layout.editPages(editing.set, on: bridge.mixer, edit)
         refreshPages()
     }
@@ -553,12 +621,14 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         refreshPages()
     }
     @objc private func knobChanged(_ p: NSPopUpButton) {
+        guard !bridge.showLocked else { refreshPages(); return }
         let id = p.selectedItem?.representedObject as? String ?? "", page = editing.page
         if pageName.currentEditor() != nil { window?.makeFirstResponder(nil) }
         editPages { all in if all.indices.contains(page), all[page].knobs.indices.contains(p.tag) { all[page].knobs[p.tag] = id } }
     }
     /// After the one being edited.
     @objc private func pageAdded() {
+        guard !bridge.showLocked else { return }
         window?.makeFirstResponder(nil)
         let at = editing.page + 1
         editPages { all in if all.count < ChannelPage.most { all.insert(.new, at: min(at, all.count)) } }
@@ -566,11 +636,13 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         refreshPages()
     }
     @objc private func pageRemoved() {
+        guard !bridge.showLocked else { return }
         window?.makeFirstResponder(nil)
         let at = editing.page
         editPages { all in if all.count > 1, all.indices.contains(at) { all.remove(at: at) } }
     }
     @objc private func standardPages() {
+        guard !bridge.showLocked else { return }
         window?.makeFirstResponder(nil)
         bridge.layout.pages[editing.set.rawValue] = nil
         refreshPages()
@@ -591,6 +663,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
 
     func controlTextDidEndEditing(_ note: Notification) {
         guard let f = note.object as? NSTextField else { return }
+        guard !bridge.showLocked else { refresh(); return }
         if f === address { bridge.mixerAddress = f.stringValue }
         else if f === extenderAddress { bridge.extenderAddress = f.stringValue; refreshExtender() }
         else if f === layerName {
@@ -612,6 +685,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     func windowWillClose(_ note: Notification) { window?.makeFirstResponder(nil) }
 
     @objc private func restore() {
+        guard !bridge.showLocked else { return }
         let a = NSAlert()
         a.messageText = "Restore the standard layers?"
         a.informativeText = "All 8 layers (in banks of \(bridge.layout.keepLROnStrip8 ? 7 : 8)) and the sends buses go back to how they started. Channel names, colours, Buttons and Knobs and Channel Pages are kept."

@@ -1,2 +1,3 @@
-• Turning off Require touch to move faders now works on an Extender whose touch sensors have failed. It tells the Extender to send a fader's moves even when it feels no finger, which it doesn't do by itself.
-• Raspberry Pi: it can be made safe to unplug, can save a gig's Wi-Fi network, and the mixer lets it back in straight after a power cut. See the README.
+• Live Monitor (⌘2, menu, Virtual Extender Surface, and the Raspberry Pi's page): watch decoded MIDI, Extender and mixer events live, with Simple/Advanced view, source/direction/search filters, pause, copy and raw bytes on click. Untouched fader moves are flagged in Simple view.
+• Pause Mixer Link (menu, Live Monitor and the Raspberry Pi's page): disconnect from the mixer without quitting so another app can use its MIDI connection. Resumes on Resume, Reconnect or restart.
+• Show Lock (menu, Settings, Live Monitor and the top of the Raspberry Pi's page): locks mixer, connection, layout, configuration load/delete, Pause Mixer Link and hardware REC 7+8 Steal SQ Layers during a show while mixing, Reconnect, Resend and Live Monitor keep working.

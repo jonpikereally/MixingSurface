@@ -41,7 +41,7 @@ enum Platform {
             .extenderBadAddress: (nil, "Use four numbers with dots, such as 192.168.1.70. The Extender shows its address on its displays while it waits for a connection."),
             .extenderNoAnswer: (nil, "Check that the Extender is on, and that its address is still the one it shows on its displays while it waits. Hold SELECT on channel 1 while switching it on, and check it's set to MC, Network and SLAVE. It keeps trying."),
             .pageNotStarted: (nil, "The faders still work. Another program is probably using the page's port: restart the Raspberry Pi. MixingSurface tries again every 30 seconds."),
-            .changeRefused: (nil, "The page was out of date, or another device changed the mixer at the same time. The page has been brought up to date, so try again."),
+            .changeRefused: (nil, "The page was out of date, Show Lock is on, or another device changed the mixer at the same time. The page has been brought up to date, so try again."),
             .pageNoAnswer: (nil, "The faders may still work. Check that this phone or computer is on the Raspberry Pi's network, and that the Raspberry Pi is on. The page keeps trying."),
             .layoutUnreadable: (nil, "The old file was kept, with “unreadable” in its name, in \(data.path). Set the layers up again on the settings page."),
             .layoutNotSaved: (nil, "Check that the memory card isn't full or write-protected, then change something on the settings page to save again."),
