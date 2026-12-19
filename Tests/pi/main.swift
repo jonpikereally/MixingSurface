@@ -302,6 +302,74 @@ do {
         same(make(.init(what: "openConfiguration", text: bad, name: "Bad")), .configurationUnreadable, "configurations: \(bad.prefix(20)) is refused")
     }
     check(!c.has("Bad") && b.configuration == church, "configurations: and not kept")
+
+    // Partial configuration loading and opening over SettingsPage
+    same(make(.init(what: "loadConfiguration", name: "Wed-ding")), nil, "partial: baseline load Wed-ding")
+    var pLayers = b.layout
+    pLayers.layers[0].name = "Live One"
+    pLayers.jobs = ["rec hold": "spill"]
+    pLayers.pages = ["input": [ChannelPage(name: "LivePg", knobs: ["comp", "", "", "", "", "", ""])]]
+    pLayers.buses[0] = "aux4"
+    pLayers.labels["ip1"] = .init(name: "LiveVox", colour: 3)
+    pLayers.soloPressesSoftKeys = true
+    b.layout = pLayers
+    let beforePartial = b.configuration
+    let savedCountBefore = c.list.count
+    same(make(.init(what: "loadConfiguration", name: "Wed-ding", parts: ["layers"])), nil, "partial: load only layers")
+    same(b.layout.layers[0].name, wedding.sq.layout.layers[0].name, "partial: layer name came from Wed-ding")
+    same(b.layout.jobs, ["rec hold": "spill"], "partial: jobs kept")
+    same(b.layout.pages["input"]?.first?.name, "LivePg", "partial: pages kept")
+    same(b.layout.buses[0], "aux4", "partial: buses kept")
+    same(b.layout.labels["ip1"]?.name, "LiveVox", "partial: labels kept")
+    check(b.layout.soloPressesSoftKeys, "partial: softKeys kept")
+    same(c.current, "Wed-ding", "partial: active configuration stays Wed-ding")
+    check(c.isChanged, "partial: active configuration marked changed")
+    same(make(.init(what: "loadConfiguration", name: Configurations.before)), nil, "partial: restore Before last load")
+    same(b.configuration, beforePartial, "partial: Before last load captured pre-partial state")
+
+    same(make(.init(what: "loadConfiguration", name: "Wed-ding", parts: ["jobs", "pages"])), nil, "partial: load jobs and pages")
+    same(b.layout.jobs, wedding.sq.layout.jobs, "partial: jobs updated")
+    same(b.layout.pages, wedding.sq.layout.pages, "partial: pages updated")
+    same(b.layout.layers[0].name, "Live One", "partial: layers untouched")
+
+    same(make(.init(what: "loadConfiguration", name: "Wed-ding", parts: ["buses", "labels", "options"])), nil, "partial: load buses, labels, options")
+    same(b.layout.buses, wedding.sq.layout.buses, "partial: buses updated")
+    same(b.layout.labels, wedding.sq.layout.labels, "partial: labels updated")
+    same(b.layout.soloPressesSoftKeys, wedding.sq.layout.soloPressesSoftKeys, "partial: options updated")
+    same(b.layout.layers[0].name, "Live One", "partial: layers still untouched")
+
+    let listCountBeforeOpen = c.list.count
+    var fileCfg = wedding
+    fileCfg.sq.layout.pages = ["input": [ChannelPage(name: "FilePg", knobs: ["hpf", "", "", "", "", "", ""])]]
+    fileCfg.sq.layout.layers[0].name = "File Layer"
+    let fileCfgText = String(decoding: try fileCfg.data, as: UTF8.self)
+    same(make(.init(what: "openConfiguration", text: fileCfgText, name: "ImportedOnlyPages", parts: ["pages"])), nil, "partial: open pages from file")
+    same(b.layout.pages["input"]?.first?.name, "FilePg", "partial: file pages applied")
+    same(b.layout.layers[0].name, "Live One", "partial: file layers ignored")
+    check(!c.has("ImportedOnlyPages") && c.list.count == listCountBeforeOpen, "partial: open from file did not add a copy")
+
+    same(make(.init(what: "loadConfiguration", name: "Wed-ding", parts: [])), .changeRefused, "partial: empty parts refused")
+    same(make(.init(what: "loadConfiguration", name: "Wed-ding", parts: ["nope"])), .changeRefused, "partial: unknown part refused")
+    same(make(.init(what: "showLock", on: true)), nil, "partial: Show Lock on")
+    same(make(.init(what: "loadConfiguration", name: "Wed-ding", parts: ["layers"])), .changeRefused, "partial: Show Lock blocks partial load")
+    same(make(.init(what: "openConfiguration", text: fileCfgText, name: "X", parts: ["pages"])), .changeRefused, "partial: Show Lock blocks partial open")
+    same(make(.init(what: "showLock", on: false)), nil, "partial: Show Lock off")
+
+    // Re-load church so subsequent restart assertions match original flow.
+    same(make(.init(what: "openConfiguration", text: String(decoding: try church.data, as: UTF8.self), name: "Wed-ding")), nil, "partial: restore church as Wed-ding 2")
+    check(savedCountBefore >= 1, "partial: saved configs existed")
+
+    // Mobile export Content-Disposition header
+    same(WebServer.Response.attachmentHeader("Show.json"),
+         "attachment; filename=\"Show.json\"; filename*=UTF-8''Show.json",
+         "export header: plain ASCII")
+    let cafeHeader = WebServer.Response.attachmentHeader("Café 100%.json")
+    same(cafeHeader,
+         "attachment; filename=\"Caf_ 100%.json\"; filename*=UTF-8''Caf%C3%A9%20100%25.json",
+         "export header: UTF-8 accented name")
+    let nastyHeader = WebServer.Response.attachmentHeader("Bad\r\n\"Name\\1.json")
+    check(!nastyHeader.contains("\r") && !nastyHeader.contains("\n") && nastyHeader.contains("filename=\"Bad_Name_1.json\""),
+          "export header: strips control chars and escapes quotes/backslashes")
     SafeFile.finish()
     let again = Bridge(FileSettings()), later = Configurations(again); later.refresh(); wait(2) { !later.list.isEmpty }
     same(again.configuration, church, "configurations: still there after a restart"); same(later.current, "Wed-ding 2", "configurations: and which one it is"); check(!later.isChanged, "configurations: unchanged")

@@ -90,7 +90,7 @@ The code is in three folders, with no packages or modules between them. The Mac 
 | `Watch.swift`, `tools/cq_watch.py` | `--sq-watch` and the CQ listener: print what a mixer announces while someone moves things in MixPad |
 | `Probe.swift` | `--sq-probe`, `--cq-probe`: checks that protocol on a real mixer, reading only, and saves what it sent |
 | `Commands.swift` | The `--` commands that both programs take |
-| `Configuration.swift` | Everything that's set, for both kinds of mixer, as one file; the folder of saved ones (`Configurations`). Loading first keeps an unsaved setup as “Before last load”. `Bridge.use` puts one into effect, and leaves the connection alone if the mixer is the same. The menu is `Mac/ConfigurationsMenu.swift` |
+| `Configuration.swift` | Everything that's set, for both kinds of mixer, as one file; the folder of saved ones (`Configurations`). Supports partial loading via `ConfigurationPart` (Mac **Load Parts** submenu and Pi **Load parts…** dialog) and mobile export (`Content-Disposition: attachment` on Pi `/configurations/<name>`, plus Web Share when supported). Loading first keeps an unsaved setup as “Before last load”. `Bridge.use` puts one into effect, and leaves the connection alone if the mixer is the same. The menu is `Mac/ConfigurationsMenu.swift` |
 | `Net.swift`, `SafeFile.swift`, `Shared.swift` | Socket calls that differ between macOS and Linux; saving that survives a power cut; small shared things |
 | `Mac/` and `Pi/TCPStream.swift` | One TCP connection: Apple's Network framework, or plain sockets |
 | `NetworkExtender.swift` | The Extender over Ethernet: RTP-MIDI in plain UDP, for both programs. Invites the Extender, checks on it every 1.5 s, gives up after 5 s of silence and invites it again (section 10) |

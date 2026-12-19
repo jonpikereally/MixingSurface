@@ -1,5 +1,42 @@
 import Foundation
 
+/// Individual aspects of a saved configuration that can be loaded on their own.
+enum ConfigurationPart: String, CaseIterable, Codable, Hashable {
+    case connection
+    case layers
+    case buses
+    case labels
+    case jobs
+    case pages
+    case options
+
+    static let all = Set(allCases)
+
+    var title: String {
+        switch self {
+        case .connection: return "Mixer & connection"
+        case .layers: return "Layers"
+        case .buses: return "Sends buses"
+        case .labels: return "Channel names & colours"
+        case .jobs: return "Buttons and knobs"
+        case .pages: return "Channel pages"
+        case .options: return "Options"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .connection: return "Format (SQ, SQ-Rack or CQ), IP address, MIDI channel and fader law"
+        case .layers: return "All 8 layers, Keep Master LR on strip 8 and Use SQ Layers"
+        case .buses: return "Which sends bus each strip controls"
+        case .labels: return "Typed display names and strip colours"
+        case .jobs: return "What pressing and holding SELECT, knobs and REC do"
+        case .pages: return "Knob assignments when a channel is open (inputs, auxes and LR)"
+        case .options: return "Read mixer names, meters and SOLO → SoftKeys"
+        }
+    }
+}
+
 /// The whole setup, to save under a name and go back to: which mixer, its
 /// address and options, and the layers, names and colours for both kinds. The
 /// same file works on a Mac and a Raspberry Pi. What belongs to the computer
@@ -21,6 +58,54 @@ struct Configuration: Codable, Equatable {
         self.mixer = mixer; self.midiChannel = midiChannel; self.sqRack = sqRack; self.sq = sq; self.cq = cq
     }
     func setup(_ m: MixerModel) -> Setup { m == .sq ? sq : cq }
+
+    /// Returns a copy of `self` with only `parts` copied from `source`.
+    /// A full load replaces both SQ and CQ; a partial load merges only into the
+    /// target mixer (`source.mixer` when `.connection` is selected, else `self.mixer`).
+    func applying(_ parts: Set<ConfigurationPart>, from source: Configuration) -> Configuration {
+        let src = source.tidied
+        if parts == ConfigurationPart.all { return src }
+        if parts.isEmpty { return self }
+        var out = self
+        let target: MixerModel = parts.contains(.connection) ? src.mixer : out.mixer
+        if parts.contains(.connection) {
+            out.mixer = src.mixer
+            if target == .sq {
+                out.midiChannel = src.midiChannel
+                out.sqRack = src.sqRack
+            }
+        }
+        let incoming = src.setup(target)
+        var dst = out.setup(target)
+        if parts.contains(.connection) {
+            dst.address = incoming.address
+            dst.faderLaw = incoming.faderLaw
+        }
+        if parts.contains(.layers) {
+            dst.layout.layers = incoming.layout.layers
+            dst.layout.keepLROnStrip8 = incoming.layout.keepLROnStrip8
+            dst.layout.followsMixer = incoming.layout.followsMixer
+        }
+        if parts.contains(.buses) {
+            dst.layout.buses = incoming.layout.buses
+        }
+        if parts.contains(.labels) {
+            dst.layout.labels = incoming.layout.labels
+        }
+        if parts.contains(.jobs) {
+            dst.layout.jobs = incoming.layout.jobs
+        }
+        if parts.contains(.pages) {
+            dst.layout.pages = incoming.layout.pages
+        }
+        if parts.contains(.options) {
+            dst.readsNames = incoming.readsNames
+            dst.showsMeters = incoming.showsMeters
+            dst.layout.soloPressesSoftKeys = incoming.layout.soloPressesSoftKeys
+        }
+        if target == .sq { out.sq = dst } else { out.cq = dst }
+        return out.tidied
+    }
 
     static let biggest = 1 << 20
 
@@ -99,6 +184,9 @@ final class Configurations {
     func leavesMixer(_ s: Saved) -> Bool {
         bridge.controller.mixerOnline && s.mixer != nil && (s.mixer != bridge.mixer || s.address != bridge.mixerAddress)
     }
+    func leavesMixer(_ s: Saved, parts: Set<ConfigurationPart>) -> Bool {
+        parts.contains(.connection) && leavesMixer(s)
+    }
     func has(_ name: String) -> Bool { list.contains { $0.name.lowercased() == name.lowercased() } }
 
     /// Looks in the folder again: files can be added and renamed there.
@@ -125,20 +213,39 @@ final class Configurations {
         }
     }
 
-    func load(_ name: String, _ done: @escaping Done) {
-        let now = current == nil || isChanged ? bridge.configuration : nil, folder = folder
-        work(.configurationUnreadable, use: true, done) {
-            let c = try Self.read(name, folder)
-            if let now, now != c {              // loading must never be what loses a setup
+    func load(_ name: String, parts: Set<ConfigurationPart> = ConfigurationPart.all, _ done: @escaping Done) {
+        guard !parts.isEmpty else { return done(nil) }
+        let full = parts == ConfigurationPart.all
+        let currentConfig = bridge.configuration
+        let now = current == nil || isChanged ? currentConfig : nil, folder = folder
+        work(.configurationUnreadable, use: true, remember: full, done) {
+            let loaded = try Self.read(name, folder)
+            let target = full ? loaded : currentConfig.applying(parts, from: loaded)
+            if let now, now != target {              // loading must never be what loses a setup
                 do { try Self.write(now, Self.before, folder) } catch { throw AppError(.configurationNotSaved, "\(Self.before): \(Self.why(error))") }
             }
-            return (c, name)
+            return (target, name)
         }
     }
 
-    /// A file from somewhere else: kept beside the others, then loaded.
-    func open(_ data: Data, named typed: String, _ done: @escaping Done) {
+    /// A file from somewhere else: kept beside the others on a full load, then loaded.
+    /// A partial load merges only the selected parts without adding the file to the folder.
+    func open(_ data: Data, named typed: String, parts: Set<ConfigurationPart> = ConfigurationPart.all, _ done: @escaping Done) {
+        guard !parts.isEmpty else { return done(nil) }
         let folder = folder
+        if parts != ConfigurationPart.all {
+            let currentConfig = bridge.configuration
+            let now = current == nil || isChanged ? currentConfig : nil
+            work(.configurationUnreadable, use: true, remember: false, done) {
+                let loaded = try Configuration.read(data)
+                let target = currentConfig.applying(parts, from: loaded)
+                if let now, now != target {
+                    do { try Self.write(now, Self.before, folder) } catch { throw AppError(.configurationNotSaved, "\(Self.before): \(Self.why(error))") }
+                }
+                return (target, typed)
+            }
+            return
+        }
         SafeFile.later({ () throws -> String in
             let c = try Configuration.read(data), wanted = Configuration.name(typed) ?? "Configuration"
             var name = wanted, n = 2
@@ -162,7 +269,7 @@ final class Configurations {
     }
 
     /// Does it off the main thread, lists what's there then, and remembers which one is in use.
-    private func work(_ code: ErrorCode, use: Bool = false, _ done: @escaping Done, _ job: @escaping () throws -> (Configuration, String)?) {
+    private func work(_ code: ErrorCode, use: Bool = false, remember: Bool = true, _ done: @escaping Done, _ job: @escaping () throws -> (Configuration, String)?) {
         let folder = folder
         SafeFile.later({ (try job(), Self.all(folder)) }) { [weak self] r in
             guard let self else { return }
@@ -170,10 +277,12 @@ final class Configurations {
             case .success(let (used, list)):
                 self.list = list
                 if use, let c = used?.0 { self.bridge.use(c) }
-                // "Before last load" is written over at the next load, so it's never the one in use.
-                let name = used.flatMap { $0.1 == Self.before ? nil : $0.1 }
-                self.copy = name == nil ? nil : used?.0
-                self.bridge.settings.set(name, forKey: "configuration")
+                if remember {
+                    // "Before last load" is written over at the next load, so it's never the one in use.
+                    let name = used.flatMap { $0.1 == Self.before ? nil : $0.1 }
+                    self.copy = name == nil ? nil : used?.0
+                    self.bridge.settings.set(name, forKey: "configuration")
+                }
                 self.onChange()
                 done(nil)
             case .failure(let e): done(e as? AppError ?? AppError(code, Self.why(e)))

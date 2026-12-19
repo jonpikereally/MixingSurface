@@ -1305,7 +1305,7 @@ do {    // configurations: the file, and the Mac's menu. Loading one is tested w
 #if os(macOS)
         let menu = ConfigurationsMenu(saved, bridge: b), m = menu.menu()
         func rows() -> [String] { menu.menuNeedsUpdate(m); return m.items.map(\.title) }
-        let rest = ["", "Save Configuration…", "Load from File…", "Show in Finder"]
+        let rest = ["", "Save Configuration…", "Load from File…", "Load Parts", "Show in Finder"]
         same(rows(), ["None saved yet"] + rest, "configurations: the menu, empty")
 #endif
         var done = 0
@@ -1317,6 +1317,13 @@ do {    // configurations: the file, and the Mac's menu. Loading one is tested w
         saved.refresh { done += 1 }; wait(3) { done == 3 }
 #if os(macOS)
         same(rows(), ["another", "Broken", "Café"] + rest, "configurations: the menu lists them"); same(m.items.prefix(3).map(\.state), [.on, .off, .off], "configurations: and ticks the last one")
+        let lpItem = m.items.first { $0.title == "Load Parts" }
+        check(lpItem != nil && lpItem?.toolTip == nil && lpItem?.isEnabled == true, "configurations: Load Parts submenu has no tooltip and is enabled")
+        same(lpItem?.submenu?.items.map(\.title), ["another", "Café", "", "From File…"], "configurations: Load Parts lists readable configs and From File…")
+        b.showLocked = true
+        _ = rows()
+        check(m.items.first { $0.title == "Load Parts" }?.isEnabled == false, "configurations: Load Parts disabled while Show Lock is on")
+        b.showLocked = false
 #endif
         check(saved.has("CAFÉ") && saved.has("cafe\u{301}") && !saved.has("Notes"), "configurations: the same name however it's typed")
         store.values["midiChannel"] = 9
@@ -1327,6 +1334,73 @@ do {    // configurations: the file, and the Mac's menu. Loading one is tested w
         var code: ErrorCode?; saved.load("Broken") { code = $0?.code; done += 1 }; wait(3) { done == 4 }
         same(code, .configurationUnreadable, "configurations: a damaged one is MS-506"); same(b.midiChannel, 9, "configurations: and nothing changed")
         check(!saved.has(Configurations.before), "configurations: nothing to keep either")
+        // Partial configuration applying: each part modifies only its own fields.
+        var baseSQ = Layout.standard(.sq)
+        baseSQ.layers[0].name = "Base Layer"
+        baseSQ.buses[0] = "aux1"
+        baseSQ.labels = ["ip1": .init(name: "Base", colour: 2)]
+        baseSQ.jobs = ["knob press": "open"]
+        baseSQ.pages = ["input": [ChannelPage(name: "BasePg", knobs: ["hpf", "", "", "", "", "", ""])]]
+        baseSQ.soloPressesSoftKeys = false
+        baseSQ.keepLROnStrip8 = true
+        baseSQ.followsMixer = false
+        let baseCQ = Configuration.Setup(address: "10.0.0.99", faderLaw: .audio, readsNames: true, showsMeters: true, layout: .standard(.cq))
+        let baseCfg = Configuration(mixer: .sq, midiChannel: 1, sqRack: nil,
+                                    sq: .init(address: "10.0.0.1", faderLaw: .linear, readsNames: true, showsMeters: true, layout: baseSQ),
+                                    cq: baseCQ)
+
+        var srcSQ = Layout.standard(.sq)
+        srcSQ.layers[0].name = "Src Layer"
+        srcSQ.buses[0] = "aux5"
+        srcSQ.labels = ["ip2": .init(name: "Src", colour: 5)]
+        srcSQ.jobs = ["rec hold": "spill"]
+        srcSQ.pages = ["input": [ChannelPage(name: "SrcPg", knobs: ["comp", "", "", "", "", "", ""])]]
+        srcSQ.soloPressesSoftKeys = true
+        srcSQ.keepLROnStrip8 = false
+        srcSQ.followsMixer = true
+        let srcCQ = Configuration.Setup(address: "10.0.0.200", faderLaw: .linear, readsNames: false, showsMeters: false, layout: .standard(.cq))
+        let srcCfg = Configuration(mixer: .cq, midiChannel: 12, sqRack: true,
+                                   sq: .init(address: "10.0.0.2", faderLaw: .audio, readsNames: false, showsMeters: false, layout: srcSQ),
+                                   cq: srcCQ)
+        let sameMixerSrc = Configuration(mixer: .sq, midiChannel: 12, sqRack: true, sq: srcCfg.sq, cq: srcCQ)
+
+        let onlyConn = baseCfg.applying([.connection], from: sameMixerSrc)
+        check(onlyConn.sq.address == "10.0.0.2" && onlyConn.sq.faderLaw == .audio && onlyConn.midiChannel == 12 && onlyConn.sqRack == true, "partial: connection updates connection fields")
+        check(onlyConn.sq.layout == baseCfg.sq.layout && onlyConn.sq.readsNames == true && onlyConn.sq.showsMeters == true && onlyConn.cq == baseCQ, "partial: connection leaves rest untouched")
+
+        let onlyLayers = baseCfg.applying([.layers], from: sameMixerSrc)
+        check(onlyLayers.sq.layout.layers == srcSQ.layers && !onlyLayers.sq.layout.keepLROnStrip8 && onlyLayers.sq.layout.followsMixer, "partial: layers updates layers/keepLR/followsMixer")
+        check(onlyLayers.sq.address == "10.0.0.1" && onlyLayers.sq.layout.buses == baseSQ.buses && onlyLayers.sq.layout.labels == baseSQ.labels && onlyLayers.sq.layout.jobs == baseSQ.jobs && onlyLayers.sq.layout.pages == baseSQ.pages && !onlyLayers.sq.layout.soloPressesSoftKeys && onlyLayers.cq == baseCQ, "partial: layers leaves rest untouched")
+
+        let onlyBuses = baseCfg.applying([.buses], from: sameMixerSrc)
+        same(onlyBuses.sq.layout.buses, srcSQ.buses, "partial: buses updates buses")
+        check(onlyBuses.sq.layout.layers == baseSQ.layers && onlyBuses.sq.layout.labels == baseSQ.labels && onlyBuses.sq.layout.jobs == baseSQ.jobs && onlyBuses.sq.layout.pages == baseSQ.pages && onlyBuses.cq == baseCQ, "partial: buses leaves rest untouched")
+
+        let onlyLabels = baseCfg.applying([.labels], from: sameMixerSrc)
+        same(onlyLabels.sq.layout.labels, srcSQ.labels, "partial: labels updates labels")
+        check(onlyLabels.sq.layout.layers == baseSQ.layers && onlyLabels.sq.layout.buses == baseSQ.buses && onlyLabels.sq.layout.jobs == baseSQ.jobs && onlyLabels.sq.layout.pages == baseSQ.pages && onlyLabels.cq == baseCQ, "partial: labels leaves rest untouched")
+
+        let onlyJobs = baseCfg.applying([.jobs], from: sameMixerSrc)
+        same(onlyJobs.sq.layout.jobs, srcSQ.jobs, "partial: jobs updates jobs")
+        check(onlyJobs.sq.layout.layers == baseSQ.layers && onlyJobs.sq.layout.buses == baseSQ.buses && onlyJobs.sq.layout.labels == baseSQ.labels && onlyJobs.sq.layout.pages == baseSQ.pages && onlyJobs.cq == baseCQ, "partial: jobs leaves rest untouched")
+
+        let onlyPages = baseCfg.applying([.pages], from: sameMixerSrc)
+        same(onlyPages.sq.layout.pages, srcSQ.pages, "partial: pages updates pages")
+        check(onlyPages.sq.layout.layers == baseSQ.layers && onlyPages.sq.layout.buses == baseSQ.buses && onlyPages.sq.layout.labels == baseSQ.labels && onlyPages.sq.layout.jobs == baseSQ.jobs && onlyPages.cq == baseCQ, "partial: pages leaves rest untouched")
+
+        let onlyOptions = baseCfg.applying([.options], from: sameMixerSrc)
+        check(!onlyOptions.sq.readsNames && !onlyOptions.sq.showsMeters && onlyOptions.sq.layout.soloPressesSoftKeys, "partial: options updates options")
+        check(onlyOptions.sq.address == "10.0.0.1" && onlyOptions.sq.layout.layers == baseSQ.layers && onlyOptions.sq.layout.buses == baseSQ.buses && onlyOptions.sq.layout.labels == baseSQ.labels && onlyOptions.sq.layout.jobs == baseSQ.jobs && onlyOptions.sq.layout.pages == baseSQ.pages && onlyOptions.cq == baseCQ, "partial: options leaves rest untouched")
+
+        let combo = baseCfg.applying([.layers, .jobs, .pages], from: sameMixerSrc)
+        check(combo.sq.layout.layers == srcSQ.layers && combo.sq.layout.jobs == srcSQ.jobs && combo.sq.layout.pages == srcSQ.pages, "partial: combo updates layers, jobs, pages")
+        check(combo.sq.address == "10.0.0.1" && combo.mixer == .sq && combo.sq.layout.buses == baseSQ.buses && combo.sq.layout.labels == baseSQ.labels && combo.sq.readsNames == true, "partial: combo leaves connection/buses/labels/options")
+
+        let crossConn = baseCfg.applying([.connection], from: srcCfg)
+        check(crossConn.mixer == .cq && crossConn.cq.address == "10.0.0.200" && crossConn.cq.faderLaw == .linear && crossConn.cq.layout == baseCQ.layout && crossConn.sq == baseCfg.sq, "partial: connection switches mixer without overwriting layouts")
+
+        same(baseCfg.applying(ConfigurationPart.all, from: srcCfg), srcCfg.tidied, "partial: all parts equals full source")
+        same(baseCfg.applying([], from: srcCfg), baseCfg, "partial: empty parts is a no-op")
         try? FileManager.default.removeItem(at: dir)
     } catch { check(false, "configurations: \(error)") }
 }

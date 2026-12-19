@@ -35,6 +35,7 @@ static let html = #"""
       <button id="save" type="button">Save…</button>
       <button id="open" type="button">Load from file…</button>
     </div>
+    <button id="open-parts" type="button" class="wide">Load parts from file…</button>
     <input id="file" type="file" accept=".json,application/json" hidden>
   </section>
 
@@ -169,6 +170,36 @@ static let html = #"""
     <div class="actions"><button value="cancel" formnovalidate>Cancel</button><button value="save" class="main">Save</button></div>
   </form>
 </dialog>
+<dialog id="cfg-actions" aria-labelledby="cfg-h">
+  <form method="dialog">
+    <h2 id="cfg-h"></h2>
+    <p id="cfg-text"></p>
+    <p class="note" id="cfg-export-note">Export saves a .json file you can store on this device or in Dropbox.</p>
+    <div class="actions">
+      <button id="cfg-load" type="button" class="main">Load all</button>
+      <button id="cfg-parts" type="button">Load parts…</button>
+      <a id="cfg-export" class="btn" download>Export file</a>
+      <button id="cfg-share" type="button" hidden>Share…</button>
+      <button id="cfg-delete" type="button">Delete</button>
+      <button value="cancel" formnovalidate>Cancel</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="load-parts" aria-labelledby="parts-h">
+  <form method="dialog">
+    <h2 id="parts-h"></h2>
+    <p class="note" id="parts-note"></p>
+    <div id="parts-list"></div>
+    <div class="pair">
+      <button id="parts-all" type="button">Select all</button>
+      <button id="parts-none" type="button">Select none</button>
+    </div>
+    <div class="actions">
+      <button value="cancel" formnovalidate>Cancel</button>
+      <button id="parts-go" value="load" class="main" disabled>Load</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="ask" aria-labelledby="ask-h"><form method="dialog"><h2 id="ask-h"></h2><p id="ask-text"></p><div class="actions" id="ask-buttons"></div></form></dialog>
 <div id="toast" role="alert" hidden></div>
 <script src="/page.js"></script>
@@ -218,6 +249,7 @@ input, select { width: 100%; padding: 0 12px }
 button { padding: 8px 14px; cursor: pointer }
 button.wide { display: block; width: 100%; margin-block: 10px }
 button.main { border-color: var(--accent); background: var(--accent); color: #08131c; font-weight: 600 }
+.btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); color: var(--ink); font: inherit; text-decoration: none; cursor: pointer }
 button:disabled, input:disabled, select:disabled { opacity: .5; cursor: default }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px }
 a { color: var(--accent) }
@@ -264,12 +296,19 @@ fieldset input { position: absolute; inset: 0; width: 100%; height: 100%; margin
 fieldset label:has(:checked) { outline: 3px solid var(--ink); outline-offset: 2px }
 fieldset label:has(:focus-visible) { outline: 3px solid var(--accent); outline-offset: 2px }
 .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 18px }
+#parts-list { display: grid; gap: 10px; margin: 12px 0 14px }
+.part-row { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 10px; min-height: 44px; cursor: pointer }
+.part-row input { width: 22px; height: 22px; min-height: 22px; margin: 2px 0 0; padding: 0; accent-color: var(--accent) }
+.part-row strong { display: block; line-height: 1.25 }
+.part-row small { display: block; color: var(--soft); font-size: 13px; line-height: 1.3 }
+#cfg-export-note { margin: 10px 0 0 }
 footer { margin-top: 18px; color: var(--soft); font-size: 14px }
 footer a { margin-left: 12px }
 .stale main { opacity: .45 }
 @media (max-width: 460px), (min-width: 820px) { .tall { grid-template-columns: minmax(0, 1fr); gap: 4px } }
 @media (max-width: 460px) {
-  #ask .actions { flex-direction: column } #ask [value="-1"] { order: 9 }
+  #ask .actions, #cfg-actions .actions { flex-direction: column }
+  #ask [value="-1"], #cfg-actions [value="cancel"] { order: 9 }
 }
 @media (min-width: 820px) {
   main { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: start }
@@ -434,6 +473,7 @@ function show() {
   $('mixer-note').textContent = s.words.mixer;
 
   $('open').disabled = locked;
+  $('open-parts').disabled = locked;
   redo('saved', [s.configurations, locked], configurations);
 
   redo('layers', [s.layerTitles, layer, s.layer, !!s.extender], () => s.layers.map((l, i) =>
@@ -526,20 +566,98 @@ function configurations() {
   return s.configurations.map(c => el('button', { type: 'button', 'aria-pressed': c.current, onclick: () => pick(c) },
     el('span', {}, c.name + (c.changed ? ' (changed since)' : '')), el('span', {}, c.mixer ? [c.mixer, c.address].filter(Boolean).join(', ') : 'Can’t be read')));
 }
+let fileMode = 'all', partsTarget = null, activeConfigName = null;
 async function pick(c) {
   leave();
-  if (s.showLocked) {
-    const n = await choose(c.name, 'Show Lock is on. Unlock Show Lock to load or delete a configuration.', ['Download']);
-    if (n === 0) el('a', { href: '/configurations/' + encodeURIComponent(c.name), download: c.name + '.json' }).click();
-    return;
+  activeConfigName = c.name;
+  const locked = !!s.showLocked;
+  const href = '/configurations/' + encodeURIComponent(c.name);
+  $('cfg-h').textContent = c.name;
+  $('cfg-text').textContent = locked
+    ? 'Show Lock is on. Unlock Show Lock to load or delete a configuration.'
+    : c.leaves
+      ? `Loading all of it makes the Extender stop controlling the ${s.mixerName} at ${s.address} and connect to ${c.address || 'nothing yet'} instead. The ${s.mixerName}’s mix stays as it is.`
+      : 'Loading replaces what’s set now. Anything you haven’t saved is kept as “Before last load”.';
+  $('cfg-load').disabled = locked;
+  $('cfg-parts').hidden = !c.mixer;
+  $('cfg-parts').disabled = locked;
+  $('cfg-delete').disabled = locked;
+  $('cfg-export').href = href;
+  $('cfg-export').download = c.name + '.json';
+  $('cfg-export').onclick = () => setTimeout(() => { if ($('cfg-actions').open && activeConfigName === c.name) $('cfg-actions').close('export') }, 0);
+  $('cfg-share').hidden = true;
+  $('cfg-share').onclick = null;
+  $('cfg-load').onclick = () => { $('cfg-actions').close('load'); ask({ what: 'loadConfiguration', name: c.name }) };
+  $('cfg-parts').onclick = () => { $('cfg-actions').close('parts'); openPartsDialog({ kind: 'saved', config: c }) };
+  $('cfg-delete').onclick = async () => {
+    $('cfg-actions').close('delete');
+    if (await choose(`Delete “${c.name}”?`, 'The saved copy is deleted for good. What’s set now stays as it is.', ['Delete']) === 0) {
+      ask({ what: 'removeConfiguration', name: c.name });
+    }
+  };
+  $('cfg-actions').returnValue = '';
+  $('cfg-actions').showModal();
+  if (c.mixer && typeof navigator.share === 'function' && typeof navigator.canShare === 'function' && typeof File === 'function') {
+    try {
+      const r = await fetch(href);
+      if (!r.ok || !$('cfg-actions').open || activeConfigName !== c.name) return;
+      const text = await r.text();
+      if (!$('cfg-actions').open || activeConfigName !== c.name) return;
+      const file = new File([text], c.name + '.json', { type: 'application/json' });
+      if (navigator.canShare({ files: [file] })) {
+        $('cfg-share').hidden = false;
+        $('cfg-share').onclick = async () => {
+          try { await navigator.share({ files: [file], title: c.name }) }
+          catch (err) { if (err?.name !== 'AbortError') $('cfg-actions').close('share') }
+        };
+      }
+    } catch { }
   }
-  const text = c.leaves ? `If you load it, the Extender stops controlling the ${s.mixerName} at ${s.address} and connects to ${c.address || 'nothing yet'} instead. The ${s.mixerName}’s mix stays as it is.`
-    : 'Loading it replaces what’s set now. Anything you haven’t saved is kept as “Before last load”.';
-  const n = await choose(c.name, text, ['Load', 'Download', 'Delete']);
-  if (n === 0) ask({ what: 'loadConfiguration', name: c.name });
-  if (n === 1) el('a', { href: '/configurations/' + encodeURIComponent(c.name), download: c.name + '.json' }).click();
-  if (n === 2 && await choose(`Delete “${c.name}”?`, 'The saved copy is deleted for good. What’s set now stays as it is.', ['Delete']) === 0) ask({ what: 'removeConfiguration', name: c.name });
 }
+function updatePartsGo() {
+  $('parts-go').disabled = !$('parts-list').querySelector('input:checked');
+}
+function openPartsDialog(target) {
+  partsTarget = target;
+  const title = target.kind === 'saved' ? target.config.name : target.name;
+  const srcMixer = target.kind === 'saved' ? target.config.mixer : target.mixer;
+  const sameMixer = !srcMixer || srcMixer.toLowerCase() === s.mixer.toLowerCase();
+  $('parts-h').textContent = `Load parts of “${title}”`;
+  $('parts-note').textContent = 'Choose what to bring in. Everything else stays as it is now. Unsaved changes are kept as “Before last load”. '
+    + (sameMixer
+      ? `Applies to your ${s.mixerName} setup.`
+      : `Saved for ${srcMixer}. Without Mixer & connection, its ${s.mixerName} settings are loaded into your current ${s.mixerName} setup.`);
+  const list = s.configurationParts || [];
+  $('parts-list').replaceChildren(...list.map(p => {
+    const box = el('input', { type: 'checkbox', value: p.id, onchange: updatePartsGo });
+    return el('label', { className: 'part-row' }, box, el('span', {}, el('strong', {}, p.title), el('small', {}, p.summary)));
+  }));
+  $('parts-go').disabled = true;
+  $('load-parts').returnValue = '';
+  $('load-parts').showModal();
+}
+$('parts-all').onclick = () => { for (const b of $('parts-list').querySelectorAll('input')) b.checked = true; updatePartsGo() };
+$('parts-none').onclick = () => { for (const b of $('parts-list').querySelectorAll('input')) b.checked = false; updatePartsGo() };
+$('load-parts').onclose = async () => {
+  const target = partsTarget;
+  partsTarget = null;
+  if (!target || $('load-parts').returnValue !== 'load') return;
+  const parts = [...$('parts-list').querySelectorAll('input:checked')].map(b => b.value);
+  if (!parts.length) return;
+  const switches = parts.includes('connection');
+  if (target.kind === 'saved') {
+    const c = target.config;
+    if (switches && c.leaves && await choose(`Load parts of “${c.name}”?`,
+      `The Extender stops controlling the ${s.mixerName} at ${s.address} and connects to ${c.address || 'nothing yet'} instead. The ${s.mixerName}’s mix stays as it is.`,
+      ['Load']) !== 0) return;
+    ask({ what: 'loadConfiguration', name: c.name, parts });
+  } else {
+    if (switches && s.online && await choose('Load parts from this file?',
+      `Including Mixer & connection can move the Extender to another mixer. The ${s.mixerName}’s mix stays as it is.`,
+      ['Load']) !== 0) return;
+    ask({ what: 'openConfiguration', name: target.name, text: target.text, parts });
+  }
+};
 $('save').onclick = () => {
   leave();
   $('save-name').value = s.configurations.find(c => c.current)?.name || '';
@@ -553,15 +671,26 @@ $('save-as').onclose = async () => {
     && await choose(`Replace “${name}”?`, 'What was saved under that name is replaced with what’s set now.', ['Replace']) !== 0) return;
   ask({ what: 'saveConfiguration', name });
 };
-$('open').onclick = () => { leave(); $('file').click() };
+$('open').onclick = () => { leave(); fileMode = 'all'; $('file').click() };
+$('open-parts').onclick = () => { leave(); fileMode = 'parts'; $('file').click() };
 $('file').onchange = async () => {
   const f = $('file').files[0];
   $('file').value = '';
   if (!f) return;
-  let text = '';                                // the Raspberry Pi says what's wrong with a file that can't be used
-  try { if (f.size < 200000) text = JSON.stringify(JSON.parse(await f.text())) } catch { }
+  const mode = fileMode, name = f.name.replace(/\.json$/i, '');
+  let text = '', parsed = null;                 // the Raspberry Pi says what's wrong with a file that can't be used
+  try { if (f.size < 200000) { parsed = JSON.parse(await f.text()); text = JSON.stringify(parsed) } } catch { }
+  if (mode === 'parts') {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      ask({ what: 'openConfiguration', name, text, parts: ['layers'] });
+      return;
+    }
+    const mixer = parsed.mixer === 'cq' ? 'CQ' : parsed.mixer === 'sq' ? 'SQ' : '';
+    openPartsDialog({ kind: 'file', name, text, mixer });
+    return;
+  }
   if (s.online && await choose('Load this file?', `It replaces what’s set now, and can move the Extender to another mixer. The ${s.mixerName}’s mix stays as it is.`, ['Load']) !== 0) return;
-  ask({ what: 'openConfiguration', name: f.name.replace(/\.json$/i, ''), text });
+  ask({ what: 'openConfiguration', name, text });
 };
 
 // Changing a strip

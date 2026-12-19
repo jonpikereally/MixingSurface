@@ -23,6 +23,7 @@ final class SettingsPage {
     struct ChannelPick: Encodable { let id, name: String, mixerName: String?, mixerColour: Int? }
     struct Found: Encodable { let mixer, name, address: String }
     struct SavedOne: Encodable { let name, mixer, address: String, current, changed, leaves: Bool }
+    struct PartRow: Encodable { let id, title, summary: String }
     struct Words: Encodable { let mixer, strips, readNames, readNamesNote, meters, metersNote, softKeys, softKeysNote, keepLR, keepLRNote, follow, followNote, jobs, jobsNote, pages, pagesNote, needsTouch, needsTouchNote, showLock, showLockNote, pause, resume, pauseNote: String }
     struct MonitorState: Encodable { let events: [ActivityEvent], rate: Int, lastActivity: String?, scene: Int?, total: Int }
     /// Inputs, or auxes and LR: the pages of one that's open, and what its knobs can do.
@@ -46,6 +47,7 @@ final class SettingsPage {
         let channelPages: [PagesRow], mostPages: Int
         let spilled: String?
         let configurations: [SavedOne]
+        let configurationParts: [PartRow]
         let searching: Bool, found: [Found], searchProblem: Problem?
         let problems: [Problem], noAnswer, notMade: Problem, errorList: String
         let words: Words
@@ -78,6 +80,7 @@ final class SettingsPage {
             mostPages: ChannelPage.most,
             spilled: c.spilled.map(c.name),
             configurations: saved.list.map { .init(name: $0.name, mixer: $0.mixer?.name ?? "", address: $0.address, current: $0.name == now, changed: $0.name == now && changed, leaves: saved.leavesMixer($0)) },
+            configurationParts: ConfigurationPart.allCases.map { .init(id: $0.rawValue, title: $0.title, summary: $0.summary) },
             searching: finder.searching, found: finder.found.map { .init(mixer: $0.model.rawValue, name: $0.name, address: $0.address) },
             searchProblem: finder.problem.map(Problem.init),
             problems: bridge.problems.values.sorted { $0.code.rawValue < $1.code.rawValue }.map(Problem.init),
@@ -109,6 +112,20 @@ final class SettingsPage {
         var text: String? = nil, number: Int? = nil, on: Bool? = nil
         var layer: Int? = nil, strip: Int? = nil, channel: String? = nil, name: String? = nil, colour: Int? = nil, bus: String? = nil
         var job: String? = nil
+        var parts: [String]? = nil
+    }
+
+    private func parseParts(_ raw: [String]?, for what: String) -> Result<Set<ConfigurationPart>, AppError> {
+        guard let raw else { return .success(ConfigurationPart.all) }
+        guard !raw.isEmpty else { return .failure(AppError(.changeRefused, "\(what): pick at least one part")) }
+        var chosen: Set<ConfigurationPart> = []
+        for id in raw {
+            guard let part = ConfigurationPart(rawValue: id) else {
+                return .failure(AppError(.changeRefused, "\(what): unknown part “\(id.clean(40))”"))
+            }
+            chosen.insert(part)
+        }
+        return .success(chosen)
     }
 
     /// Nil when it's done, otherwise why not, and then nothing has changed.
@@ -118,10 +135,16 @@ final class SettingsPage {
         case "saveConfiguration": saved.save(as: name, done)
         case "loadConfiguration":
             guard !bridge.showLocked else { return done(AppError(.changeRefused, "Show Lock is on")) }
-            saved.load(name, done)
+            switch parseParts(c.parts, for: c.what) {
+            case .failure(let e): done(e)
+            case .success(let parts): saved.load(name, parts: parts, done)
+            }
         case "openConfiguration":
             guard !bridge.showLocked else { return done(AppError(.changeRefused, "Show Lock is on")) }
-            saved.open(Data((c.text ?? "").utf8), named: name, done)
+            switch parseParts(c.parts, for: c.what) {
+            case .failure(let e): done(e)
+            case .success(let parts): saved.open(Data((c.text ?? "").utf8), named: name, parts: parts, done)
+            }
         case "removeConfiguration":
             guard !bridge.showLocked else { return done(AppError(.changeRefused, "Show Lock is on")) }
             guard saved.list.contains(where: { $0.name == name }) else { return done(AppError(.changeRefused, "there's no configuration called that")) }
@@ -317,7 +340,7 @@ final class SettingsPage {
                 // Only a name that could have been saved, so it can't lead out of the folder.
                 guard let name = String(p.dropFirst(16)).removingPercentEncoding, Configuration.name(name) == name,
                       let d = try? Configurations.read(name, folder).data else { return reply(.init(404, "Not found")) }
-                reply(.init(json: d))
+                reply(.init(json: d, attachment: name + ".json"))
             case ("POST", "/change"):
                 // A page from somewhere else can't send this type without asking first, and nobody answers.
                 guard r.headers["content-type"]?.lowercased().hasPrefix("application/json") == true else { return reply(.init(415, "JSON only")) }

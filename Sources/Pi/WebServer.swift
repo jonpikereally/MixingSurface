@@ -14,10 +14,36 @@ final class WebServer {
         var method = "", path = "", headers: [String: String] = [:], body: [UInt8] = []
     }
     struct Response {
-        var status = 200, type = "text/plain; charset=utf-8", body: [UInt8] = []
+        var status = 200, type = "text/plain; charset=utf-8", body: [UInt8] = [], disposition: String? = nil
         init(_ status: Int, _ words: String) { self.status = status; body = Array(words.utf8) }
         init(file: String, _ type: String) { self.type = type; body = Array(file.utf8) }
-        init(json: Data) { type = "application/json"; body = [UInt8](json) }
+        init(json: Data, attachment: String? = nil) {
+            type = "application/json"
+            body = [UInt8](json)
+            disposition = attachment.map(Self.attachmentHeader)
+        }
+
+        /// RFC 5987 Content-Disposition header so mobile browsers download UTF-8 names safely.
+        static func attachmentHeader(_ filename: String) -> String {
+            let cleaned = String(filename.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })
+            let safe = cleaned.isEmpty ? "configuration.json" : cleaned
+            let ascii = String(safe.unicodeScalars.map { s in
+                (s.value >= 0x20 && s.value <= 0x7E && s != "\"" && s != "\\") ? Character(s) : "_"
+            })
+            let allowed = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$&+-.^_`|~".utf8)
+            let hex = Array("0123456789ABCDEF".utf8)
+            var encoded = ""
+            for byte in safe.utf8 {
+                if allowed.contains(byte) {
+                    encoded.append(Character(UnicodeScalar(byte)))
+                } else {
+                    encoded.append("%")
+                    encoded.append(Character(UnicodeScalar(hex[Int(byte >> 4)])))
+                    encoded.append(Character(UnicodeScalar(hex[Int(byte & 0x0F)])))
+                }
+            }
+            return "attachment; filename=\"\(ascii)\"; filename*=UTF-8''\(encoded)"
+        }
     }
 
     static let mostClients = 24, mostHead = 8192, mostBody = 65536
@@ -118,7 +144,8 @@ final class WebServer {
     static func bytes(_ r: Response) -> [UInt8] {
         let words = [200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 411: "Length Required",
                      413: "Content Too Large", 415: "Unsupported Media Type", 431: "Request Header Fields Too Large"]
-        return Array("HTTP/1.1 \(r.status) \(words[r.status] ?? "Error")\r\nContent-Type: \(r.type)\r\nContent-Length: \(r.body.count)\r\n\(headers)\r\n".utf8) + r.body
+        let extra = r.disposition.map { "Content-Disposition: \($0)\r\n" } ?? ""
+        return Array("HTTP/1.1 \(r.status) \(words[r.status] ?? "Error")\r\nContent-Type: \(r.type)\r\nContent-Length: \(r.body.count)\r\n\(extra)\(headers)\r\n".utf8) + r.body
     }
 
     /// One connection: reads a request, writes the answer, closes. All on the server's queue.
