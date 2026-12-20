@@ -36,6 +36,8 @@ static let html = #"""
       <button id="open" type="button">Load from file…</button>
     </div>
     <button id="open-parts" type="button" class="wide">Load parts from file…</button>
+    <a id="export-current" class="btn wide" href="/configuration" download="MixingSurface.json">Export current configuration</a>
+    <p class="note">Downloads a .json file you can save to your device or Dropbox.</p>
     <input id="file" type="file" accept=".json,application/json" hidden>
   </section>
 
@@ -178,7 +180,7 @@ static let html = #"""
     <div class="actions">
       <button id="cfg-load" type="button" class="main">Load all</button>
       <button id="cfg-parts" type="button">Load parts…</button>
-      <a id="cfg-export" class="btn" download>Export file</a>
+      <a id="cfg-export" class="btn" download>Export .json file</a>
       <button id="cfg-share" type="button" hidden>Share…</button>
       <button id="cfg-delete" type="button">Delete</button>
       <button value="cancel" formnovalidate>Cancel</button>
@@ -250,6 +252,7 @@ button { padding: 8px 14px; cursor: pointer }
 button.wide { display: block; width: 100%; margin-block: 10px }
 button.main { border-color: var(--accent); background: var(--accent); color: #08131c; font-weight: 600 }
 .btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); color: var(--ink); font: inherit; text-decoration: none; cursor: pointer }
+.btn.wide { display: flex; width: 100%; margin-block: 10px }
 button:disabled, input:disabled, select:disabled { opacity: .5; cursor: default }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px }
 a { color: var(--accent) }
@@ -474,6 +477,8 @@ function show() {
 
   $('open').disabled = locked;
   $('open-parts').disabled = locked;
+  const activeCfg = s.configurations.find(c => c.current);
+  $('export-current').download = (activeCfg ? activeCfg.name : 'MixingSurface-' + s.mixer.toUpperCase()) + '.json';
   redo('saved', [s.configurations, locked], configurations);
 
   redo('layers', [s.layerTitles, layer, s.layer, !!s.extender], () => s.layers.map((l, i) =>

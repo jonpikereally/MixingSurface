@@ -336,6 +336,15 @@ final class SettingsPage {
             case ("GET", "/monitor"): showMonitor(advanced: false, reply)
             case ("GET", "/monitor/all"): showMonitor(advanced: true, reply)
             case ("GET", "/log"): reply(.init(file: log(), "text/plain; charset=utf-8"))
+            case ("GET", "/configuration"):
+                DispatchQueue.main.async {
+                    let cfg = self.bridge.configuration
+                    let base = self.saved.current ?? "MixingSurface-\(self.bridge.mixer.rawValue.uppercased())"
+                    server.later {
+                        guard let d = try? cfg.data else { return reply(.init(404, "Not found")) }
+                        reply(.init(json: d, attachment: base + ".json"))
+                    }
+                }
             case ("GET", let p) where p.hasPrefix("/configurations/"):
                 // Only a name that could have been saved, so it can't lead out of the folder.
                 guard let name = String(p.dropFirst(16)).removingPercentEncoding, Configuration.name(name) == name,

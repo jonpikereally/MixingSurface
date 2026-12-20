@@ -1305,7 +1305,7 @@ do {    // configurations: the file, and the Mac's menu. Loading one is tested w
 #if os(macOS)
         let menu = ConfigurationsMenu(saved, bridge: b), m = menu.menu()
         func rows() -> [String] { menu.menuNeedsUpdate(m); return m.items.map(\.title) }
-        let rest = ["", "Save Configuration…", "Load from File…", "Load Parts", "Show in Finder"]
+        let rest = ["", "Save Configuration…", "Export Current Configuration…", "Load from File…", "Load Parts", "Show in Finder"]
         same(rows(), ["None saved yet"] + rest, "configurations: the menu, empty")
 #endif
         var done = 0
@@ -1323,6 +1323,7 @@ do {    // configurations: the file, and the Mac's menu. Loading one is tested w
         b.showLocked = true
         _ = rows()
         check(m.items.first { $0.title == "Load Parts" }?.isEnabled == false, "configurations: Load Parts disabled while Show Lock is on")
+        check(m.items.first { $0.title == "Export Current Configuration…" }?.isEnabled == true, "configurations: Export Current stays enabled while Show Lock is on")
         b.showLocked = false
 #endif
         check(saved.has("CAFÉ") && saved.has("cafe\u{301}") && !saved.has("Notes"), "configurations: the same name however it's typed")

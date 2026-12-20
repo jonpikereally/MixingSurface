@@ -37,6 +37,7 @@ final class ConfigurationsMenu: NSObject, NSMenuDelegate {
         }
         menu.addItem(.separator())
         add("Save Configuration…", #selector(save), tip: "The mixer, its address and options, and the layers, names and colours for both SQ and CQ")
+        add("Export Current Configuration…", #selector(exportCurrent), tip: "Save a .json copy of the current setup anywhere on this Mac or in Dropbox")
         add("Load from File…", locked ? nil : #selector(openFile), tip: locked ? "Show Lock is on — unlock Show Lock to load a configuration." : "One from another Mac, or from a Raspberry Pi's settings page")
         // No tooltip on the submenu parent item: macOS places it over the top of the submenu.
         let partsItem = NSMenuItem(title: "Load Parts", action: nil, keyEquivalent: "")
@@ -104,6 +105,21 @@ final class ConfigurationsMenu: NSObject, NSMenuDelegate {
             guard b.runModal() == .alertFirstButtonReturn else { return }
         }
         saved.save(as: name) { [weak self] in self?.finished($0) }
+    }
+
+    @objc private func exportCurrent() {
+        beforeUse()
+        let p = NSSavePanel()
+        p.allowedContentTypes = [.json]
+        p.message = "Export the current MixingSurface configuration"
+        p.prompt = "Export"
+        p.nameFieldStringValue = (saved.current ?? "MixingSurface-\(bridge.mixer.rawValue.uppercased())") + ".json"
+        NSApp.activate(ignoringOtherApps: true)
+        guard p.runModal() == .OK, let url = p.url else { return }
+        let c = bridge.configuration
+        SafeFile.later({ try SafeFile.write(c.data, to: url) }) { [weak self] r in
+            if case .failure(let e) = r { self?.finished(AppError(wrapping: e, as: .configurationNotSaved)) }
+        }
     }
 
     @objc private func openFile() {
