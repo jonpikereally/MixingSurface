@@ -26,7 +26,7 @@ enum ConfigurationPart: String, CaseIterable, Codable, Hashable {
 
     var summary: String {
         switch self {
-        case .connection: return "Format (SQ, SQ-Rack or CQ), IP address, MIDI channel and fader law"
+        case .connection: return "Format (SQ, SQ-Rack, CQ or dMix 128), IP address, MIDI channel and fader law"
         case .layers: return "All 8 layers, Keep Master LR on strip 8 and Use SQ Layers"
         case .buses: return "Which sends bus each strip controls"
         case .labels: return "Typed display names and strip colours"
@@ -52,12 +52,23 @@ struct Configuration: Codable, Equatable {
     var midiChannel: Int                    // the SQ's
     var sqRack: Bool?                       // the SQ is an SQ-Rack. Left out when it isn't, as in older files
     var sq, cq: Setup
+    var dmix: Setup?
     private var format = 1
 
-    init(mixer: MixerModel, midiChannel: Int, sqRack: Bool? = nil, sq: Setup, cq: Setup) {
-        self.mixer = mixer; self.midiChannel = midiChannel; self.sqRack = sqRack; self.sq = sq; self.cq = cq
+    static func defaultDMixSetup() -> Setup {
+        .init(address: "", faderLaw: nil, readsNames: true, showsMeters: true, layout: .standard(.dmix))
     }
-    func setup(_ m: MixerModel) -> Setup { m == .sq ? sq : cq }
+
+    init(mixer: MixerModel, midiChannel: Int, sqRack: Bool? = nil, sq: Setup, cq: Setup, dmix: Setup? = nil) {
+        self.mixer = mixer; self.midiChannel = midiChannel; self.sqRack = sqRack; self.sq = sq; self.cq = cq; self.dmix = dmix
+    }
+    func setup(_ m: MixerModel) -> Setup {
+        switch m {
+        case .sq: return sq
+        case .cq: return cq
+        case .dmix: return dmix ?? Self.defaultDMixSetup()
+        }
+    }
 
     /// Returns a copy of `self` with only `parts` copied from `source`.
     /// A full load replaces both SQ and CQ; a partial load merges only into the
@@ -103,7 +114,11 @@ struct Configuration: Codable, Equatable {
             dst.showsMeters = incoming.showsMeters
             dst.layout.soloPressesSoftKeys = incoming.layout.soloPressesSoftKeys
         }
-        if target == .sq { out.sq = dst } else { out.cq = dst }
+        switch target {
+        case .sq: out.sq = dst
+        case .cq: out.cq = dst
+        case .dmix: out.dmix = dst
+        }
         return out.tidied
     }
 
@@ -121,7 +136,13 @@ struct Configuration: Codable, Equatable {
             return c.tidied
         } catch let e as AppError { throw e } catch { throw AppError(.configurationUnreadable, "\(error)".clean(300)) }
     }
-    var tidied: Configuration { var c = self; c.sq.tidy(.sq); c.cq.tidy(.cq); return c }
+    var tidied: Configuration {
+        var c = self
+        c.sq.tidy(.sq)
+        c.cq.tidy(.cq)
+        if var d = c.dmix { d.tidy(.dmix); c.dmix = d }
+        return c
+    }
     var data: Data {
         get throws {
             let e = JSONEncoder()

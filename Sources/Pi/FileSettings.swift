@@ -50,7 +50,7 @@ final class FileSettings: SettingsStore {
             let (k, v) = (p[0], p[1])
             switch k {
             case "mixer":
-                guard MixerModel(rawValue: v) != nil else { return "mixer is sq or cq" }
+                guard MixerModel(rawValue: v) != nil else { return "mixer is sq, cq or dmix" }
                 new.append((k, v))
             case "mixerAddress":
                 guard Net.number(v) != nil else { return "mixerAddress is four numbers with dots" }

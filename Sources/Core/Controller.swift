@@ -8,6 +8,8 @@ import Foundation
 /// is on it. Connecting, changing layer or changing bus never sends a level.
 final class Controller {
     var toMixer: (_ bytes: [UInt8], _ key: String?) -> Void = { _, _ in }
+    var toDMix: ((Param, Int) -> [UInt8]?)?
+    var onWatchChange: (([Param], [Channel]) -> Void)?
     var toSurface: (_ bytes: [UInt8], _ key: String) -> Void = { _, _ in }
     var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     var onChange: () -> Void = {}
@@ -21,6 +23,8 @@ final class Controller {
     /// Last scene recalled over MIDI (1-based on SQ), cleared on disconnect.
     private(set) var currentScene: Int?
     private var sceneBank = 0
+    private var lastWatchParams: [Param] = []
+    private var lastWatchChannels: [Channel] = []
     private var noTouchLogged: [Int: TimeInterval] = [:]
     private var offlineFaderLogged: [Int: TimeInterval] = [:]
     /// By channel id, read from the mixer. What's set in Settings wins.
@@ -369,6 +373,27 @@ final class Controller {
         return (t.map(\.level) + t.map(\.mute) + t.compactMap(\.pan)).filter { seen.insert($0).inserted }
     }
 
+    private var visibleOpenableChannels: [Channel] {
+        var seen = Set<Channel>()
+        var out: [Channel] = []
+        for i in 0..<MCU.strips {
+            if let c = target(i)?.channel, !MixerControl.list(for: c, on: model).isEmpty, seen.insert(c).inserted {
+                out.append(c)
+            }
+        }
+        return out
+    }
+
+    private func levelDB(_ raw: Int) -> Double {
+        model == .dmix ? DMixFader.db(raw: raw) : Levels.db(raw: raw, law: law)
+    }
+    private func levelPosition(_ raw: Int) -> Int {
+        model == .dmix ? DMixFader.position(raw: raw) : Levels.position(raw: raw, law: law)
+    }
+    private func levelRaw(position: Int) -> Int {
+        model == .dmix ? DMixFader.raw(position: position) : Levels.raw(position: position, law: law)
+    }
+
     // MARK: - Mixer
 
     /// Switch to another mixer. The link must be down, so nothing reaches the
@@ -401,6 +426,7 @@ final class Controller {
         guard mixerOnline else { return }
         mixerOnline = false
         values = [:]; received = [:]; held = [:]; toAsk = []
+        lastWatchParams = []; lastWatchChannels = []
         askedSince = nil; opened = nil; knobDown = [:]; downAt = [:]; selected = nil; asking = nil
         currentScene = nil; sceneBank = 0; noTouchLogged = [:]; offlineFaderLogged = [:]
         sqLayers = SQLayerGuess(); selectAsked = nil              // it may change layer while we're away
@@ -450,10 +476,43 @@ final class Controller {
         if changed { updateLaw(); paint(); onChange() }
     }
 
+    func dmixHeartbeat() {
+        lastHeard = now()
+        askedSince = nil
+    }
+
+    func paramHeard(_ p: Param, _ v: Int, rawBytes: [UInt8] = []) {
+        guard mixerOnline else { return }
+        lastHeard = now(); askedSince = nil
+        received[p] = v
+        let wasKnown = values[p] != nil
+        let wasDifferent = values[p] != v
+        if held[p] != nil {
+            if let a = activity {
+                let d = ParamLookup.describe(p, value: v, on: model, law: law, name: self.name)
+                a.record(.rx, .mixer, .poll, "\(d.text) (held)", bytes: rawBytes, advanced: true)
+            }
+            return
+        }
+        if wasDifferent {
+            values[p] = v
+            if let a = activity {
+                let d = ParamLookup.describe(p, value: v, on: model, law: law, name: self.name)
+                if wasKnown { a.record(.rx, .mixer, d.kind, d.text, bytes: rawBytes, advanced: false) }
+                else { a.record(.rx, .mixer, .poll, "Read \(d.text)", bytes: rawBytes, advanced: true) }
+            }
+            paint(); onChange()
+        } else if let a = activity {
+            let d = ParamLookup.describe(p, value: v, on: model, law: law, name: self.name)
+            a.record(.rx, .mixer, .poll, "\(d.text) (unchanged)", bytes: rawBytes, advanced: true)
+        }
+    }
+
     /// The mixer has been asked for values and hasn't answered for this long.
     var silentFor: TimeInterval { askedSince.map { now() - $0 } ?? 0 }
 
     private func updateLaw() {
+        guard model.hasFaderLaw else { return }
         let before = law
         if let lawChoice { law = lawChoice }
         else if !model.findsLaw { law = .audio }
@@ -466,13 +525,22 @@ final class Controller {
 
     private func askVisible() {
         guard mixerOnline else { return }
+        if model == .dmix {
+            let vp = visible, vc = visibleOpenableChannels
+            if vp != lastWatchParams || vc != lastWatchChannels {
+                lastWatchParams = vp; lastWatchChannels = vc
+                onWatchChange?(vp, vc)
+            }
+            nextRefresh = now() + Self.refreshEvery
+            return
+        }
         toAsk = visible.filter { held[$0] == nil }
         nextRefresh = now() + Self.refreshEvery
         askSome()
     }
 
     private func askSome() {
-        guard mixerOnline, !toAsk.isEmpty else { return }
+        guard mixerOnline, model != .dmix, !toAsk.isEmpty else { return }
         for p in toAsk.prefix(Self.asksPerTick) {
             let msg = NRPN.get(p, channel: midiChannel)
             toMixer(msg, "get\(p.number)")
@@ -488,11 +556,17 @@ final class Controller {
     private func set(_ p: Param, _ v: Int) {
         values[p] = v
         held[p] = now() + Self.holdFor
-        let msg = NRPN.set(p, v, channel: midiChannel)
-        toMixer(msg, "set\(p.number)")
+        let rawBytes: [UInt8]
+        if model == .dmix {
+            rawBytes = toDMix?(p, v) ?? []
+        } else {
+            let msg = NRPN.set(p, v, channel: midiChannel)
+            toMixer(msg, "set\(p.number)")
+            rawBytes = msg
+        }
         if let a = activity {
             let d = ParamLookup.describe(p, value: v, on: model, law: law, name: self.name)
-            a.record(.tx, .mixer, d.kind, d.text, bytes: msg, advanced: false)
+            a.record(.tx, .mixer, d.kind, d.text, bytes: rawBytes, advanced: false)
         }
     }
 
@@ -655,7 +729,7 @@ final class Controller {
         case .select(let i, let down):
             if !(down && answered(i)) { pressed(.select, i, down) }
         case .solo(let i, let down):
-            if down, !layout.soloPressesSoftKeys {
+            if down, !(model.softKeys > 0 && layout.soloPressesSoftKeys) {
                 solo(i)
             } else if down {
                 guard mixerOnline, i < model.softKeys else { return }
@@ -742,6 +816,12 @@ final class Controller {
     /// showing. Its answer says whether that was the right one (`selectionHeard`).
     @discardableResult
     private func selectOnMixer(_ c: Channel, tell: Bool = false, again: Bool = false, before: Channel?? = nil) -> MixerSelect {
+        if model == .dmix {
+            guard toSelect(c, 0) else { return .cant }
+            selected = c
+            paint()
+            return .sent
+        }
         let strip: Int
         if mixerLayers.isEmpty {                        // its layers unread: an SQ-5's standard ones, on layers A to C
             guard let p = model.place(c) else { return .cant }
@@ -809,7 +889,14 @@ final class Controller {
 
     private func open(_ i: Int) {
         guard let c = target(i)?.channel else { return }
-        guard !MixerControl.list(for: c, on: model).isEmpty else { return say("Only \(model == .sq ? "inputs, auxes" : "inputs 1-16, outputs") and LR open") }
+        let allowed: String = {
+            switch model {
+            case .sq: return "inputs, auxes"
+            case .cq: return "inputs 1-16, outputs"
+            case .dmix: return "inputs, auxes, subgroups, matrices"
+            }
+        }()
+        guard !MixerControl.list(for: c, on: model).isEmpty else { return say("Only \(allowed) and LR open") }
         guard settings[c.id] != nil else { return say("No answer from the \(model.name) for \(name(c))") }
         open(c)
         selectOnMixer(c)                                // if it can't, it's open here all the same
@@ -889,6 +976,12 @@ final class Controller {
 
     /// We or another app changed something.
     func settingHeard(_ s: MixerControl, _ c: Channel, _ v: Int) {
+        if model == .dmix {
+            settings[c.id, default: [:]][s] = v
+            settingHeld["\(c.id) \(s.rawValue)"] = now() + 1.5
+            if opened == c { paint() }
+            return
+        }
         guard settings[c.id] != nil else { return }
         settings[c.id]?[s] = v
         settingHeld["\(c.id) \(s.rawValue)"] = now() + 1.5
@@ -969,7 +1062,7 @@ final class Controller {
         seat[i] = position
         if loose[i] != nil { loose[i] = t }
         else if !touched[i] {
-            let want = target(i).flatMap { values[$0.level] }.map { Levels.position(raw: $0, law: law) }, off = want.map { abs($0 - position) } ?? 0
+            let want = target(i).flatMap { values[$0.level] }.map { levelPosition($0) }, off = want.map { abs($0 - position) } ?? 0
             if needsTouch || !mixerOnline || t < motorUntil[i] || off <= Self.looseStart {
                 // Nudged without a finger on it, or the motor reporting its own
                 // move. Put it back if it ends up somewhere else.
@@ -990,7 +1083,7 @@ final class Controller {
             if !touched[i] { snapBack[i] = now() + 0.5 }
             return
         }
-        let v = Levels.raw(position: position, law: law)
+        let v = levelRaw(position: position)
         guard v != old else { return }
         set(p, v)
         paint()
@@ -1110,8 +1203,8 @@ final class Controller {
                     v.mute = (values[t.mute] ?? 0) != 0
                     if let p = t.pan, let pan = values[p] { v.ring = 1 + Int((Double(pan) / Double(Pan.full) * 10).rounded()) }
                     if let raw = values[t.level] {
-                        let db = Levels.text(db: Levels.db(raw: raw, law: law))
-                        v.fader = Levels.position(raw: raw, law: law)
+                        let db = Levels.text(db: levelDB(raw))
+                        v.fader = levelPosition(raw)
                         v.bottom = db.count <= 5 && db != "-inf" ? db + "dB" : db
                     } else { v.bottom = "..." }
                     if let n = notes[i] { v.bottom = n.text }

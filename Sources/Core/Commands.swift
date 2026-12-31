@@ -8,7 +8,7 @@ import Musl
 //   MixingSurface --print-error-list   every error code, as ERRORS.md rows
 //   MixingSurface --find               the mixers on the network; changes nothing
 //   MixingSurface --ports              MIDI ports, and which one looks like the Extender
-//   MixingSurface --sq-probe <address>  check the mixer's own protocol; reads only (--cq-probe for a CQ)
+//   MixingSurface --sq-probe <address>  check the mixer's own protocol; reads only (--cq-probe for a CQ, --dmix-probe for a dMix 128)
 //   MixingSurface --sq-solo-test <address> <channel id>  switches one solo on and off again (--cq-solo-test for a CQ)
 //   MixingSurface --sq-control-test <address> <channel id> <control>...  moves each setting and puts it back (--cq-control-test for a CQ)
 //   MixingSurface --sq-select-test <address> <channel id>  selects one channel, as its Sel key would
@@ -44,6 +44,7 @@ enum Commands {
         if let i = arguments.firstIndex(of: "--cq-control-test") { ControlTest.run(.cq, Array(arguments.dropFirst(i + 1))) }
         if let i = arguments.firstIndex(of: "--sq-probe") { Probe.run(.sq, Array(arguments.dropFirst(i + 1))) }
         if let i = arguments.firstIndex(of: "--cq-probe") { Probe.run(.cq, Array(arguments.dropFirst(i + 1))) }
+        if let i = arguments.firstIndex(of: "--dmix-probe") { DMixProbe.run(Array(arguments.dropFirst(i + 1))) }
     }
 }
 

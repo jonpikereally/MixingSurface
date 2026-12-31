@@ -117,6 +117,10 @@ do {
     same(b.change(["needsTouch=on"]), nil, "settings: with touch"); SafeFile.finish(); check(Bridge(FileSettings()).needsTouch, "settings: read back too")
     same(b.change(["showLocked=on"]), nil, "settings: Show Lock on"); SafeFile.finish(); check(Bridge(FileSettings()).showLocked, "settings: Show Lock read back")
     same(b.change(["showLocked=off"]), nil, "settings: Show Lock off"); SafeFile.finish(); check(!Bridge(FileSettings()).showLocked, "settings: Show Lock off read back")
+    same(b.change(["showLocked=off"]), nil, "settings: Show Lock off"); SafeFile.finish(); check(!Bridge(FileSettings()).showLocked, "settings: Show Lock off read back")
+    same(b.change(["mixer=dmix", "mixerAddress=10.0.0.9"]), nil, "settings: dMix 128"); SafeFile.finish()
+    let dm = Bridge(FileSettings()); check(dm.mixer == .dmix && dm.mixerAddress == "10.0.0.9", "settings: dMix read back")
+    same(b.change(["mixer=cq", "mixerAddress=10.0.0.5"]), nil, "settings: back to CQ"); SafeFile.finish()
     for bad in ["needsTouch=no", "showLocked=yes", "mixer=x32", "mixerAddress=10.0.0", "midiChannel=17", "faderLaw=log", "showsMeters=maybe", "volume=11", "mixer", "sqRack=yes", "mixer=sqrack"] {
         check(b.change(["midiChannel=9", bad]) != nil, "settings: \(bad) is refused")
     }

@@ -5,6 +5,7 @@ import Foundation
 final class Bridge {
     let controller = Controller()
     let link = MixerLink()
+    let dmix = DMixLink()
     let surface = SurfaceMIDI(), network = NetworkExtender()
     let activity = ActivityLog()
     var onChange: () -> Void = {}
@@ -19,6 +20,8 @@ final class Bridge {
     private var ticker: Timer?
     private var surfaceMissingSince: TimeInterval?
     private var silentRestarts = 0
+    private var dmixLastPing: TimeInterval = 0
+    private var dmixMeters: DMixMetersLink?
     private var names: NativeReader?
     private var namesAgain: DispatchWorkItem?
     private var namesFailed = 0
@@ -41,6 +44,8 @@ final class Bridge {
         set {
             guard newValue != mixer else { return }
             link.stop()                     // first, so nothing reaches the wrong mixer
+            dmix.stop()
+            dmixMeters?.stop(); dmixMeters = nil
             settings.set(newValue.rawValue, forKey: "mixer")
             useMixer()
             connectMixer()
@@ -58,9 +63,15 @@ final class Bridge {
     }
     /// Format, as the setup offers it.
     var format: MixerFormat {
-        get { mixer == .cq ? .cq : sqRack ? .sqRack : .sq }
+        get {
+            switch mixer {
+            case .cq: return .cq
+            case .dmix: return .dmix
+            case .sq: return sqRack ? .sqRack : .sq
+            }
+        }
         set {
-            if newValue != .cq, sqRack != (newValue == .sqRack) { sqRack = newValue == .sqRack }
+            if newValue.model == .sq, sqRack != (newValue == .sqRack) { sqRack = newValue == .sqRack }
             mixer = newValue.model
         }
     }
@@ -126,6 +137,8 @@ final class Bridge {
                 for c in [ErrorCode.mixerUnreachable, .offNetwork, .mixerSilent, .mixerBusy, .badAddress, .noAddress, .localNetworkDenied] { clear(c) }
                 stopNames()
                 link.stop()
+                dmix.stop()
+                dmixMeters?.stop(); dmixMeters = nil
                 ErrorReporter.note("\(mixer.name) link paused")
                 activity.record(.sys, .bridge, .status, "\(mixer.name) link paused")
                 onChange()
@@ -175,6 +188,12 @@ final class Bridge {
         get { settings.object(forKey: key("readsNames")) as? Bool ?? true }
         set {
             settings.set(newValue, forKey: key("readsNames"))
+            if mixer == .dmix {
+                dmix.readsNames = newValue
+                if !newValue { controller.mixerLabels = [:] }
+                onChange()
+                return
+            }
             stopNames()
             controller.mixerLabels = [:]
             if controller.mixerOnline { readNames() }
@@ -206,7 +225,7 @@ final class Bridge {
     private func readNames(after delay: TimeInterval = 0) {
         namesAgain?.cancel(); namesAgain = nil
         keeping = listens
-        guard !mixerPaused, readsNames || keeping, !mixerAddress.isEmpty else { names?.cancel(); names = nil; return }
+        guard mixer.usesMIDI, !mixerPaused, readsNames || keeping, !mixerAddress.isEmpty else { names?.cancel(); names = nil; return }
         let w = DispatchWorkItem { [weak self] in
             guard let self, !self.mixerPaused, self.readsNames || self.listens else { return }
             self.names?.cancel()
@@ -287,6 +306,8 @@ final class Bridge {
     }
     private var layersFrom = ""
     var namesPort = NativeReader.port           // changed by the tests
+    var dmixPort = DMixLink.port                // changed by the tests
+    var dmixWebPort = DMixMetersLink.port       // changed by the tests
 
     /// The layers in use, with each of the SQ's stereo pairs on one strip. What's
     /// saved doesn't know about pairs, so it suits any mixer and any scene.
@@ -330,14 +351,14 @@ final class Bridge {
                   readsNames: settings.object(forKey: key("readsNames", m)) as? Bool ?? true,
                   showsMeters: settings.object(forKey: key("showsMeters", m)) as? Bool ?? true, layout: layout(of: m))
         }
-        return Configuration(mixer: mixer, midiChannel: chosenChannel, sqRack: sqRack ? true : nil, sq: setup(.sq), cq: setup(.cq)).tidied
+        return Configuration(mixer: mixer, midiChannel: chosenChannel, sqRack: sqRack ? true : nil, sq: setup(.sq), cq: setup(.cq), dmix: setup(.dmix)).tidied
     }
     /// All of it at once. With the same mixer, the connection and the faders carry on.
     func use(_ c: Configuration) {
         let old = configuration
         guard c != old else { return }
         let moves = c.mixer != old.mixer || c.setup(c.mixer).address != mixerAddress || c.mixer == .sq && c.midiChannel != old.midiChannel
-        if moves { link.stop() }                // first, so nothing reaches the wrong mixer
+        if moves { link.stop(); dmix.stop(); dmixMeters?.stop(); dmixMeters = nil }                // first, so nothing reaches the wrong mixer
         var new: [String: Any?] = ["mixer": c.mixer.rawValue, "midiChannel": c.midiChannel, "sqRack": c.sqRack ?? false]
         for m in MixerModel.allCases {
             let s = c.setup(m)
@@ -359,6 +380,8 @@ final class Bridge {
         useMixer()
 
         controller.toMixer = { [weak self] in self?.link.send($0, key: $1) }
+        controller.toDMix = { [weak self] p, v in self?.dmix.send(param: p, value: v) }
+        controller.onWatchChange = { [weak self] params, chans in self?.dmix.watch(params: params, channels: chans) }
         controller.toSurface = { [weak self] bytes, key in
             guard let self else { return }
             if self.extenderOnNetwork { self.network.send(bytes, key: key) } else { self.surface.send(bytes, key: key) }
@@ -372,7 +395,13 @@ final class Bridge {
             self.aroundLayersMove { self.layout = l }
         }
         controller.toSolo = { [weak self] c, on in
-            guard let self, let r = self.names, r.keeps else { return false }
+            guard let self else { return false }
+            if self.mixer == .dmix {
+                guard let raw = self.dmix.setSolo(c, on) else { return false }
+                self.activity.record(.tx, .mixer, .button, "\(ParamLookup.label(c, on: .dmix, name: self.controller.name)) solo \(on ? "ON" : "OFF")", bytes: raw)
+                return true
+            }
+            guard let r = self.names, r.keeps else { return false }
             if case .aux(let n) = c, n > self.controller.mixerAuxes ?? 0 { return false }
             guard r.solo(c, on) else { return false }
             let raw = self.mixer.place(c).map { p -> [UInt8] in
@@ -382,7 +411,13 @@ final class Bridge {
             return true
         }
         controller.toSelect = { [weak self] c, strip in
-            guard let self, let r = self.names, r.keeps else { return false }
+            guard let self else { return false }
+            if self.mixer == .dmix {
+                guard let ok = self.dmixMeters?.select(c), ok else { return false }
+                self.activity.record(.tx, .native, .control, "Select \(ParamLookup.label(c, on: .dmix, name: self.controller.name))")
+                return true
+            }
+            guard let r = self.names, r.keeps else { return false }
             if case .aux(let n) = c, n > self.controller.mixerAuxes ?? 0 { return false }
             guard r.select(c, strip: strip) else { return false }
             let raw = self.mixer.place(c).map { NativeRequest.select(strip: UInt8(strip), place: UInt8($0)).bytes } ?? []
@@ -396,7 +431,13 @@ final class Bridge {
             return true
         }
         controller.toSet = { [weak self] s, c, v in
-            guard let self, let r = self.names, r.keeps, r.set(s, c, v) else { return false }
+            guard let self else { return false }
+            if self.mixer == .dmix {
+                guard let raw = self.dmix.setControl(s, c, v) else { return false }
+                self.activity.record(.tx, .mixer, .control, "\(ParamLookup.label(c, on: .dmix, name: self.controller.name)) \(s.name) → \(s.text(v))", bytes: raw)
+                return true
+            }
+            guard let r = self.names, r.keeps, r.set(s, c, v) else { return false }
             let raw: [UInt8] = {
                 guard let p = self.mixer.place(c), let spot = s.spot(for: c, on: self.mixer) else { return [] }
                 return NativeRequest.set(spot, place: UInt8(p), v).bytes
@@ -426,6 +467,45 @@ final class Bridge {
         link.onBytes = { [weak self] in self?.controller.mixerSent($0) }
         link.onProblem = { [weak self] in self?.report($0) }
 
+        dmix.from = DMixLink.ownPort
+        dmix.onUp = { [weak self] in
+            guard let self else { return }
+            ErrorReporter.note("dMix connected")
+            self.activity.record(.sys, .bridge, .status, "dMix connected (\(self.mixerAddress))")
+            for c in [ErrorCode.mixerUnreachable, .offNetwork, .localNetworkDenied, .badAddress, .noAddress] { self.clear(c) }
+            self.dmixLastPing = self.clock
+            self.dmix.readsNames = self.readsNames
+            self.controller.mixerConnected()
+            self.syncDMixMeters()
+        }
+        dmix.onDown = { [weak self] in
+            guard let self else { return }
+            ErrorReporter.note("dMix disconnected")
+            self.activity.record(.sys, .bridge, .status, "dMix disconnected")
+            self.controller.mixerDisconnected()
+        }
+        dmix.onReply = { [weak self] in self?.controller.dmixHeartbeat() }
+        dmix.onParam = { [weak self] p, v, raw in self?.controller.paramHeard(p, v, rawBytes: raw) }
+        dmix.onLabel = { [weak self] id, label in
+            guard let self, self.readsNames else { return }
+            if self.controller.mixerLabels[id] != label { self.controller.mixerLabels[id] = label; self.onChange() }
+        }
+        dmix.onSolo = { [weak self] c, on in
+            guard let self else { return }
+            self.activity.record(.rx, .mixer, .button, "\(ParamLookup.label(c, on: .dmix, name: self.controller.name)) solo \(on ? "ON" : "OFF")")
+            self.controller.soloHeard(c, on)
+        }
+        dmix.onSetting = { [weak self] s, c, v in self?.controller.settingHeard(s, c, v) }
+        dmix.onPairs = { [weak self] rights in
+            guard let self else { return }
+            self.aroundLayersMove { self.controller.pairsHeard(rights) }
+        }
+        dmix.onScene = { [weak self] name in
+            guard let self else { return }
+            self.activity.record(.rx, .mixer, .scene, "Show/scene: \(name)")
+        }
+        dmix.onProblem = { [weak self] in self?.report($0) }
+
         // A port that's plugged in stays open, but counts only when the Extender isn't on the network.
         surface.onBytes = { [weak self] in if let self, !self.extenderOnNetwork { self.controller.surfaceSent($0) } }
         surface.onSendError = { [weak self] in if let self, !self.extenderOnNetwork { self.report($0) } }
@@ -453,6 +533,28 @@ final class Bridge {
         controller.sqIsRack = mixer == .sq && sqRack
     }
 
+    private func syncDMixMeters() {
+        let want = mixer == .dmix && !mixerPaused && !mixerAddress.isEmpty && controller.surfaceOnline
+        if want {
+            if dmixMeters == nil {
+                let m = DMixMetersLink()
+                m.onMeter = { [weak self] meters in
+                    guard let self, self.showsMeters else { return }
+                    self.controller.metersHeard(meters)
+                }
+                m.onSelected = { [weak self] c in
+                    guard let self else { return }
+                    self.controller.selectionHeard(c)
+                }
+                dmixMeters = m
+                m.start(host: mixerAddress, port: dmixWebPort)
+            }
+        } else if let m = dmixMeters {
+            dmixMeters = nil
+            m.stop()
+        }
+    }
+
     private func connectMixer() {
         for c in [ErrorCode.mixerUnreachable, .offNetwork, .mixerSilent, .mixerBusy, .badAddress, .noAddress, .localNetworkDenied] { clear(c) }
         silentRestarts = 0
@@ -460,8 +562,19 @@ final class Bridge {
         if !controller.rightHalves.isEmpty { aroundLayersMove { controller.pairsHeard([]) } }
         // The same mixer's layers stay in use until it sends them again, so the faders don't run off and back.
         if !controller.mixerLayers.isEmpty, layersFrom != mixerAddress { aroundLayersMove { controller.layersHeard([]) } }
-        if mixerPaused { link.stop(); onChange(); return }
-        if mixerAddress.isEmpty { link.stop(); report(AppError(.noAddress)) } else { link.start(host: mixerAddress) }
+        if mixerPaused { link.stop(); dmix.stop(); syncDMixMeters(); onChange(); return }
+        if mixerAddress.isEmpty {
+            link.stop(); dmix.stop(); syncDMixMeters()
+            report(AppError(.noAddress))
+        } else if mixer == .dmix {
+            link.stop()
+            dmix.readsNames = readsNames
+            dmix.start(host: mixerAddress, port: dmixPort)
+            syncDMixMeters()
+        } else {
+            dmix.stop(); syncDMixMeters()
+            link.start(host: mixerAddress)
+        }
         onChange()
     }
 
@@ -473,7 +586,7 @@ final class Bridge {
                 activity.record(.sys, .bridge, .status, "Surface connected (\(extenderName ?? "Virtual Surface"))")
                 controller.surfaceConnected()
             } else { controller.repaintAll() }
-            if controller.mixerOnline, listens != keeping || (listens && names == nil) { namesFailed = 0; readNames() }
+            if controller.mixerOnline, mixer.usesMIDI, listens != keeping || (listens && names == nil) { namesFailed = 0; readNames() }
         } else {
             surfaceMissingSince = clock
             if controller.surfaceOnline {
@@ -481,20 +594,29 @@ final class Bridge {
                 controller.surfaceDisconnected()
             }
         }
+        syncDMixMeters()
         onChange()
     }
 
     private func tick() {
         controller.tick()
         if controller.mixerOnline {
-            if listens != keeping { namesFailed = 0; readNames() }
-            if controller.silentFor > Self.silentAfter {
-                report(AppError(.mixerSilent, "\(mixerAddress), MIDI channel \(midiChannel): no reply for \(Int(controller.silentFor)) seconds"))
-                silentRestarts += 1
-                link.restart(after: min(Double(silentRestarts), 5))
-            } else if controller.askedSince == nil, silentRestarts > 0 || problems[.mixerBusy] != nil || problems[.mixerSilent] != nil {
-                silentRestarts = 0
-                clear(.mixerSilent); clear(.mixerBusy)
+            if mixer == .dmix {
+                if clock - dmixLastPing >= 5 { dmixLastPing = clock; dmix.ping() }
+                if silentRestarts > 0 || problems[.mixerBusy] != nil || problems[.mixerSilent] != nil {
+                    silentRestarts = 0
+                    clear(.mixerSilent); clear(.mixerBusy)
+                }
+            } else {
+                if listens != keeping { namesFailed = 0; readNames() }
+                if controller.silentFor > Self.silentAfter {
+                    report(AppError(.mixerSilent, "\(mixerAddress), MIDI channel \(midiChannel): no reply for \(Int(controller.silentFor)) seconds"))
+                    silentRestarts += 1
+                    link.restart(after: min(Double(silentRestarts), 5))
+                } else if controller.askedSince == nil, silentRestarts > 0 || problems[.mixerBusy] != nil || problems[.mixerSilent] != nil {
+                    silentRestarts = 0
+                    clear(.mixerSilent); clear(.mixerBusy)
+                }
             }
         }
         guard let since = surfaceMissingSince, clock - since > Self.missingAfter else { return }
@@ -518,6 +640,8 @@ final class Bridge {
         if extenderOnNetwork { network.stop(after: dark) } else { for m in dark { surface.sendNow(m) } }
         stopNames()
         link.stop()
+        dmix.stop()
+        dmixMeters?.stop(); dmixMeters = nil
         SafeFile.finish()
     }
 

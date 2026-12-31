@@ -33,7 +33,10 @@ final class MixerPicker: NSObject, NSMenuDelegate {
         if problem { r.append(.problem) }
         else if searching { r.append(.note("Searching…")) }
         else if mine.isEmpty { r.append(.note("No \(format.name) found on this network")) }
-        if let o = others.first { r.append(.note("\(others.count == 1 ? o.name : "\(others.count) mixers") also found: choose \(o.model.name) under Format")) }
+        if let o = others.first {
+            let names = Array(Set(others.map(\.model.name))).sorted().joined(separator: " or ")
+            r.append(.note("\(others.count == 1 ? o.name : "\(others.count) mixers") also found: choose \(names) under Format"))
+        }
         return r + [.line, .enter]
     }
     private var rows: [Row] {
@@ -94,7 +97,14 @@ final class MixerPicker: NSObject, NSMenuDelegate {
         guard !bridge.showLocked else { return }
         let alert = NSAlert()
         alert.messageText = "Enter the \(bridge.mixer.name)'s address"
-        alert.informativeText = "It's on the mixer's network settings screen: four numbers with dots. Not \(bridge.mixer == .sq ? "an SQ" : "a CQ")? Change Format first."
+        let thisMixer: String = {
+            switch bridge.mixer {
+            case .sq: return "an SQ"
+            case .cq: return "a CQ"
+            case .dmix: return "a dMix 128"
+            }
+        }()
+        alert.informativeText = "It's on the mixer's network settings screen: four numbers with dots. Not \(thisMixer)? Change Format first."
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
         field.stringValue = bridge.mixerAddress
         field.placeholderString = "192.168.1.60"

@@ -180,3 +180,37 @@ Still to do on an SQ-Rack: the same probe (PA down, MixingSurface quit).
 
 - MS-208 means its snapshot is a different size, so the positions have to be worked out again from the saved file.
 - The saved file (`~/Library/Logs/MixingSurface-probe-….txt`, one line per message: seconds, tcp kind or udp, hex) holds channel names: never commit one.
+
+## Violet Audio dMix 128
+
+Verified read-only on Firmware `3.0.6` (on a real dMix 128 via `--dmix-probe`, 2026-12-31) plus Violet Audio's official VSKP Protocol Reference, Control Integration Specification, Integrator Manual, and web GUI (`app.js`).
+
+### VSKP (TCP port `1703`)
+
+Plain UTF-8 newline-delimited text (`\n`, `\r` stripped), no handshake or authentication.
+
+- **Commands:** `?key` query, `??key` JSON spec, `key=value` set (`%key=0..1` normalized), `+pattern` subscribe (sends current values immediately and pushes changes), `-pattern` unsubscribe, `noop`, `quit`. Lines starting with `#` are comments/errors (`#error`, `#clamped`, `#done`).
+- **Wildcards:** `*` matches one dot-separated component, `**` matches recursively.
+- **Counts (0-based indices):** `i.0..i.127` (128 inputs), `a.0..a.31` (32 auxes), `s.0..s.11` (12 subgroups), `r.0..r.11` (12 FX returns), `f.0..f.11` (12 FX sends), `x.0..x.15` (16 matrices), `v.0..v.23` (24 VCAs), `m` (master LR, no index).
+- **Fader curve (`DMixFader`):** exact polynomial+sine taper from `app.js`, verified live (`m.mix=0` ↔ `%m.mix=0.7647058824`, range `-200..10` dB). MixingSurface maps 14-bit raw values linearly onto normalized `0..1` so 0 dB sits at ~76.5% of the X-Touch Extender's travel.
+- **Core keys:** `<p>.mix` (`-200..10` dB), `<p>.mute` (`0`/`1`), `<p>.pan` (`0..1`, `0.5` centre), `<p>.solo` (`0`/`1`), `<p>.name` (string, `<NL>` escaped), `<p>.color` (`0..11`, mapped to X-Touch `0..7`), `<p>.linkedLR` (`0`=none, `1`=left, `2`=right), `<p>.aux.<k>.value` / `.pan`, `<p>.fx.<k>.value`, `show`, `snapshot`.
+- **Processing (`DMixMap`):**
+  - **Bypass switches are inverted** (`1`=ON in `MixerControl` ↔ `0` in VSKP): `.eq.hp.bypass`, `.gate.bypass`, `.comp.bypass`, `.eq.bypass`, `.geq.bypass`.
+  - **HPF:** `.eq.hp.freq` (Hz), `.eq.hp.slope` (`12`/`18`/`24` dB/oct).
+  - **Gate (inputs):** `.gate.thresh` (`-80..0` dB), `.gate.depth` (**negated**, `-100..0` dB), `.gate.attack` (`0.5..500` ms), `.gate.hold` (`0..500` ms), `.gate.release` (`10..2000` ms).
+  - **Comp (auxes stay locked):** `.comp.thresh`, `.comp.ratio` (`1..20`), `.comp.attack`, `.comp.release`, `.comp.gain` (`0..24` dB).
+  - **4-band EQ (`b1..b4`):** `.gain` (`-15..15` dB), `.freq` (`20..20000` Hz), `.q` (`0.1..15`, converted via octave bandwidth `Q = sqrt(2^bw)/(2^bw - 1)`), `.type` (`bell`/`lshelf`/`hpf` and `bell`/`hshelf`/`lpf`).
+  - **GEQ (auxes, LR, subgroups, matrices):** 31-band `.geq.peak.0..30`; `MixerControl` 28-band `31..16k` maps to index `+2` (`peak.2..peak.29`).
+
+### Live VU Meters & Select Sync (Socket.IO v4 / WebSocket, TCP port `80`)
+
+- Direct RFC 6455 upgrade to `/socket.io/?EIO=4&transport=websocket` (never sends `INIT`, avoiding the multi-megabyte snapshot).
+- On Engine.IO `0{...}` replies `40`; replies `3` to ping `2`.
+- Parses `42["message",{"cmd":"VU","id":0,"data":{...}}]` where Base64 byte `b` converts to MCU meter dB (`0 dB = -18 dBFS`): `b == 0 ? -200 : (b * 0.004167508166392142 - 1.0) * 80.0 + 18.0`.
+  - Mono arrays (`1 byte/ch`): `in.pre` (128), `aux.pre` (32), `mtx.pre` (16).
+  - Stereo arrays (`2 bytes/ch`, louder side): `sub.pre` (24), `fx.pre` (24), `fxr.pre` (24), `m.pre` (2).
+- Selection sync sends and receives `42["message",{"cmd":"SELECT_CHANNEL","args":{"channel":"<prefix>"}}]` (and accepts `SYNC_ID` `strip`).
+
+### mDNS Discovery (`MixerFinder`)
+
+Sends a standard DNS PTR query for `_nmos-node._tcp.local.` (`QU=1` unicast reply) to `224.0.0.251:5353` from an ephemeral UDP socket (never binding port `5353`) and recognizes instances whose name contains `dmix`.

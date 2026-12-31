@@ -2,7 +2,7 @@
 
 ## 1. What this is
 
-A Behringer X-Touch Extender (USB, Mackie mode) controls an Allen & Heath SQ or CQ, one at a time (bought for an SQ-Rack and a CQ-18T). **One project, two programs that share the mixer logic:** a Mac menu bar app (AppKit), and a program for a Raspberry Pi with no screen (section 11). Swift, `swiftc`, no packages. If it stops, the mix stays as it is and the mixer's own screen still works.
+A Behringer X-Touch Extender (USB, Mackie mode) controls an Allen & Heath SQ or CQ, or a Violet Audio dMix 128, one at a time (bought for an SQ-Rack, a CQ-18T and a dMix 128). **One project, two programs that share the mixer logic:** a Mac menu bar app (AppKit), and a program for a Raspberry Pi with no screen (section 11). Swift, `swiftc`, no packages. If it stops, the mix stays as it is and the mixer's own screen still works.
 
 **Status 2026-12-18: v0.24, built and tested against pretend mixers. Its own-protocol messages have been tried one at a time on a real SQ-5 and CQ-18T (section 9). The app has connected to a real CQ-18T, and v0.14 has run with a real Extender and SQ-5, which showed that faders sprang back (section 7; fixed in v0.15, which works on the real Extender). v0.16 can reach the Extender over the network by itself (section 10); that part joined the real one, but the whole app hasn't run that way with a mixer. v0.17's Use SQ Layers has only met the pretend SQ. Nobody has worked through the rest of section 6. The Raspberry Pi program passes the same tests on a real Pi 4 (2026-12-16), and the same day was installed there and connected to a real SQ-Rack and Extender; the owner mixes with it there, also with four faders whose touch sensors are dead (v0.23). Not for a gig until section 6 passes.**
 
@@ -70,10 +70,13 @@ The code is in three folders, with no packages or modules between them. The Mac 
 - **Saving never happens on the main thread.** Use `SafeFile.later`; a slow memory card would otherwise hold up the faders.
 - A new error code whose hint mentions the Mac, a menu or Settings needs Pi words in `Pi/Platform.swift` (a test checks).
 
+**Violet Audio dMix 128 support (added 2026-12-31, `Core/DMix.swift`):** VSKP over TCP port `1703` (faders with exact `app.js` curve, mutes, pans, aux/FX sends & aux send pans, spill, solo, names, colours `0..11` mapped to `0..7`, stereo link pairs `linkedLR`, show/scene tracking, and HPF/Gate/Comp/4-band EQ/GEQ channel pages), Socket.IO v4 WebSocket over port `80` for live VU meters and bidirectional `SELECT_CHANNEL` sync (without requesting `INIT`), mDNS `_nmos-node._tcp.local.` auto-discovery in `MixerFinder` (ephemeral UDP socket, `QU=1`, never binds `5353`), read-only `--dmix-probe <address>`, `layout-dmix.json`, and `Tests/fake_dmix.py`. Verified read-only against Firmware `3.0.6` on a real dMix 128 and against `Tests/fake_dmix.py` in `./test.sh` and `./test.sh --pi`. Not yet tested with a physical X-Touch Extender on the live dMix 128.
+
 | File (in `Core` unless it says otherwise) | Job |
 |---|---|
 | `Params.swift` | SQ NRPN numbers. All 2,024 were compared with the PDF; none differed. |
-| `Mixer.swift` | What each mixer family has, and every way the CQ differs. `Tests/cq_params.txt` holds all the CQ document's numbers, and the tests compare against it. |
+| `Mixer.swift` | What each mixer family has, and every way the CQ and dMix differ. `Tests/cq_params.txt` holds all the CQ document's numbers, and the tests compare against it. |
+| `DMix.swift` | Violet Audio dMix 128 support: exact `DMixFader` curve, `DMixMap` (collision-free `Param`s, VSKP keys, colours, `MixerControl` conversions), `DMixLink` (VSKP TCP 1703), `DMixMetersLink` (Socket.IO v4 / WebSocket port 80 VU meters & `SELECT_CHANNEL` sync), and read-only `DMixProbe` (`--dmix-probe`). |
 | `Levels.swift` | dB tables, linear/audio taper, taper detection, pan |
 | `MIDIParser.swift` | Byte stream to messages; NRPN read and write |
 | `Surface.swift` | Mackie messages; `SurfacePainter` sends only changes |

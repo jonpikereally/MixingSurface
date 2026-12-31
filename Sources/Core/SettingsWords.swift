@@ -3,8 +3,11 @@ import Foundation
 /// What the settings say, both in the Mac's window and on the Raspberry Pi's page.
 extension MixerModel {
     var mixerNote: String {
-        self == .sq ? "The channel and fader law are on the SQ under Utility → General → MIDI."
-            : "The CQ always uses MIDI channel 1. Leave the fader law on Automatic, which means audio taper on a CQ."
+        switch self {
+        case .sq: return "The channel and fader law are on the SQ under Utility → General → MIDI."
+        case .cq: return "The CQ always uses MIDI channel 1. Leave the fader law on Automatic, which means audio taper on a CQ."
+        case .dmix: return "Uses VSKP over TCP port 1703 and live VU meters / channel select sync over WebSocket port 80. No MIDI channel or fader law needed."
+        }
     }
     var stripsNote: String { stripsNote(followingMixer: false) }
     /// What the buttons do is under Buttons and Knobs.
@@ -12,17 +15,31 @@ extension MixerModel {
         "A name and colour belong to the channel, so they follow it to every layer. The display shows 7 characters. "
             + "A strip's sends bus is the same on every layer. Putting it on the faders shows each strip's send to it, with its master on the LR strip; doing it again goes back to the main mix."
     }
-    var readNamesTitle: String { self == .sq ? "Read channel names and colours from the SQ" : "Use the CQ's names, meters, solo and channel settings" }
+    var readNamesTitle: String {
+        switch self {
+        case .sq: return "Read channel names and colours from the SQ"
+        case .cq: return "Use the CQ's names, meters, solo and channel settings"
+        case .dmix: return "Read channel names and colours from the dMix 128"
+        }
+    }
     var readNamesNote: String {
-        "Uses the mixer's own protocol, which Allen & Heath doesn't document. Names you type here win."
-            + (self == .sq ? "" : " While the Extender is plugged in, CQ MixPad can't connect from a computer. On an iPad it still can.")
+        switch self {
+        case .sq: return "Uses the mixer's own protocol, which Allen & Heath doesn't document. Names you type here win."
+        case .cq: return "Uses the mixer's own protocol, which Allen & Heath doesn't document. Names you type here win. While the Extender is plugged in, CQ MixPad can't connect from a computer. On an iPad it still can."
+        case .dmix: return "Reads channel names and colours over VSKP (TCP 1703). Names you type here win."
+        }
     }
     var metersTitle: String { "Show the \(name)'s levels on the Extender's meters" }
     var metersNote: String {
-        self == .sq ? "For inputs, auxes, FX returns and LR, before the fader. The Extender uses one of the mixer's app connections while it's plugged in, for this, solo, selecting and opening a channel."
-            : "For inputs (before the fader), outputs, FX returns and LR."
+        switch self {
+        case .sq: return "For inputs, auxes, FX returns and LR, before the fader. The Extender uses one of the mixer's app connections while it's plugged in, for this, solo, selecting and opening a channel."
+        case .cq: return "For inputs (before the fader), outputs, FX returns and LR."
+        case .dmix: return "Streams pre-fader meters over WebSocket port 80 for inputs, auxes, subgroups, FX, matrices and LR."
+        }
     }
-    var softKeysTitle: String { "SOLO buttons press the mixer's SoftKeys 1–\(softKeys)" }
+    var softKeysTitle: String {
+        softKeys > 0 ? "SOLO buttons press the mixer's SoftKeys 1–\(softKeys)" : "SOLO buttons solo the strip's channel"
+    }
     static let softKeysNote = "Left off, they solo (PAFL / Listen) the strip's channel. Check what your SoftKeys do before turning this on: one that recalls a scene would do it from a SOLO button."
 }
 

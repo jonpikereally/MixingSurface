@@ -32,11 +32,11 @@ final class SettingsPage {
     struct JobRow: Encodable { let key, title, job, standard: String }
     struct State: Encodable {
         let version, built, mixer, format, mixerName, address: String
-        let online, paused, showLocked: Bool, law: String, lawChoice: String, midiChannel: Int, midiChannelFixed: Bool
+        let online, paused, showLocked: Bool, law: String, lawChoice: String, hasFaderLaw: Bool, midiChannel: Int, midiChannelFixed: Bool
         let scene: Int?, rate: Int, lastActivity: String?
         let extender: String?, extenderPorts: [String], extenderPort: String
         let layer: Int, sends: String?
-        let needsTouch, readsNames, showsMeters, metersAllowed, softKeys, keepLR, standardLayers: Bool
+        let needsTouch, readsNames, showsMeters, metersAllowed, softKeys, hasSoftKeys, keepLR, standardLayers: Bool
         /// Wanted, and whether `layers` are the mixer's own now.
         let follow, followsMixer: Bool
         /// What stealing the SQ's layers would do; nil when there are none to steal.
@@ -59,13 +59,13 @@ final class SettingsPage {
         let now = saved.current, changed = saved.isChanged
         return State(
             version: AppVersion.version, built: AppVersion.built, mixer: m.rawValue, format: bridge.format.rawValue, mixerName: m.name, address: bridge.mixerAddress,
-            online: c.mixerOnline, paused: bridge.mixerPaused, showLocked: bridge.showLocked, law: c.law.rawValue, lawChoice: bridge.faderLaw?.rawValue ?? "automatic",
+            online: c.mixerOnline, paused: bridge.mixerPaused, showLocked: bridge.showLocked, law: c.law.rawValue, lawChoice: bridge.faderLaw?.rawValue ?? "automatic", hasFaderLaw: m.hasFaderLaw,
             midiChannel: bridge.midiChannel, midiChannelFixed: m.fixedMIDIChannel != nil,
             scene: c.currentScene, rate: bridge.activity.rate(), lastActivity: bridge.activity.lastActivityText(),
             extender: bridge.surface.portName, extenderPorts: SurfaceMIDI.portNames(), extenderPort: bridge.extenderPort ?? "",
             layer: c.layer, sends: c.bus.map(m.busName),
-            needsTouch: bridge.needsTouch, readsNames: bridge.readsNames, showsMeters: bridge.showsMeters, metersAllowed: m == .sq || bridge.readsNames,
-            softKeys: l.soloPressesSoftKeys, keepLR: l.keepLROnStrip8, standardLayers: bridge.hasStandardLayers,
+            needsTouch: bridge.needsTouch, readsNames: bridge.readsNames, showsMeters: bridge.showsMeters, metersAllowed: m != .cq || bridge.readsNames,
+            softKeys: l.soloPressesSoftKeys, hasSoftKeys: m.softKeys > 0, keepLR: l.keepLROnStrip8, standardLayers: bridge.hasStandardLayers,
             follow: l.followsMixer && m == .sq, followsMixer: c.followsMixer,
             steal: c.stealable?.explained(keepLR: l.keepLROnStrip8) { id in m.channel(id).map(c.name) ?? id },
             layers: c.layers, layerHeads: c.layers.indices.map(c.layerHead), layerTitles: c.layers.indices.map(c.layerTitle), recs: (0..<MCU.strips).map(c.recTag), buses: l.buses, labels: l.labels,
@@ -183,7 +183,7 @@ final class SettingsPage {
             return nil
         case "mixer":
             guard !bridge.showLocked else { return AppError(.changeRefused, "Show Lock is on") }
-            guard let f = c.text.flatMap(MixerFormat.init(rawValue:)) else { return no("sq, sqrack or cq") }
+            guard let f = c.text.flatMap(MixerFormat.init(rawValue:)) else { return no("sq, sqrack, cq or dmix") }
             bridge.format = f
             return nil
         default: break

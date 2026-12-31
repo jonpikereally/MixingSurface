@@ -653,7 +653,7 @@ do {    // an SQ-Rack: SELECT may move its layer, as it has no faders to move
     same(NativeRequest.layer(1).bytes, hex("F7 08 09 0E 01 00 00 00"), "SQ-Rack: what it took for layer B")
     var g = SQLayerGuess(); g.layerKey(1)
     check(g.place(of: "ip3", in: layers).map { $0.layer == 0 && $0.strip == 2 } == true && g.place(of: "ip18", in: layers).map { $0.layer == 1 && $0.strip == 1 } == true, "SQ-Rack: where a channel is, its own layer first")
-    same(MixerFormat.allCases.map(\.model), [.sq, .sq, .cq], "SQ-Rack: an SQ in Format"); same(MixerFormat.sqRack.title, "SQ-Rack", "SQ-Rack: by name")
+    same(MixerFormat.allCases.map(\.model), [.sq, .sq, .cq, .dmix], "SQ-Rack: an SQ in Format"); same(MixerFormat.sqRack.title, "SQ-Rack", "SQ-Rack: by name")
 }
 
 do {    // Buttons and Knobs: what SELECT, the knobs and REC do, and spilling a channel's sends
@@ -1618,7 +1618,7 @@ if let i = CommandLine.arguments.firstIndex(of: "--find"), CommandLine.arguments
         while Date() < end, !done() { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
     }
     UserDefaults.standard.register(defaults: ["mixer": "sq", "mixerAddress": "10.255.255.1"])
-    let b = Bridge(), f = MixerFinder(port: port, targets: { [0x7F000001] })
+    let b = Bridge(), f = MixerFinder(port: port, targets: { [0x7F000001] }, mdnsPort: port + 2, mdnsTarget: 0x7F000001)
 #if os(macOS)
     let p = MixerPicker(bridge: b, finder: f), menu = p.menu()
     func titles() -> [String] { menu.items.map(\.title) }
@@ -1627,23 +1627,25 @@ if let i = CommandLine.arguments.firstIndex(of: "--find"), CommandLine.arguments
 #else
     _ = b; f.search()
 #endif
-    wait(2) { !f.found.isEmpty }
-    same(f.found, [FoundMixer(model: .cq, name: "CQ18T_0001", address: "127.0.0.1")], "find: one answer is enough, and two are one mixer")
-    wait(2) { f.found.count == 2 }
+    wait(2) { f.found.count >= 2 }
+    check(f.found.contains(FoundMixer(model: .cq, name: "CQ18T_0001", address: "127.0.0.1")), "find: CQ answered")
+    check(f.found.contains(FoundMixer(model: .dmix, name: "dMix128 NMOS Node on test", address: "127.0.0.1")), "find: dMix answered mDNS")
+    wait(2) { f.found.count == 3 }
 #if os(macOS)
-    same(titles(), ["Stage SQ  (127.0.0.1)", "10.255.255.1", "Searching…", "CQ18T_0001 also found: choose CQ under Format", "", "Enter Address…"], "find: an open menu fills in, even when the first question is lost")
+    same(titles().first, "Stage SQ  (127.0.0.1)", "find: an open menu fills in, even when the first question is lost")
+    check(titles().contains("2 mixers also found: choose CQ or dMix under Format"), "find: lists other found mixer families")
 #endif
     wait(4) { !f.searching }
-    check(f.problem == nil && f.found.count == 2, "find: the search ends")
+    check(f.problem == nil && f.found.count == 3, "find: the search ends")
 #if os(macOS)
     same(titles().dropFirst().first, "10.255.255.1  (didn't answer the search)", "find: and says who didn't answer")
     same(menu.items.map(\.state), [.off, .on, .off, .off, .off], "find: the current address is ticked")
     p.menuDidClose(menu)
 #endif
 
-    let nobody = MixerFinder(port: port + 1, targets: { [0x7F000001] }); nobody.search(); wait(4) { !nobody.searching }
+    let nobody = MixerFinder(port: port + 1, targets: { [0x7F000001] }, mdnsPort: port + 3, mdnsTarget: 0x7F000001); nobody.search(); wait(4) { !nobody.searching }
     check(nobody.found.isEmpty && nobody.problem == nil, "find: nobody there isn't an error")
-    let offline = MixerFinder(port: port, targets: { [] }); offline.search(); wait(4) { !offline.searching }
+    let offline = MixerFinder(port: port, targets: { [] }, mdnsPort: port + 3, mdnsTarget: 0x7F000001); offline.search(); wait(4) { offline.found.isEmpty && !offline.searching }
     same(offline.problem?.code, .searchFailed, "find: no network is MS-210")
     print("find: \(failures == 0 ? "ok" : "FAILED")")
     exit(failures == 0 ? 0 : 1)
@@ -1958,6 +1960,136 @@ if let i = CommandLine.arguments.firstIndex(of: "--extender"), CommandLine.argum
     mark = lines("MIDI").count; b.stop(); wait(0.5)
     check(texts() >= 16 && lines("MIDI").dropFirst(mark).allSatisfy { !$0.hasPrefix("MIDI e") }, "network: quitting clears the displays and leaves the faders (\(texts()), \(lines("MIDI").dropFirst(mark).count))")
     print("network Extender: \(failures == before ? "ok" : "FAILED")")
+    exit(failures == before ? 0 : 1)
+}
+
+// MARK: Violet Audio dMix 128 offline & live tests
+do {
+    let before = failures
+    // Fader curve matches live firmware 3.0.6
+    check(abs(DMixFader.db(normalized: 0.7647058824) - 0.0) < 0.01, "dmix: 0 dB sits at 0.7647058824")
+    check(abs(DMixFader.normalized(db: 0.0) - 0.7647058823531552) < 0.0001, "dmix: inverse 0 dB")
+    check(abs(DMixFader.db(normalized: 1.0) - 10.0) < 0.01, "dmix: +10 dB at 1.0")
+    check(DMixFader.db(normalized: 0.0) <= Levels.minusInfinity, "dmix: -inf at 0.0")
+    for target in [-50.0, -30.0, -20.0, -10.0, -5.0, 0.0, 3.0, 6.0, 10.0] {
+        let back = DMixFader.db(normalized: DMixFader.normalized(db: target))
+        check(abs(back - target) < 0.05, "dmix: fader round-trip \(target) dB -> \(back)")
+    }
+    // Zero param collisions across all 237 channels and 44 buses
+    var seen = Set<Param>()
+    for c in MixerModel.dmix.channels {
+        let mp = MixerModel.dmix.mute(c)
+        check(seen.insert(mp).inserted, "dmix: unique mute param for \(c.id)")
+        same(DMixMap.meaning(for: mp), .mute(c), "dmix: mute meaning \(c.id)")
+        if let lp = MixerModel.dmix.level(c) {
+            check(seen.insert(lp).inserted, "dmix: unique level param for \(c.id)")
+            same(DMixMap.meaning(for: lp), .level(c, nil), "dmix: level meaning \(c.id)")
+        }
+        if let pp = MixerModel.dmix.pan(c) {
+            check(seen.insert(pp).inserted, "dmix: unique pan param for \(c.id)")
+            same(DMixMap.meaning(for: pp), .pan(c, nil), "dmix: pan meaning \(c.id)")
+        }
+        for b in MixerModel.dmix.buses {
+            if let sp = MixerModel.dmix.level(c, to: b) {
+                check(seen.insert(sp).inserted, "dmix: unique send param \(c.id)->\(b.id)")
+                same(DMixMap.meaning(for: sp), .level(c, b), "dmix: send meaning \(c.id)->\(b.id)")
+            }
+            if let spp = MixerModel.dmix.pan(c, to: b) {
+                check(seen.insert(spp).inserted, "dmix: unique send pan param \(c.id)->\(b.id)")
+                same(DMixMap.meaning(for: spp), .pan(c, b), "dmix: send pan meaning \(c.id)->\(b.id)")
+            }
+        }
+    }
+    // Color mapping 0..11 -> X-Touch 0..7
+    same(DMixMap.colour(from: 0), 7, "dmix: color 0 -> white")
+    same(DMixMap.colour(from: 1), 1, "dmix: color 1 -> red")
+    same(DMixMap.colour(from: 2), 3, "dmix: color 2 -> yellow")
+    same(DMixMap.colour(from: 5), 2, "dmix: color 5 -> green")
+    same(DMixMap.colour(from: 6), 6, "dmix: color 6 -> cyan")
+    same(DMixMap.colour(from: 7), 4, "dmix: color 7 -> blue")
+    same(DMixMap.colour(from: 9), 5, "dmix: color 9 -> magenta")
+    // MixerControl round-trips (inverted bypass, negative gate depth, GEQ offset, shapes, Q)
+    same(DMixMap.encodeControl(.eq, 1), "0", "dmix: EQ ON -> bypass=0")
+    same(DMixMap.encodeControl(.eq, 0), "1", "dmix: EQ OFF -> bypass=1")
+    same(DMixMap.decodeControl(.eq, "0"), 1, "dmix: bypass=0 -> EQ ON")
+    same(DMixMap.decodeControl(.eq, "1"), 0, "dmix: bypass=1 -> EQ OFF")
+    same(DMixMap.encodeControl(.gateDepth, MixerControl.raw(dB: 40)), "-40.00", "dmix: gate depth negated")
+    same(DMixMap.decodeControl(.gateDepth, "-40"), MixerControl.raw(dB: 40), "dmix: gate depth decoded")
+    same(DMixMap.controlKey(.g31, on: .lr), "m.geq.peak.2", "dmix: GEQ band 0 -> peak.2")
+    same(DMixMap.controlKey(.g16k, on: .aux(1)), "a.0.geq.peak.29", "dmix: GEQ band 27 -> peak.29")
+    same(DMixMap.decodeControl(.lfShape, "lshelf"), 6, "dmix: lshelf -> 6")
+    same(DMixMap.encodeControl(.hfShape, 10), "lpf", "dmix: 10 -> lpf")
+    same(DMixMap.widthStep(forQ: DMixMap.q(forWidthStep: 12)), 12, "dmix: Q <-> width round-trip")
+    // VU meter scaling
+    let vu = MixerMeters(dmixVU: ["in.pre": Data([0, 128, 240]), "m.pre": Data([180, 200])])
+    check(vu?.db(.input(1), auxes: nil) == Levels.minusInfinity, "dmix: VU 0 is -inf")
+    check((vu?.db(.lr, auxes: nil) ?? -200) > -10, "dmix: VU stereo picks louder side")
+    // Backward-compatible Configuration (without dmix key)
+    let oldJSON = """
+    {"format":1,"mixer":"sq","midiChannel":1,
+     "sq":{"address":"10.0.0.1","readsNames":true,"showsMeters":true,"layout":{"layers":[],"buses":[]}},
+     "cq":{"address":"","readsNames":true,"showsMeters":true,"layout":{"layers":[],"buses":[]}}}
+    """
+    let decodedCfg = try? Configuration.read(Data(oldJSON.utf8))
+    check(decodedCfg != nil && decodedCfg?.setup(.dmix).address == "", "dmix: old config JSON decodes cleanly")
+    print("dmix offline: \(failures == before ? "ok" : "FAILED")")
+}
+
+if let i = CommandLine.arguments.firstIndex(of: "--dmix"), CommandLine.arguments.count > i + 3,
+   let vskpPort = UInt16(CommandLine.arguments[i + 1]), let wsPort = UInt16(CommandLine.arguments[i + 2]) {
+    let fifo = FileHandle(forWritingAtPath: CommandLine.arguments[i + 3])
+    func dmixCmd(_ s: String) { fifo?.write(Data((s + "\n").utf8)) }
+    func wait(_ s: TimeInterval, until done: () -> Bool = { false }) {
+        let end = Date().addingTimeInterval(s)
+        while Date() < end, !done() { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
+    }
+    let before = failures
+    let store = MemorySettings()
+    store.v = ["mixer": "dmix", "mixerAddress-dmix": "127.0.0.1"]
+    let b = Bridge(store)
+    b.dmixPort = vskpPort
+    b.dmixWebPort = wsPort
+    b.virtualSurfaceOpen = true
+    var metersSeen = 0
+    b.onMeterStep = { strip, step in if strip == 0 && step > 0 { metersSeen += 1 } }
+    b.start()
+    wait(3) { b.controller.mixerOnline && b.controller.mixerLabels["ip1"]?.name == "Vox" }
+    check(b.controller.mixerOnline, "dmix bridge: connected over VSKP")
+    same(b.controller.mixerLabels["ip1"]?.name, "Vox", "dmix bridge: read name from VSKP")
+    same(b.controller.mixerLabels["ip1"]?.colour, 1, "dmix bridge: mapped color 1 -> red")
+    wait(2) { b.controller.values[MixerModel.dmix.level(.input(1))!] != nil }
+    let ip1Level = b.controller.values[MixerModel.dmix.level(.input(1))!] ?? 0
+    check(abs(DMixFader.db(raw: ip1Level) - 0.0) < 0.05, "dmix bridge: read ip1 = 0 dB")
+    // Live update from mixer
+    dmixCmd("set i.0.mix -10")
+    wait(2) { abs(DMixFader.db(raw: b.controller.values[MixerModel.dmix.level(.input(1))!] ?? 0) + 10.0) < 0.1 }
+    check(abs(DMixFader.db(raw: b.controller.values[MixerModel.dmix.level(.input(1))!] ?? 0) + 10.0) < 0.1, "dmix bridge: live fader update")
+    // Surface -> mixer
+    b.controller.handle(.mute(0, true))
+    wait(1) { b.controller.values[MixerModel.dmix.mute(.input(1))] == 1 }
+    same(b.controller.values[MixerModel.dmix.mute(.input(1))], 1, "dmix bridge: mute sent")
+    b.controller.handle(.solo(0, true))
+    wait(1) { b.controller.solos.contains("ip1") }
+    check(b.controller.solos.contains("ip1"), "dmix bridge: solo ON")
+    // Stereo pair
+    dmixCmd("set i.1.linkedLR 2")
+    wait(1) { b.controller.rightHalves.contains(2) }
+    check(b.controller.rightHalves.contains(2), "dmix bridge: stereo link heard")
+    // Live VU meters over WebSocket
+    dmixCmd("vu 1 240")
+    wait(2) { metersSeen > 0 }
+    check(metersSeen > 0, "dmix bridge: live VU meter steps arrived")
+    // SELECT_CHANNEL sync from WebSocket
+    dmixCmd("select i.0")
+    wait(1) { b.controller.selected == .input(1) }
+    same(b.controller.selected, .input(1), "dmix bridge: SELECT_CHANNEL received")
+    // Open channel settings & change EQ
+    b.controller.handle(.knobPress(0, true))
+    wait(0.6)
+    check(b.controller.opened == .input(1), "dmix bridge: opened ip1 settings")
+    b.controller.handle(.knobPress(0, true))
+    b.stop()
+    print("dmix bridge: \(failures == before ? "ok" : "FAILED")")
     exit(failures == before ? 0 : 1)
 }
 

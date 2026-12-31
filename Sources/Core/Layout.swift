@@ -69,6 +69,8 @@ struct Layout: Codable, Equatable {
         case (.sq, false): return standardSQ8
         case (.cq, true): return standardCQ
         case (.cq, false): return standardCQ8
+        case (.dmix, true): return standardDMix
+        case (.dmix, false): return standardDMix8
         }
     }
 
@@ -101,10 +103,10 @@ struct Layout: Codable, Equatable {
         buses: (1...6).map { Bus.aux($0).id } + (1...2).map { Bus.fx($0).id },
         keepLROnStrip8: false)
 
-    /// The SQ's first five layers: every input in order, a stereo pair on one
+    /// The first five layers: inputs in order, a stereo pair on one
     /// strip. `rights` are the pairs' right halves.
-    private static func inputLayers(keepLR: Bool, without rights: Set<Int>) -> [Layer] {
-        let all = (1...48).filter { !rights.contains($0) }, n = keepLR ? 7 : 8
+    private static func inputLayers(keepLR: Bool, without rights: Set<Int>, count: Int = 48) -> [Layer] {
+        let all = (1...count).filter { !rights.contains($0) }, n = keepLR ? 7 : 8
         return (0..<5).map { i in
             let some = Array(all.dropFirst(i * n).prefix(n))
             guard let a = some.first, let z = some.last else { return keepLR ? seven("Custom", []) : eight("Custom", []) }
@@ -117,9 +119,10 @@ struct Layout: Codable, Equatable {
     /// input layers are dealt out again unless their strips were chosen by hand.
     /// Saved layouts are always the ones for no pairs.
     func dealt(from old: Set<Int>, to new: Set<Int>, on m: MixerModel) -> Layout {
-        guard m == .sq, old != new else { return self }
+        guard (m == .sq || m == .dmix), old != new else { return self }
+        let count = m == .dmix ? 128 : 48
         for keep in [keepLROnStrip8, !keepLROnStrip8] {
-            let a = Layout.inputLayers(keepLR: keep, without: old), b = Layout.inputLayers(keepLR: keep, without: new)
+            let a = Layout.inputLayers(keepLR: keep, without: old, count: count), b = Layout.inputLayers(keepLR: keep, without: new, count: count)
             guard layers.count >= a.count, zip(layers, a).allSatisfy({ $0.strips == $1.strips }) else { continue }
             var l = self
             for i in a.indices { l.layers[i] = Layer(name: layers[i].name == a[i].name ? b[i].name : layers[i].name, strips: b[i].strips) }
@@ -142,6 +145,24 @@ struct Layout: Codable, Equatable {
                                eight("FX returns", (1...8).map { .fxReturn($0) }),
                                eight("Aux masters", (1...8).map { .aux($0) }),
                                seven("DCAs & LR", (1...7).map { .dca($0) })],
+                      buses: (1...8).map { Bus.aux($0).id },
+                      keepLROnStrip8: false)
+    }()
+
+    private static let standardDMix: Layout = {
+        return Layout(layers: inputLayers(keepLR: true, without: [], count: 128) + [
+                               seven("FX returns", (1...7).map { .fxReturn($0) }),
+                               seven("Aux masters", (1...7).map { .aux($0) }),
+                               seven("VCAs", (1...7).map { .dca($0) })],
+                      buses: (1...8).map { Bus.aux($0).id },
+                      keepLROnStrip8: true)
+    }()
+
+    private static let standardDMix8: Layout = {
+        return Layout(layers: inputLayers(keepLR: false, without: [], count: 128) + [
+                               eight("FX returns", (1...8).map { .fxReturn($0) }),
+                               eight("Aux masters", (1...8).map { .aux($0) }),
+                               seven("VCAs & LR", (1...7).map { .dca($0) })],
                       buses: (1...8).map { Bus.aux($0).id },
                       keepLROnStrip8: false)
     }()
@@ -193,7 +214,13 @@ struct Layout: Codable, Equatable {
 
 enum LayoutStore {
     static var folder: URL { Platform.data }
-    static func file(_ m: MixerModel) -> URL { folder.appendingPathComponent(m == .sq ? "layout.json" : "layout-cq.json") }
+    static func file(_ m: MixerModel) -> URL {
+        switch m {
+        case .sq: return folder.appendingPathComponent("layout.json")
+        case .cq: return folder.appendingPathComponent("layout-cq.json")
+        case .dmix: return folder.appendingPathComponent("layout-dmix.json")
+        }
+    }
 
     static func load(_ m: MixerModel, from url: URL? = nil) throws -> Layout {
         let url = url ?? file(m)

@@ -32,10 +32,11 @@ enum MixerControl: String, CaseIterable {
     /// What a channel has; empty for one that can't be opened.
     static func list(for c: Channel, on m: MixerModel) -> [MixerControl] {
         switch (m, c) {
-        case (.sq, .input): return inputs
+        case (.sq, .input), (.dmix, .input): return inputs
         case (.sq, .aux), (.sq, .lr): return mixes
         case (.cq, .input): return cqInputs
         case (.cq, .aux), (.cq, .lr): return cqMixes
+        case (.dmix, .aux), (.dmix, .lr), (.dmix, .group), (.dmix, .matrix): return mixes
         default: return []
         }
     }
@@ -146,7 +147,11 @@ enum MixerControl: String, CaseIterable {
     }
     /// Nil if that mixer doesn't have it, or nobody knows where.
     func spot(for c: Channel, on m: MixerModel) -> Spot? {
-        m == .cq ? onCQ(c) : Spot(offset: facts.offset, code: facts.code, index: UInt8(band ?? 0))
+        switch m {
+        case .sq: return Spot(offset: facts.offset, code: facts.code, index: UInt8(band ?? 0))
+        case .cq: return onCQ(c)
+        case .dmix: return nil
+        }
     }
     var size: Int {
         switch kind {
@@ -211,6 +216,7 @@ enum MixerControl: String, CaseIterable {
     /// About 5958 per factor of ten, from 1 microsecond. Fits all eight ends
     /// above to within one.
     static func microseconds(_ raw: Int) -> Double { pow(10, (Double(raw) - 1.1) / 5957.75) }
+    static func raw(microseconds us: Double) -> Int { Int((5957.75 * log10(max(us, 1.0)) + 1.1).rounded()) }
 
     /// What ratio each step is. From other people's notes, not yet compared
     /// with a mixer's screen; steps they leave out are estimated in `ratio`.
@@ -223,6 +229,14 @@ enum MixerControl: String, CaseIterable {
         guard let a = ratios.keys.filter({ $0 < step }).max(), let b = ratios.keys.filter({ $0 > step }).min(),
               let low = ratios[a], let high = ratios[b] else { return (1, true) }
         return (low + (high - low) * Double(step - a) / Double(b - a), true)
+    }
+    static func ratioValue(forStep step: Int) -> Double {
+        if step >= 40 { return 20 }
+        return min(max(ratio(step).value, 1), 20)
+    }
+    static func ratioStep(forValue value: Double) -> Int {
+        let clamped = min(max(value, 1), 20)
+        return (0...38).min(by: { abs(ratio($0).value - clamped) < abs(ratio($1).value - clamped) }) ?? 0
     }
 
     /// EQ width in octaves, from step 1. Steps 1, 16 and 25 were read off

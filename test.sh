@@ -82,6 +82,16 @@ sleep 0.5
 "$CACHE/ms-tests" --find 52338 || exit 1
 kill $FIND 2>/dev/null || true
 if grep BAD "$CACHE/find.log"; then echo "FAIL: the search asked something else"; exit 1; fi
+PIPE="$CACHE/fake-dmix.in"; rm -f "$PIPE" "$CACHE/dmix.log"; mkfifo "$PIPE"
+python3 -I Tests/fake_dmix.py 52370 52371 --log "$CACHE/dmix.log" < "$PIPE" & DMIX=$!; FAKES+=($DMIX)
+exec 3> "$PIPE"
+sleep 0.5
+"$CACHE/ms-tests" --dmix 52370 52371 "$PIPE" || { exec 3>&-; kill $DMIX 2>/dev/null || true; exit 1; }
+MS_PROBE_DMIX_PORT=52370 MS_PROBE_DMIX_WEB_PORT=52371 "$APP" --dmix-probe 127.0.0.1 > "$CACHE/dmix-probe.txt" || { cat "$CACHE/dmix-probe.txt"; exec 3>&-; kill $DMIX 2>/dev/null || true; exit 1; }
+grep -q "Read-only probe OK." "$CACHE/dmix-probe.txt" || { cat "$CACHE/dmix-probe.txt"; exit 1; }
+exec 3>&-; kill $DMIX 2>/dev/null || true
+if grep -E "BAD" "$CACHE/dmix.log"; then echo "FAIL: the pretend dMix got something it doesn't know"; exit 1; fi
+echo "dmix: ok"
 python3 -I Tests/fake_sq_native.py 51326 --layer-key --log "$CACHE/native-bridge.log" & NATIVE=$!; FAKES+=($NATIVE)
 talk bridge-sq 51325 --bridge PIPE -- linear
 # The probe, on the real app: everything matches, then one thing doesn't.

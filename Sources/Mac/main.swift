@@ -221,7 +221,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                  : bridge.mixerAddress.isEmpty ? "\(bridge.mixer.name): no address set" : "\(bridge.mixer.name): not connected (\(bridge.mixerAddress))")
             if c.mixerOnline {
                 let scene = c.currentScene.map { " · Scene \($0)" } ?? ""
-                info("    \(c.law == .linear ? "Linear" : "Audio") taper\(bridge.faderLaw == nil ? " (automatic)" : "") · MIDI channel \(bridge.midiChannel)\(scene)")
+                if bridge.mixer == .dmix {
+                    info("    VSKP (TCP 1703)\(scene)")
+                } else {
+                    info("    \(c.law == .linear ? "Linear" : "Audio") taper\(bridge.faderLaw == nil ? " (automatic)" : "") · MIDI channel \(bridge.midiChannel)\(scene)")
+                }
             }
             let ext: String
             switch (bridge.extenderName, bridge.virtualSurfaceOpen) {

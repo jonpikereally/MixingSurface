@@ -24,6 +24,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     private let readNames = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let meters = NSButton(checkboxWithTitle: "", target: nil, action: nil), metersNote = NSTextField(labelWithString: "")
     private let softKeys = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let softKeysNote = NSTextField(labelWithString: "")
     private let presence = NSPopUpButton()
     private let needsTouch = NSButton(checkboxWithTitle: Bridge.needsTouchTitle, target: nil, action: nil)
     private let opensSurface = NSButton(checkboxWithTitle: Bridge.opensSurfaceTitle, target: nil, action: nil)
@@ -233,7 +234,9 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         stack.addArrangedSubview(metersNote)
         softKeys.target = self; softKeys.action = #selector(softKeysChanged)
         stack.addArrangedSubview(softKeys)
-        stack.addArrangedSubview(label(MixerModel.softKeysNote, small: true))
+        softKeysNote.stringValue = MixerModel.softKeysNote
+        makeSmall(softKeysNote)
+        stack.addArrangedSubview(softKeysNote)
         presence.addItems(withTitles: AppPresence.allCases.map(\.title))
         presence.target = self; presence.action = #selector(presenceChanged)
         stack.addArrangedSubview(NSStackView(views: [label("Show app in"), presence]))
@@ -273,6 +276,9 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         readNames.title = m.readNamesTitle
         namesNote.stringValue = m.readNamesNote
         channel.isEnabled = m.fixedMIDIChannel == nil
+        law.isEnabled = m.hasFaderLaw
+        softKeys.isHidden = m.softKeys == 0
+        softKeysNote.isHidden = m.softKeys == 0
     }
 
     private var shown: MixerModel?
@@ -295,7 +301,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         readNames.state = bridge.readsNames ? .on : .off
         needsTouch.state = bridge.needsTouch ? .on : .off
         meters.state = bridge.showsMeters ? .on : .off
-        meters.isEnabled = bridge.mixer == .sq || bridge.readsNames
+        meters.isEnabled = bridge.mixer != .cq || bridge.readsNames
         softKeys.state = bridge.layout.soloPressesSoftKeys ? .on : .off
         for (g, p) in jobPopups { p.selectItem(at: max(p.indexOfItem(withRepresentedObject: bridge.layout.job(g, on: bridge.mixer).rawValue), 0)) }
         refreshPages()
@@ -315,7 +321,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         address.isEnabled = open
         findButton.isEnabled = open
         channel.isEnabled = open && bridge.mixer.fixedMIDIChannel == nil
-        law.isEnabled = open
+        law.isEnabled = open && bridge.mixer.hasFaderLaw
         extender.isEnabled = open
         extenderAddress.isEnabled = open && bridge.extenderOnNetwork
         keepLR.isEnabled = open
@@ -341,8 +347,8 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         removePage.isEnabled = open && pages.count > 1
         standardPagesButton.isEnabled = open
         readNames.isEnabled = open
-        meters.isEnabled = open && (bridge.mixer == .sq || bridge.readsNames)
-        softKeys.isEnabled = open
+        meters.isEnabled = open && (bridge.mixer != .cq || bridge.readsNames)
+        softKeys.isEnabled = open && bridge.mixer.softKeys > 0
         resetButton.isEnabled = open
     }
     private func fit() {

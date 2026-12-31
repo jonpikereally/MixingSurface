@@ -72,27 +72,27 @@ codesign --force --sign - ~/Applications/MixingSurface.app 2>/dev/null \
 open ~/Applications/MixingSurface.app \
   || fail MS-603 "MixingSurface was installed but couldn't be opened. Open it from ~/Applications yourself."
 echo
-echo "Done! Look for \"SQ\" or \"CQ\" in your menu bar."
+echo "Done! Look for \"SQ\", \"CQ\" or \"dMix\" in your menu bar."
 INSTALL
 chmod +x "$DIST/MixingSurface/Install MixingSurface.command"
 
 cat > "$DIST/MixingSurface/README.txt" <<README
 MixingSurface v$VERSION — a Behringer X-Touch Extender as a fader surface for
-Allen & Heath SQ and CQ mixers (Apple silicon Mac, macOS 13+)
+Allen & Heath SQ/CQ and Violet Audio dMix 128 mixers (Apple silicon Mac, macOS 13+)
 https://github.com/jonpikereally/MixingSurface
 
 INSTALL
 1. Double-click "Install MixingSurface.command".
    If macOS blocks it: open System Settings > Privacy & Security, scroll down
    and click Open Anyway. (Before macOS 15: right-click it and choose Open.)
-2. Look for "SQ" or "CQ" in the menu bar.
+2. Look for "SQ", "CQ" or "dMix" in the menu bar.
 
 SET UP
 1. Hold SELECT on the Extender's channel 1 while switching it on. Set it to
    MC mode and the USB interface, then connect it to the Mac by USB. To use
    its Ethernet port instead, see the README on GitHub.
 2. Put the Mac on the same network as the mixer.
-3. In the app's menu, choose SQ, SQ-Rack or CQ under Format, then your mixer
+3. In the app's menu, choose SQ, SQ-Rack, CQ or Violet Audio dMix 128 under Format, then your mixer
    under Mixer. If it isn't listed, choose Enter Address. On an SQ, the MIDI channel
    in Settings must match too (Utility > General > MIDI).
 

@@ -181,7 +181,11 @@ enum ParamLookup {
     }
 
     static func find(_ p: Param, on m: MixerModel) -> Meaning? {
-        (m == .sq ? sqMap : cqMap)[p]
+        switch m {
+        case .sq: return sqMap[p]
+        case .cq: return cqMap[p]
+        case .dmix: return DMixMap.meaning(for: p)
+        }
     }
 
     static func label(_ c: Channel, on m: MixerModel, name: (Channel) -> String) -> String {
@@ -192,7 +196,8 @@ enum ParamLookup {
     static func describe(_ p: Param, value: Int?, on m: MixerModel, law: FaderLaw,
                          name: (Channel) -> String) -> (kind: ActivityEvent.Kind, text: String) {
         func db(_ raw: Int) -> String {
-            let t = Levels.text(db: Levels.db(raw: raw, law: law))
+            let d = m == .dmix ? DMixFader.db(raw: raw) : Levels.db(raw: raw, law: law)
+            let t = Levels.text(db: d)
             return t == "-inf" ? "-inf" : "\(t) dB"
         }
         switch find(p, on: m) {
@@ -212,7 +217,7 @@ enum ParamLookup {
             let who = label(c, on: m, name: name), bus = name(b.master)
             return (.pan, value.map { "\(who) → \(bus) pan → \(Pan.text($0, centre: m.panCentre))" } ?? "\(who) → \(bus) pan")
         case nil:
-            let code = String(format: "NRPN %02X %02X", p.msb, p.lsb)
+            let code = m == .dmix ? (DMixMap.vskpKey(for: p) ?? String(format: "DMix %X", p.number)) : String(format: "NRPN %02X %02X", p.msb, p.lsb)
             return (.raw, value.map { "\(code) = \($0)" } ?? code)
         }
     }

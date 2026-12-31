@@ -43,10 +43,11 @@ static let html = #"""
 
   <section id="mixer" aria-labelledby="mixer-h">
     <h2 id="mixer-h">Mixer</h2>
-    <div class="pair three" role="group" aria-label="Format">
+    <div class="pair four" role="group" aria-label="Format">
       <button id="sq" type="button">SQ</button>
       <button id="sqrack" type="button">SQ-Rack</button>
       <button id="cq" type="button">CQ</button>
+      <button id="dmix" type="button">dMix 128</button>
     </div>
     <div class="row tall">
       <label for="address">IP address</label>
@@ -99,8 +100,8 @@ static let html = #"""
     <p class="note" id="names-note"></p>
     <label class="switch"><input type="checkbox" id="meters"><span id="meters-t"></span></label>
     <p class="note" id="meters-note"></p>
-    <label class="switch"><input type="checkbox" id="soft-keys"><span id="soft-keys-t"></span></label>
-    <p class="note" id="soft-keys-note"></p>
+    <div id="soft-keys-row"><label class="switch"><input type="checkbox" id="soft-keys"><span id="soft-keys-t"></span></label>
+    <p class="note" id="soft-keys-note"></p></div>
   </section>
 
   <section id="tools" aria-labelledby="tools-h">
@@ -257,7 +258,8 @@ button:disabled, input:disabled, select:disabled { opacity: .5; cursor: default 
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px }
 a { color: var(--accent) }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px }
-.pair.three { grid-template-columns: 1fr 1fr 1fr }
+.pair.four { grid-template-columns: repeat(4, 1fr) }
+@media (max-width: 520px) { .pair.four { grid-template-columns: 1fr 1fr } }
 [aria-pressed=true] { border-color: var(--accent); background: #1d3a4f; font-weight: 600 }
 #found:not(:empty) { margin-bottom: 12px }
 #saved:not(:empty) { margin-bottom: 12px }
@@ -461,7 +463,7 @@ function show() {
   tick('show-lock', locked, s.words.showLock, s.words.showLockNote);
   $('show-lock-bar').classList.toggle('locked', locked);
 
-  for (const m of ['sq', 'sqrack', 'cq']) { $(m).setAttribute('aria-pressed', s.format === m); $(m).disabled = locked }
+  for (const m of ['sq', 'sqrack', 'cq', 'dmix']) { $(m).setAttribute('aria-pressed', s.format === m); $(m).disabled = locked }
   put('address', s.address);
   $('address').disabled = locked;
   $('connect').disabled = locked;
@@ -472,7 +474,7 @@ function show() {
   put('midi', String(s.midiChannel));
   $('midi').disabled = locked || s.midiChannelFixed;
   put('law', s.lawChoice);
-  $('law').disabled = locked;
+  $('law').disabled = locked || !s.hasFaderLaw;
   $('mixer-note').textContent = s.words.mixer;
 
   $('open').disabled = locked;
@@ -500,8 +502,9 @@ function show() {
   $('names').disabled = locked;
   tick('meters', s.showsMeters, s.words.meters, s.words.metersNote);
   $('meters').disabled = locked || !s.metersAllowed;
+  $('soft-keys-row').hidden = !s.hasSoftKeys;
   tick('soft-keys', s.softKeys, s.words.softKeys, s.words.softKeysNote);
-  $('soft-keys').disabled = locked;
+  $('soft-keys').disabled = locked || !s.hasSoftKeys;
 
   $('buttons-h').textContent = s.words.jobs;
   redo('jobs', [s.jobs.map(r => [r.key, r.title, r.standard]), s.jobChoices], () => s.jobs.map(r => el('div', { className: 'row' },
@@ -545,12 +548,16 @@ function show() {
 }
 
 function found() {
-  const mine = s.found.filter(f => f.mixer === s.mixer), others = s.found.length - mine.length, other = s.mixer === 'sq' ? 'CQ' : 'SQ';
+  const mine = s.found.filter(f => f.mixer === s.mixer), others = s.found.filter(f => f.mixer !== s.mixer);
+  const label = m => m === 'cq' ? 'CQ' : m === 'dmix' ? 'dMix 128' : 'SQ';
   const rows = mine.map(f => el('button', { type: 'button', 'aria-pressed': f.address === s.address, disabled: !!s.showLocked, onclick: () => use(f.address, f.name) },
     el('span', {}, f.name), el('span', {}, f.address)));
   if (s.searchProblem) rows.push(problem(s.searchProblem));
   else if (!s.searching && searched && !mine.length) rows.push(el('p', { className: 'note' }, `No ${s.mixerName} found on this network.`));
-  if (others) rows.push(el('p', { className: 'note' }, `${others === 1 ? 'A ' + other : others + ' ' + other + ' mixers'} also found: choose ${other} above.`));
+  if (others.length) {
+    const names = [...new Set(others.map(f => label(f.mixer)))].join(' / ');
+    rows.push(el('p', { className: 'note' }, `${others.length === 1 ? 'A ' + names : others.length + ' ' + names + ' mixers'} also found: choose ${names} above.`));
+  }
   return rows;
 }
 let searched = false;
@@ -690,7 +697,7 @@ $('file').onchange = async () => {
       ask({ what: 'openConfiguration', name, text, parts: ['layers'] });
       return;
     }
-    const mixer = parsed.mixer === 'cq' ? 'CQ' : parsed.mixer === 'sq' ? 'SQ' : '';
+    const mixer = parsed.mixer === 'cq' ? 'CQ' : parsed.mixer === 'dmix' ? 'dMix 128' : parsed.mixer === 'sq' ? 'SQ' : '';
     openPartsDialog({ kind: 'file', name, text, mixer });
     return;
   }
@@ -752,12 +759,13 @@ function choose(title, text, buttons) {
 
 // The controls
 
-for (const m of ['sq', 'sqrack', 'cq']) $(m).onclick = async () => {
+for (const m of ['sq', 'sqrack', 'cq', 'dmix']) $(m).onclick = async () => {
   leave();
   if (m === s.format) return;
-  const kind = m === 'cq' ? 'cq' : 'sq';       // SQ and SQ-Rack are the same mixer; only how SELECT works changes
+  const kind = m === 'cq' ? 'cq' : m === 'dmix' ? 'dmix' : 'sq';
+  const label = kind === 'dmix' ? 'dMix 128' : kind.toUpperCase();
   if (kind !== s.mixer) {
-    if (s.online && await choose(`Switch to ${kind.toUpperCase()}?`, `The Extender stops controlling the ${s.mixerName} now. The ${s.mixerName}'s mix stays as it is.`, ['Switch']) !== 0) return;
+    if (s.online && await choose(`Switch to ${label}?`, `The Extender stops controlling the ${s.mixerName} now. The ${s.mixerName}'s mix stays as it is.`, ['Switch']) !== 0) return;
     layer = 0;
   }
   await ask({ what: 'mixer', text: m });

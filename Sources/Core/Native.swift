@@ -142,10 +142,12 @@ extension MixerModel {
         switch self {
         case .sq: return NativeMap(size: 97376, blocks: 884, blockSize: 336, mute: 332, sends: 43520, sendSize: 300, mainLevel: 96, places: 0..<126)
         case .cq: return NativeMap(size: 42824, blocks: 0x180, blockSize: 280, mute: 279, sends: 0x4D9C, sendSize: 168, mainLevel: 48, places: 0..<0x44)
+        case .dmix: return NativeMap(size: 0, blocks: 0, blockSize: 0, mute: 0, sends: 0, sendSize: 0, mainLevel: 0, places: 0..<0)
         }
     }
     /// Where a channel lives, for the ones that are known.
     func place(_ c: Channel) -> Int? {
+        guard self != .dmix else { return nil }
         switch (self, c) {
         case (_, .input(let n)): return n - 1
         case (.sq, .fxReturn(let n)) where n <= 4: return 0x40 + n - 1
@@ -349,17 +351,49 @@ struct MixerSnapshot {
 ///   out left and right.
 struct MixerMeters {
     private let b: [UInt8], kind: UInt8, model: MixerModel
+    private let dmixVU: [String: Data]?
     private static let values: [MixerModel: [UInt8: Int]] = [.sq: [0x16: 584, 0x07: 708], .cq: [0x17: 380, 0x09: 404]]
 
     init?(_ packet: [UInt8], from m: MixerModel) {
         guard packet.count > 6, packet[0] == 0x7F, let n = Self.values[m]?[packet[1]], packet.count == 6 + n * 2,
               Int(packet[2]) | Int(packet[3]) << 8 == n * 2, packet[4] == 0, packet[5] == 0 else { return nil }
-        b = packet; kind = packet[1]; model = m
+        b = packet; kind = packet[1]; model = m; dmixVU = nil
+    }
+
+    init?(dmixVU: [String: Data]) {
+        guard !dmixVU.isEmpty else { return nil }
+        b = []; kind = 0; model = .dmix; self.dmixVU = dmixVU
+    }
+
+    /// Converts a dMix 128 VU byte (0...255) to the MCU meter dB scale (0 dB = -18 dBFS).
+    static func dmixDB(_ byte: UInt8) -> Double {
+        byte == 0 ? Levels.minusInfinity : (Double(byte) * 0.004167508166392142 - 1.0) * 80.0 + 18.0
     }
 
     /// Nil when this packet doesn't carry that channel. `auxes` is how many the
     /// mixer is set up to have; without it there's no telling where they start.
     func db(_ c: Channel, auxes: Int?) -> Double? {
+        if model == .dmix, let vu = dmixVU {
+            func mono(_ key: String, _ index: Int) -> Double? {
+                guard let d = vu[key], index >= 0, index < d.count else { return nil }
+                return Self.dmixDB(d[d.startIndex + index])
+            }
+            func stereo(_ key: String, _ index: Int) -> Double? {
+                guard let d = vu[key], index >= 0, index * 2 + 1 < d.count else { return nil }
+                let l = d[d.startIndex + index * 2], r = d[d.startIndex + index * 2 + 1]
+                return Self.dmixDB(max(l, r))
+            }
+            switch c {
+            case .input(let n) where (1...128).contains(n): return mono("in.pre", n - 1)
+            case .aux(let n) where (1...32).contains(n): return mono("aux.pre", n - 1)
+            case .group(let n) where (1...12).contains(n): return stereo("sub.pre", n - 1)
+            case .fxSend(let n) where (1...12).contains(n): return stereo("fx.pre", n - 1)
+            case .fxReturn(let n) where (1...12).contains(n): return stereo("fxr.pre", n - 1)
+            case .matrix(let n) where (1...16).contains(n): return mono("mtx.pre", n - 1)
+            case .lr: return stereo("m.pre", 0)
+            default: return nil
+            }
+        }
         func louder(_ i: Int) -> Double { max(value(i), value(i + 1)) }
         if model == .cq {
             func pair(_ n: Int) -> Double { max(value(n * 3), value(n * 3 + 3)) }
