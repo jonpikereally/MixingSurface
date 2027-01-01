@@ -36,10 +36,11 @@ enum ErrorCode: String, CaseIterable {
     case extenderSendFailed = "MS-303"
     case extenderBadAddress = "MS-304"
     case extenderNoAnswer = "MS-305"
-    // 4xx — the Raspberry Pi's settings page
+    // 4xx — the Raspberry Pi's settings page & Personal Mix
     case pageNotStarted = "MS-401"
     case changeRefused = "MS-402"
     case pageNoAnswer = "MS-403"
+    case pinRequired = "MS-404"
     // 5xx — saved data
     case layoutUnreadable = "MS-501"
     case layoutNotSaved = "MS-502"
@@ -47,6 +48,8 @@ enum ErrorCode: String, CaseIterable {
     case settingsNotSaved = "MS-504"
     case configurationNotSaved = "MS-505"
     case configurationUnreadable = "MS-506"
+    case personalMixNotSaved = "MS-507"
+    case personalMixUnreadable = "MS-508"
     // 6xx — the installer script (release.sh)
     // 9xx — anything else
     case unexpected = "MS-999"
@@ -90,12 +93,15 @@ enum ErrorCode: String, CaseIterable {
         case .pageNotStarted: return "The settings page couldn't start."
         case .changeRefused: return "That change wasn't made."
         case .pageNoAnswer: return "The settings page can't reach the Raspberry Pi."
+        case .pinRequired: return "A PIN is required, or the PIN wasn't right."
         case .layoutUnreadable: return "The saved layout couldn't be read, so the standard layout is in use."
         case .layoutNotSaved: return "The layout couldn't be saved."
         case .settingsUnreadable: return "The saved settings couldn't be read, so MixingSurface started without them."
         case .settingsNotSaved: return "The settings couldn't be saved."
         case .configurationNotSaved: return "The configuration couldn't be saved or deleted."
         case .configurationUnreadable: return "The configuration couldn't be loaded, so nothing was changed."
+        case .personalMixNotSaved: return "Personal Mix settings couldn't be saved."
+        case .personalMixUnreadable: return "Saved Personal Mix settings couldn't be read, so defaults are in use."
         case .unexpected: return "Something unexpected went wrong."
         }
     }
@@ -127,12 +133,15 @@ enum ErrorCode: String, CaseIterable {
         case .pageNotStarted: return "Raspberry Pi only. The faders still work. Another program is probably using the page's port: restart the Raspberry Pi. MixingSurface tries again every 30 seconds."
         case .changeRefused: return "Raspberry Pi only. The settings page was out of date, Show Lock is on, or another device changed the mixer at the same time. The page has been brought up to date, so try again."
         case .pageNoAnswer: return "Raspberry Pi only. The faders may still work. Check that this phone or computer is on the Raspberry Pi's network, and that the Raspberry Pi is on. The page keeps trying."
+        case .pinRequired: return "Enter the PIN set by the engineer, or ask them to check or clear it in Personal Mix settings."
         case .layoutUnreadable: return "The old file was kept, with “unreadable” in its name, in ~/Library/Application Support/MixingSurface. Set the layout up again in Settings…, or send that file to whoever helps you."
         case .layoutNotSaved: return "Check that the disk isn't full and that ~/Library/Application Support is writable, then change something in Settings… to save again."
         case .settingsUnreadable: return "Raspberry Pi only. The old file was kept, with “unreadable” in its name, beside the new one. Choose the mixer again."
         case .settingsNotSaved: return "Raspberry Pi only. Check that the memory card isn't full or write-protected, then change the setting again."
         case .configurationNotSaved: return "What's set now is still in use. Check that the disk isn't full or write-protected, then try again."
         case .configurationUnreadable: return "The file may be damaged, not a MixingSurface configuration, or made by a newer version. Update MixingSurface and try again, or choose another one."
+        case .personalMixNotSaved: return "Check that the disk or memory card isn't full or write-protected, then try again."
+        case .personalMixUnreadable: return "The old file was kept, with “unreadable” in its name. Set up your Personal Mix options again."
         case .unexpected: return "Quit and reopen MixingSurface. If it keeps happening, copy the details and ask for help."
         }
     }

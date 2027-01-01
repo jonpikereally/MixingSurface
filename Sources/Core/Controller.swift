@@ -367,10 +367,40 @@ final class Controller {
     func name(_ c: Channel) -> String { layout.typedName(c) ?? mixerLabels[c.id]?.name.nonEmpty ?? model.defaultName(c) }
     func colour(_ c: Channel) -> Int { layout.pickedColour(c) ?? mixerLabels[c.id]?.colour ?? 7 }
 
+    var surfaceModel: SurfaceModel = .xTouchExtender {
+        didSet {
+            guard surfaceModel != oldValue else { return }
+            painter.model = surfaceModel
+            painter.forget()
+            tellTouch()
+            if mixerOnline {
+                toAsk = visible
+                onWatchChange?(visible, visibleOpenableChannels)
+            }
+            paint()
+        }
+    }
+    private var masterTouched = false
+    private var masterMustLift = false
+    private var masterSeat: Int?
+    private var masterMotorUntil: TimeInterval = -TimeInterval.infinity
+    private var masterSnapBack: TimeInterval?
+    private var masterLoose: TimeInterval?
+
+    /// Dedicated 9th Master fader target (Master LR, or the active sends bus master).
+    var masterTarget: Target? {
+        guard surfaceModel.hasMasterFader else { return nil }
+        let ch: Channel = bus?.master ?? .lr
+        guard let level = model.level(ch, to: nil) else { return nil }
+        return Target(channel: ch, level: level, mute: model.mute(ch), pan: nil)
+    }
+
     private var visible: [Param] {
         let t = (0..<MCU.strips).compactMap(target)
+        var extra: [Param] = []
+        if let mt = masterTarget { extra.append(mt.level); extra.append(mt.mute) }
         var seen = Set<Param>()
-        return (t.map(\.level) + t.map(\.mute) + t.compactMap(\.pan)).filter { seen.insert($0).inserted }
+        return (t.map(\.level) + t.map(\.mute) + t.compactMap(\.pan) + extra).filter { seen.insert($0).inserted }
     }
 
     private var visibleOpenableChannels: [Channel] {
@@ -580,15 +610,23 @@ final class Controller {
             for i in 0..<MCU.strips where touched[i] && !mustLift[i] {
                 if let p = target(i)?.level, held[p] != nil { held[p] = t + Self.holdFor }
             }
+            if masterTouched && !masterMustLift, let p = masterTarget?.level, held[p] != nil {
+                held[p] = t + Self.holdFor
+            }
             let done = held.filter { $0.value <= t }.map(\.key)
             for p in done { held[p] = nil }
             if !done.isEmpty { toAsk = done.sorted() + toAsk.filter { !done.contains($0) } }
             if t >= nextRefresh, toAsk.isEmpty { askVisible() } else { askSome() }
         }
         for (i, last) in loose where t - last >= Self.looseRest { handle(.touch(i, false)) }
+        if let last = masterLoose, t - last >= Self.looseRest { handle(.masterTouch(false)) }
         for (i, when) in snapBack where when <= t {
             snapBack[i] = nil
             if !touched[i] { painter.moved(i, to: nil); repaint = true }
+        }
+        if let when = masterSnapBack, when <= t {
+            masterSnapBack = nil
+            if !masterTouched { painter.movedMaster(to: nil); repaint = true }
         }
         for (i, when) in knobDown where t - when >= Self.holdTime {
             knobDown[i] = nil; repaint = true
@@ -632,23 +670,28 @@ final class Controller {
     func surfaceConnected() {
         surfaceOnline = true
         surfaceParser.reset()
+        painter.model = surfaceModel
         painter.forget()
         touched = Array(repeating: false, count: MCU.strips)
-        mustLift = touched; loose = [:]
+        mustLift = touched; loose = [:]; snapBack = [:]
+        masterTouched = false; masterMustLift = false; masterLoose = nil; masterSnapBack = nil; masterSeat = nil
+        masterMotorUntil = now() + 2
         seat = Array(repeating: nil, count: MCU.strips)
         motorUntil = Array(repeating: now() + 2, count: MCU.strips)     // it may still be finding its feet
         tellTouch()
         paint(); onChange()
     }
 
-    /// Whether the Extender should send the moves of a fader it feels no finger on. Turned
+    /// Whether the surface should send the moves of a fader it feels no finger on. Turned
     /// on, it answers with where each fader is, and that isn't a move.
     private func tellTouch() {
         guard surfaceOnline else { return }
-        let msg = MCU.touchless(!needsTouch)
+        guard surfaceModel == .xTouchExtender || !needsTouch else { return }
+        let msg = MCU.touchless(!needsTouch, model: surfaceModel)
         toSurface(msg, "touchless")
         activity?.record(.tx, .extender, .control, ParamLookup.describeSurfaceOut(key: "touchless", bytes: msg), bytes: msg, advanced: true)
         for i in 0..<MCU.strips { motorUntil[i] = max(motorUntil[i], now() + Self.motorTime) }
+        if surfaceModel.hasMasterFader { masterMotorUntil = max(masterMotorUntil, now() + Self.motorTime) }
     }
 
     func surfaceDisconnected() {
@@ -657,21 +700,24 @@ final class Controller {
         opened = nil; knobDown = [:]; downAt = [:]; asking = nil; recDown = []
         touched = Array(repeating: false, count: MCU.strips)
         mustLift = touched; loose = [:]
+        masterTouched = false; masterMustLift = false; masterLoose = nil; masterSnapBack = nil
         onChange()
     }
 
     func surfaceSent(_ bytes: [UInt8]) {
         surfaceParser.feed(bytes) { m in
-            if let e = MCU.decode(m) {
+            if let e = MCU.decode(m, model: surfaceModel) {
                 if let a = activity {
-                    let strip: Int = {
+                    let strip: Int? = {
                         switch e {
                         case .touch(let i, _), .fader(let i, _), .knob(let i, _), .knobPress(let i, _),
                              .rec(let i, _), .solo(let i, _), .mute(let i, _), .select(let i, _): return i
+                        case .masterTouch, .masterFader, .bank, .channelStep: return nil
                         }
                     }()
-                    let who = target(strip).map { name($0.channel) }
-                    let d = ParamLookup.describeSurface(e, stripName: who, touched: touched[strip])
+                    let who = strip.flatMap { target($0) }.map { name($0.channel) }
+                    let isTouched = strip.map { touched[$0] } ?? masterTouched
+                    let d = ParamLookup.describeSurface(e, stripName: who, touched: isTouched)
                     if !mixerOnline {
                         if case .fader(let i, _) = e {
                             let t = now()
@@ -707,6 +753,24 @@ final class Controller {
             if !down { paint(); snapBack[i] = now() + 0.5 }
         case .fader(let i, let position):
             moved(i, position)
+        case .masterTouch(let down):
+            masterLoose = nil
+            masterTouched = down
+            masterMustLift = false
+            if !down { paint(); masterSnapBack = now() + 0.5 }
+        case .masterFader(let position):
+            movedMaster(position)
+        case .bank(let dir):
+            guard !layers.isEmpty else { return }
+            let next = min(max(layer + dir, 0), layers.count - 1)
+            if next != layer { show(layer: next) }
+        case .channelStep(let dir):
+            if opened != nil {
+                turnPage(dir)
+            } else if !layers.isEmpty {
+                let next = min(max(layer + dir, 0), layers.count - 1)
+                if next != layer { show(layer: next) }
+            }
         case .mute(let i, let down):
             guard down, mixerOnline else { return }
             guard spilled == nil else { say("MUTE does nothing while sends are spilled"); return paint() }
@@ -1142,7 +1206,36 @@ final class Controller {
         paint(); onChange()
     }
 
-    private func liftTouched() { for i in 0..<MCU.strips where touched[i] { mustLift[i] = true } }
+    private func movedMaster(_ position: Int) {
+        let t = now()
+        masterSeat = position
+        if masterLoose != nil { masterLoose = t }
+        else if !masterTouched {
+            let want = masterTarget.flatMap { values[$0.level] }.map { levelPosition($0) }
+            let off = want.map { abs($0 - position) } ?? 0
+            if needsTouch || !mixerOnline || t < masterMotorUntil || off <= Self.looseStart {
+                masterSnapBack = off > 200 ? t + 0.5 : nil
+                if t < masterMotorUntil { masterMotorUntil = max(masterMotorUntil, t + Self.fightRest) }
+                if want == nil { painter.movedMaster(to: nil) }
+                return
+            }
+            masterLoose = t; masterTouched = true; masterMustLift = false
+        }
+        painter.movedMaster(to: position)
+        guard mixerOnline, !masterMustLift, let p = masterTarget?.level, let old = values[p] else {
+            if !masterTouched { masterSnapBack = now() + 0.5 }
+            return
+        }
+        let v = levelRaw(position: position)
+        guard v != old else { return }
+        set(p, v)
+        paint()
+    }
+
+    private func liftTouched() {
+        for i in 0..<MCU.strips where touched[i] { mustLift[i] = true }
+        if masterTouched { masterMustLift = true }
+    }
 
     /// Longer ones stay longer, up to about 3 seconds for all 8 displays.
     private func say(_ text: String) { flash = (text, now() + max(1.2, 0.35 * Double(Self.cells(text).count))) }
@@ -1237,9 +1330,18 @@ final class Controller {
     func paint() {
         guard surfaceOnline else { return }
         let v = views()
-        for (key, bytes) in painter.paint(v, touched: touched) {
+        let masterPos = mixerOnline ? masterTarget.flatMap { values[$0.level] }.map(levelPosition) : nil
+        let assign: String? = surfaceModel.hasMasterFader
+            ? String((followsMixer ? layerHead(layer) : "L\(layer + 1)").prefix(2))
+            : nil
+        for (key, bytes) in painter.paint(v, touched: touched, masterFader: masterPos, masterTouched: masterTouched, assignment: assign) {
             toSurface(bytes, key)
             activity?.record(.tx, .extender, .raw, ParamLookup.describeSurfaceOut(key: key, bytes: bytes), bytes: bytes, advanced: true)
+            if key == "fm", let mf = masterPos {
+                if masterSeat.map({ abs($0 - mf) > 200 }) ?? true { masterMotorUntil = max(masterMotorUntil, now() + Self.motorTime) }
+                masterSeat = mf
+                continue
+            }
             guard key.first == "f", let i = Int(key.dropFirst()), v.indices.contains(i), let f = v[i].fader else { continue }
             if seat[i].map({ abs($0 - f) > 200 }) ?? true { motorUntil[i] = max(motorUntil[i], now() + Self.motorTime) }
             seat[i] = f
@@ -1251,9 +1353,12 @@ final class Controller {
     func repaintAll() { painter.forget(); tellTouch(); paint() }
 
     /// Dark strips and buttons and faders that need a touch again, for when the app quits. Motors stay put.
-    static func blank() -> [[UInt8]] {
+    static func blank(model: SurfaceModel = .xTouchExtender) -> [[UInt8]] {
         var p = SurfacePainter()
-        return p.paint(Array(repeating: StripView(), count: MCU.strips),
-                       touched: Array(repeating: false, count: MCU.strips)).map(\.bytes) + [MCU.touchless(false)]
+        p.model = model
+        var msgs = p.paint(Array(repeating: StripView(), count: MCU.strips),
+                           touched: Array(repeating: false, count: MCU.strips)).map(\.bytes)
+        if model == .xTouchExtender { msgs.append(MCU.touchless(false, model: model)) }
+        return msgs
     }
 }

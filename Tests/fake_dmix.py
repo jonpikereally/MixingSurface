@@ -59,6 +59,7 @@ for i in range(128):
     store[f"i.{i}.linkedLR"] = "0"
     for a in range(8):
         store[f"i.{i}.aux.{a}.value"] = "-200"
+        store[f"i.{i}.aux.{a}.mute"] = "0"
         store[f"i.{i}.aux.{a}.pan"] = "0.5"
 store["i.0.mix"] = "0"
 store["i.0.eq.hp.bypass"] = "1"
@@ -92,6 +93,19 @@ for p, n in [("a", 32), ("s", 12), ("r", 12), ("f", 12), ("x", 16), ("v", 24)]:
         store[f"{p}.{i}.solo"] = "0"
         store[f"{p}.{i}.name"] = ""
         store[f"{p}.{i}.color"] = "0"
+for i in range(32):
+    store[f"a.{i}.linkedLR"] = "0"
+store["a.0.linkedLR"] = "1"
+store["a.1.linkedLR"] = "2"
+store["a.0.name"] = "IEM 1"
+store["a.1.name"] = "IEM 1"
+store["a.2.name"] = "Wedge 1"
+for p in ("s", "r"):
+    for i in range(12):
+        for a in range(8):
+            store[f"{p}.{i}.aux.{a}.value"] = "-200"
+            store[f"{p}.{i}.aux.{a}.mute"] = "0"
+            store[f"{p}.{i}.aux.{a}.pan"] = "0.5"
 for i in range(31):
     store[f"a.0.geq.peak.{i}"] = "0"
     store[f"m.geq.peak.{i}"] = "0"

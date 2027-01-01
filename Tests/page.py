@@ -38,6 +38,11 @@ for _ in range(50):                                             # it has just st
     if state["online"] and any(c.get("mixerName") for c in state["channels"]): break
     time.sleep(0.2)
 check(state["online"] and state["mixer"] == "sq" and state["address"] == "127.0.0.1", "the state says what's connected")
+check(state["make"] == "allen_heath" and [m["id"] for m in state["makes"]] == ["allen_heath", "violet_audio"], "the state exposes Make -> Profile choices")
+check(state["surfaceModel"] == "xtouch_ext" and [x["id"] for x in state["surfaceModels"]] == ["xtouch_ext", "icon_p1m"], "the state exposes control surface models")
+s_p1m = change("surfaceModel", text="icon_p1m")
+check(s_p1m["surfaceModel"] == "icon_p1m" and "refused" not in s_p1m, "surfaceModel switches to icon_p1m")
+change("surfaceModel", text="xtouch_ext")
 # On a Raspberry Pi with the app installed, that one may be using a real Extender: MS-303, resource busy.
 check([p["code"] for p in state["problems"] if "Resource busy" not in p["details"]] == ["MS-302"], f"and what's wrong: {state['problems']}")
 check(next(c for c in state["channels"] if c["id"] == "ip1")["mixerName"] == "Vox", "the mixer's names are in it")

@@ -68,7 +68,10 @@ final class FileSettings: SettingsStore {
                 guard v == "on" || v == "off" else { return "\(k) is on or off" }
                 new.append((own(k), v == "on"))
             case "extenderPort": new.append((k, v.isEmpty ? nil : v))
-            default: return "There's no setting called \(k). There are mixer, mixerAddress, midiChannel, faderLaw, readsNames, showsMeters, needsTouch, showLocked and extenderPort."
+            case "surfaceModel":
+                guard SurfaceModel(rawValue: v) != nil else { return "surfaceModel is xtouch_ext or icon_p1m" }
+                new.append((k, v))
+            default: return "There's no setting called \(k). There are mixer, mixerAddress, midiChannel, faderLaw, readsNames, showsMeters, needsTouch, showLocked, surfaceModel and extenderPort."
             }
         }
         set(Dictionary(new) { $1 })               // the last one counts if it's there twice

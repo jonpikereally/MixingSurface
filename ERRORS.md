@@ -38,12 +38,15 @@ Every error the app, its installer or its updater shows has a code. Codes are ne
 | MS-401 | The settings page couldn't start. | Raspberry Pi only. The faders still work. Another program is probably using the page's port: restart the Raspberry Pi. MixingSurface tries again every 30 seconds. |
 | MS-402 | That change wasn't made. | Raspberry Pi only. The settings page was out of date, Show Lock is on, or another device changed the mixer at the same time. The page has been brought up to date, so try again. |
 | MS-403 | The settings page can't reach the Raspberry Pi. | Raspberry Pi only. The faders may still work. Check that this phone or computer is on the Raspberry Pi's network, and that the Raspberry Pi is on. The page keeps trying. |
+| MS-404 | A PIN is required, or the PIN wasn't right. | Enter the PIN set by the engineer, or ask them to check or clear it in Personal Mix settings. |
 | MS-501 | The saved layout couldn't be read, so the standard layout is in use. | The old file was kept, with “unreadable” in its name, in ~/Library/Application Support/MixingSurface. Set the layout up again in Settings…, or send that file to whoever helps you. |
 | MS-502 | The layout couldn't be saved. | Check that the disk isn't full and that ~/Library/Application Support is writable, then change something in Settings… to save again. |
 | MS-503 | The saved settings couldn't be read, so MixingSurface started without them. | Raspberry Pi only. The old file was kept, with “unreadable” in its name, beside the new one. Choose the mixer again. |
 | MS-504 | The settings couldn't be saved. | Raspberry Pi only. Check that the memory card isn't full or write-protected, then change the setting again. |
 | MS-505 | The configuration couldn't be saved or deleted. | What's set now is still in use. Check that the disk isn't full or write-protected, then try again. |
 | MS-506 | The configuration couldn't be loaded, so nothing was changed. | The file may be damaged, not a MixingSurface configuration, or made by a newer version. Update MixingSurface and try again, or choose another one. |
+| MS-507 | Personal Mix settings couldn't be saved. | Check that the disk or memory card isn't full or write-protected, then try again. |
+| MS-508 | Saved Personal Mix settings couldn't be read, so defaults are in use. | The old file was kept, with “unreadable” in its name. Set up your Personal Mix options again. |
 | MS-999 | Something unexpected went wrong. | Quit and reopen MixingSurface. If it keeps happening, copy the details and ask for help. |
 | MS-601 | The installer couldn't copy the app into ~/Applications. | Check ~/Applications exists and isn't locked, then run the installer again. |
 | MS-602 | The installer couldn't sign the app for this Mac. | Run the installer again; if it repeats, run `xattr -cr ~/Applications/MixingSurface.app` first. |

@@ -11,13 +11,46 @@ import Foundation
 /// or layer keys, so the app may move its layer to select a channel
 /// (`Controller.sqIsRack`). Both speak the same, and nothing either says tells
 /// them apart (PROTOCOL.md), so the setup says which.
+enum MixerMake: String, CaseIterable, Encodable {
+    case allenHeath = "allen_heath"
+    case violetAudio = "violet_audio"
+
+    var title: String {
+        switch self {
+        case .allenHeath: return "Allen & Heath"
+        case .violetAudio: return "Violet Audio"
+        }
+    }
+
+    var formats: [MixerFormat] {
+        switch self {
+        case .allenHeath: return [.sq, .sqRack, .cq]
+        case .violetAudio: return [.dmix]
+        }
+    }
+}
+
 enum MixerFormat: String, CaseIterable {
     case sq, sqRack = "sqrack", cq, dmix
+    var make: MixerMake {
+        switch self {
+        case .dmix: return .violetAudio
+        case .sq, .sqRack, .cq: return .allenHeath
+        }
+    }
     var model: MixerModel {
         switch self {
         case .sq, .sqRack: return .sq
         case .cq: return .cq
         case .dmix: return .dmix
+        }
+    }
+    var shortTitle: String {
+        switch self {
+        case .sq: return "SQ"
+        case .sqRack: return "SQ-Rack"
+        case .cq: return "CQ"
+        case .dmix: return "dMix 128"
         }
     }
     var title: String {

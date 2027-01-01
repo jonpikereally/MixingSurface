@@ -8,6 +8,7 @@ final class Bridge {
     let dmix = DMixLink()
     let surface = SurfaceMIDI(), network = NetworkExtender()
     let activity = ActivityLog()
+    lazy var personalMix = PersonalMix(self)
     var onChange: () -> Void = {}
     var onSurfacePaint: ([StripView]) -> Void = { _ in }
     var onMeterStep: (Int, Int) -> Void = { _, _ in }
@@ -100,6 +101,19 @@ final class Bridge {
     var faderLaw: FaderLaw? {
         get { settings.string(forKey: key("faderLaw")).flatMap(FaderLaw.init(rawValue:)) }
         set { settings.set(newValue?.rawValue, forKey: key("faderLaw")); controller.lawChoice = newValue }
+    }
+    var surfaceModel: SurfaceModel {
+        get { settings.string(forKey: "surfaceModel").flatMap(SurfaceModel.init(rawValue:)) ?? .xTouchExtender }
+        set {
+            guard newValue != surfaceModel else { return }
+            settings.set(newValue.rawValue, forKey: "surfaceModel")
+            surface.surfaceModel = newValue
+            controller.surfaceModel = newValue
+            if !newValue.supportsNetwork && extenderOnNetwork {
+                extenderOnNetwork = false
+            }
+            onChange()
+        }
     }
     var extenderPort: String? {
         get { settings.string(forKey: "extenderPort") }
@@ -475,7 +489,10 @@ final class Bridge {
             for c in [ErrorCode.mixerUnreachable, .offNetwork, .localNetworkDenied, .badAddress, .noAddress] { self.clear(c) }
             self.dmixLastPing = self.clock
             self.dmix.readsNames = self.readsNames
+            self.dmix.personalMixEnabled = self.personalMix.isActive
+            self.dmix.activeAuxes = self.personalMix.subscribedAuxes
             self.controller.mixerConnected()
+            self.personalMix.mixerConnectedChanged(true)
             self.syncDMixMeters()
         }
         dmix.onDown = { [weak self] in
@@ -483,13 +500,21 @@ final class Bridge {
             ErrorReporter.note("dMix disconnected")
             self.activity.record(.sys, .bridge, .status, "dMix disconnected")
             self.controller.mixerDisconnected()
+            self.personalMix.mixerConnectedChanged(false)
         }
         dmix.onReply = { [weak self] in self?.controller.dmixHeartbeat() }
         dmix.onParam = { [weak self] p, v, raw in self?.controller.paramHeard(p, v, rawBytes: raw) }
         dmix.onLabel = { [weak self] id, label in
-            guard let self, self.readsNames else { return }
-            if self.controller.mixerLabels[id] != label { self.controller.mixerLabels[id] = label; self.onChange() }
+            guard let self else { return }
+            self.personalMix.labelHeard(id, label)
+            if self.readsNames, self.controller.mixerLabels[id] != label { self.controller.mixerLabels[id] = label; self.onChange() }
         }
+        dmix.onAuxLink = { [weak self] idx, mode in self?.personalMix.auxLinkHeard(idx, mode) }
+        dmix.onAuxMaster = { [weak self] idx, db in self?.personalMix.auxMasterHeard(idx, db) }
+        dmix.onAuxMute = { [weak self] idx, muted in self?.personalMix.auxMuteHeard(idx, muted) }
+        dmix.onAuxSendLevel = { [weak self] ch, idx, db in self?.personalMix.auxSendLevelHeard(ch, idx, db) }
+        dmix.onAuxSendMute = { [weak self] ch, idx, muted in self?.personalMix.auxSendMuteHeard(ch, idx, muted) }
+        dmix.onAuxSendPan = { [weak self] ch, idx, pan in self?.personalMix.auxSendPanHeard(ch, idx, pan) }
         dmix.onSolo = { [weak self] c, on in
             guard let self else { return }
             self.activity.record(.rx, .mixer, .button, "\(ParamLookup.label(c, on: .dmix, name: self.controller.name)) solo \(on ? "ON" : "OFF")")
@@ -498,6 +523,7 @@ final class Bridge {
         dmix.onSetting = { [weak self] s, c, v in self?.controller.settingHeard(s, c, v) }
         dmix.onPairs = { [weak self] rights in
             guard let self else { return }
+            self.personalMix.inputPairsHeard(rights)
             self.aroundLayersMove { self.controller.pairsHeard(rights) }
         }
         dmix.onScene = { [weak self] name in
@@ -513,6 +539,8 @@ final class Bridge {
         network.onBytes = { [weak self] in self?.controller.surfaceSent($0) }
         network.onConnectionChange = { [weak self] in if let self, self.extenderOnNetwork { self.surfaceChanged() } }
         surface.exactName = extenderPort
+        surface.surfaceModel = surfaceModel
+        controller.surfaceModel = surfaceModel
         surfaceMissingSince = clock
         do { try surface.start() } catch { report(AppError(wrapping: error, as: .midiFailed)) }
         joinNetwork()
@@ -533,14 +561,15 @@ final class Bridge {
         controller.sqIsRack = mixer == .sq && sqRack
     }
 
-    private func syncDMixMeters() {
-        let want = mixer == .dmix && !mixerPaused && !mixerAddress.isEmpty && controller.surfaceOnline
+    func syncDMixMeters() {
+        let want = mixer == .dmix && !mixerPaused && !mixerAddress.isEmpty && (controller.surfaceOnline || personalMix.isActive)
         if want {
             if dmixMeters == nil {
                 let m = DMixMetersLink()
                 m.onMeter = { [weak self] meters in
-                    guard let self, self.showsMeters else { return }
-                    self.controller.metersHeard(meters)
+                    guard let self else { return }
+                    self.personalMix.metersHeard(meters)
+                    if self.showsMeters { self.controller.metersHeard(meters) }
                 }
                 m.onSelected = { [weak self] c in
                     guard let self else { return }
@@ -600,6 +629,7 @@ final class Bridge {
 
     private func tick() {
         controller.tick()
+        personalMix.tick()
         if controller.mixerOnline {
             if mixer == .dmix {
                 if clock - dmixLastPing >= 5 { dmixLastPing = clock; dmix.ping() }
@@ -636,7 +666,7 @@ final class Bridge {
     func stop() {
         ticker?.invalidate(); ticker = nil
         controller.surfaceDisconnected()            // lets go of any held SoftKey
-        let dark = Controller.blank().filter { !($0.first.map { $0 & 0xF0 == 0xE0 } ?? true) }
+        let dark = Controller.blank(model: surfaceModel).filter { !($0.first.map { $0 & 0xF0 == 0xE0 } ?? true) }
         if extenderOnNetwork { network.stop(after: dark) } else { for m in dark { surface.sendNow(m) } }
         stopNames()
         link.stop()

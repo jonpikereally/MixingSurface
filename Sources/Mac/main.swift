@@ -30,6 +30,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var settings: SettingsWindow?
     private var virtualSurface: VirtualSurfaceWindow?
     private var monitor: LiveMonitorWindow?
+    private var personalMixWindow: PersonalMixWindow?
+    private let mixServer = WebServer()
+    private var mixServerRunning = false
+    private var mixServerPort: UInt16 = PersonalMixConfig.defaultPort
     private var checking = false
     private var noNap: NSObjectProtocol?
 
@@ -57,7 +61,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         bridge.onSurfacePaint = { [weak self] views in self?.virtualSurface?.refresh(views) }
         bridge.onMeterStep = { [weak self] strip, step in self?.virtualSurface?.meterStep(strip: strip, step: step) }
         bridge.aroundLayersMove = { [weak self] move in if let s = self?.settings { s.layersMove(move) } else { move() } }
+        bridge.personalMix.onConfigChange = { [weak self] in self?.syncPersonalMixServer() }
+        mixServer.answer = { [weak self] r, reply in
+            guard let self else { return reply(.init(503, "Stopping")) }
+            let host = r.headers["host"] ?? ""
+            let h = host.split(separator: ":", omittingEmptySubsequences: false).first.map { $0.lowercased() } ?? ""
+            let allowed = !h.isEmpty && (Net.number(h) != nil || !h.contains(".") || [".local", ".lan", ".home", ".internal", ".localdomain", ".home.arpa"].contains { h.hasSuffix($0) })
+            guard allowed else { return reply(.init(403, "Open this page with this Mac's own name or address.")) }
+            if self.bridge.personalMix.handle(r, reply: reply) { return }
+            if r.method == "GET", r.path == "/" {
+                return reply(.init(bytes: [], type: "text/plain; charset=utf-8", status: 302, extraHeaders: [("Location", "/mix")]))
+            }
+            reply(.init(404, "Not found"))
+        }
         bridge.start()
+        syncPersonalMixServer()
         configurations.refresh()
         Updater.shared.onChange = { [weak self] in self?.refreshTitle() }
         Updater.shared.startAutomaticChecks()
@@ -68,6 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ note: Notification) {
+        mixServer.stop()
         virtualSurface?.releaseAll()
         bridge.stop()
     }
@@ -95,6 +114,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let mon = NSMenuItem(title: LiveMonitorWindow.name, action: #selector(openMonitor), keyEquivalent: "")
         mon.target = self; mon.state = monitorOpen ? .on : .off
         menu.addItem(mon)
+        let pmix = NSMenuItem(title: "Personal Mix (Phones)…", action: #selector(openPersonalMix), keyEquivalent: "")
+        pmix.target = self
+        menu.addItem(pmix)
         let prefs = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: "")
         prefs.target = self
         menu.addItem(prefs)
@@ -165,6 +187,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         surfItem.target = self; win.addItem(surfItem)
         let monItem = NSMenuItem(title: LiveMonitorWindow.name, action: #selector(openMonitor), keyEquivalent: "2")
         monItem.target = self; win.addItem(monItem)
+        let pmixItem = NSMenuItem(title: "Personal Mix (Phones)…", action: #selector(openPersonalMix), keyEquivalent: "3")
+        pmixItem.target = self; win.addItem(pmixItem)
         let setItem = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: "")
         setItem.target = self; win.addItem(setItem)
         win.addItem(.separator())
@@ -234,7 +258,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case (nil, true): ext = "Virtual Surface"
             case (nil, false): ext = "not connected"
             }
-            info("Extender: \(ext)")
+            info("\(bridge.surfaceModel.shortTitle): \(ext)")
             if locked { info("🔒 Show Lock is on — setup changes are locked") }
             if let last = bridge.activity.latestSimple {
                 let text = last.text.count > 48 ? String(last.text.prefix(47)) + "…" : last.text
@@ -249,7 +273,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             menu.addItem(.separator())
             let formats = NSMenu(), layers = NSMenu(), sends = NSMenu(), ports = NSMenu()
-            for f in MixerFormat.allCases { add(f.title, #selector(pickFormat(_:)), to: formats, on: f == bridge.format).representedObject = f.rawValue }
+            for mk in MixerMake.allCases {
+                let sub = NSMenu()
+                for f in mk.formats { add(f.title, #selector(pickFormat(_:)), to: sub, on: f == bridge.format).representedObject = f.rawValue }
+                add(mk.title, nil, to: formats, on: mk == bridge.format.make).submenu = sub
+            }
             if c.followsMixer {
                 // The SQ's layers once each, then the parts of the one in use, by the SQ's own fader numbers.
                 let now = c.layerHead(c.layer)
@@ -282,20 +310,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             sends.addItem(.separator())
             add("Edit Faders Control…", #selector(editSends), to: sends, tip: "Which bus each strip's sends go to")
             add("Find Automatically", #selector(pickPort(_:)), to: ports, on: !bridge.extenderOnNetwork && bridge.extenderPort == nil)
-            add("Network\(bridge.extenderAddress.nonEmpty.map { " (\($0))" } ?? "…")", #selector(pickNetwork), to: ports, on: bridge.extenderOnNetwork, tip: "An Extender on the network, at the address in Settings")
+            if bridge.surfaceModel.supportsNetwork {
+                add("Network\(bridge.extenderAddress.nonEmpty.map { " (\($0))" } ?? "…")", #selector(pickNetwork), to: ports, on: bridge.extenderOnNetwork, tip: "An Extender on the network, at the address in Settings")
+            }
             ports.addItem(.separator())
             for p in SurfaceMIDI.portNames() { add(p, #selector(pickPort(_:)), to: ports, on: !bridge.extenderOnNetwork && bridge.extenderPort == p).representedObject = p }
+            let surfaces = NSMenu()
+            for sm in SurfaceModel.allCases { add(sm.title, #selector(pickSurface(_:)), to: surfaces, on: sm == bridge.surfaceModel).representedObject = sm.rawValue }
             // No tooltips on these: one would cover the top of the menu it opens.
             add("Configurations", nil).submenu = configurations.menu()
             let formatItem = add("Format", nil); formatItem.submenu = formats; formatItem.isEnabled = !locked
             let mixerItem = add("Mixer", nil); mixerItem.submenu = picker.menu(); mixerItem.isEnabled = !locked
-            let portItem = add("Extender Port", nil); portItem.submenu = ports; portItem.isEnabled = !locked
+            let surfaceItem = add("Control Surface", nil); surfaceItem.submenu = surfaces; surfaceItem.isEnabled = !locked
+            let portItem = add("MIDI Port", nil); portItem.submenu = ports; portItem.isEnabled = !locked
             /// Which press does it, as Settings has it now.
             func by(_ j: StripJob) -> String { c.layout.gesture(doing: j, on: c.model).map { " (\($0.menuTitle))" } ?? "" }
             add("Layer" + by(.layer), nil).submenu = layers
             add("Faders Control" + by(.sends), nil).submenu = sends
             add(VirtualSurfaceWindow.name, #selector(openVirtualSurface), on: bridge.virtualSurfaceOpen)
             add("\(LiveMonitorWindow.name)…", #selector(openMonitor), on: monitorOpen, tip: "Watch decoded MIDI, Extender and mixer messages live")
+            add("Personal Mix (Phones)…", #selector(openPersonalMix), on: bridge.personalMix.config.enabled, tip: "SQ4U-style personal monitor mixes for band phones (dMix 128)")
             menu.addItem(.separator())
             add(bridge.mixerPaused ? Bridge.resumeTitle : Bridge.pauseTitle,
                 (!bridge.mixerPaused && locked) ? nil : #selector(togglePauseMixer),
@@ -363,6 +397,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func pickBus(_ s: NSMenuItem) { bridge.controller.show(bus: bridge.controller.layout.bus(s.tag, on: bridge.controller.model)) }
     @objc private func spillSelected() { if let c = bridge.controller.selected { bridge.controller.show(spill: c) } }
+    @objc private func pickSurface(_ s: NSMenuItem) {
+        guard !bridge.showLocked, let raw = s.representedObject as? String, let sm = SurfaceModel(rawValue: raw) else { return }
+        bridge.surfaceModel = sm
+        settings?.refreshExtender()
+        refreshTitle()
+    }
     @objc private func pickPort(_ s: NSMenuItem) {
         guard !bridge.showLocked else { return }
         bridge.extenderPort = s.representedObject as? String
@@ -415,6 +455,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             monitor?.window?.center()
         }
         monitor?.open()
+    }
+    @objc func openPersonalMix() {
+        if personalMixWindow == nil {
+            personalMixWindow = PersonalMixWindow(
+                bridge: bridge,
+                getPort: { [weak self] in self?.mixServerPort ?? PersonalMixConfig.defaultPort },
+                onServerToggle: { [weak self] in self?.syncPersonalMixServer() }
+            )
+            personalMixWindow?.window?.center()
+        }
+        personalMixWindow?.open()
+    }
+    private func syncPersonalMixServer() {
+        let want = bridge.personalMix.config.enabled
+        if !want {
+            if mixServerRunning {
+                mixServer.stop()
+                mixServerRunning = false
+                bridge.clear(.pageNotStarted)
+            }
+            return
+        }
+        if mixServerRunning { return }
+        let env = ProcessInfo.processInfo.environment["MS_MIX_WEB"]?.split(separator: ":").map(String.init) ?? []
+        let addr: UInt32 = env.count == 2 ? (Net.number(env[0]) ?? 0) : 0
+        let basePort: UInt16 = env.count == 2 ? (UInt16(env[1]) ?? PersonalMixConfig.defaultPort) : bridge.personalMix.config.port
+        var errs: [String] = []
+        for p in basePort..<(basePort + 10) {
+            do {
+                try mixServer.start(address: addr, port: p)
+                mixServerPort = p
+                mixServerRunning = true
+                bridge.clear(.pageNotStarted)
+                ErrorReporter.note("Personal Mix server listening on port \(p)")
+                return
+            } catch {
+                errs.append("port \(p): \(error.localizedDescription)")
+            }
+        }
+        bridge.report(AppError(.pageNotStarted, errs.joined(separator: ", ")))
     }
     @objc private func editLayers() { openSettings(); settings?.showLayers() }
     @objc private func editSends() { openSettings(); settings?.showSends() }

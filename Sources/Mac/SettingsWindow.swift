@@ -8,9 +8,10 @@ private final class FlippedView: NSView { override var isFlipped: Bool { true } 
 final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDelegate {
     private let bridge: Bridge, picker: MixerPicker, configurations: ConfigurationsMenu
     private let showLock = NSButton(checkboxWithTitle: Bridge.showLockTitle, target: nil, action: nil)
-    private let mixer = NSPopUpButton(), mixerNote = NSTextField(labelWithString: ""), namesNote = NSTextField(labelWithString: "")
+    private let makePicker = NSPopUpButton(), mixer = NSPopUpButton(), mixerNote = NSTextField(labelWithString: ""), namesNote = NSTextField(labelWithString: "")
+    private var lastProfileByMake: [MixerMake: MixerFormat] = [:]
     private let address = NSTextField(), findButton = NSButton(title: "Find Mixers", target: nil, action: nil), channel = NSPopUpButton(), law = NSPopUpButton()
-    private let extender = NSPopUpButton(), extenderAddress = NSTextField(), extenderNote = NSTextField(labelWithString: "")
+    private let surfacePicker = NSPopUpButton(), extender = NSPopUpButton(), extenderAddress = NSTextField(), extenderNote = NSTextField(labelWithString: "")
     private let layerPicker = NSPopUpButton(), layerName = NSTextField()
     private let layerTitle = NSTextField(labelWithString: "Layer"), selectTitle = NSTextField(labelWithString: "Sends bus")
     private let keepLR = NSButton(checkboxWithTitle: Layout.keepLRTitle, target: nil, action: nil)
@@ -90,7 +91,8 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         stack.addArrangedSubview(showLock)
         stack.addArrangedSubview(label(Bridge.showLockNote, small: true))
 
-        mixer.addItems(withTitles: MixerFormat.allCases.map(\.title))
+        makePicker.addItems(withTitles: MixerMake.allCases.map(\.title))
+        makePicker.target = self; makePicker.action = #selector(makePicked)
         mixer.target = self; mixer.action = #selector(mixerPicked)
         address.placeholderString = "192.168.1.60"
         address.delegate = self
@@ -99,6 +101,8 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         channel.addItems(withTitles: (1...16).map(String.init))
         law.addItems(withTitles: ["Automatic", "Linear Taper", "Audio Taper"])
         for p in [channel, law] { p.target = self; p.action = #selector(mixerSettingChanged) }
+        surfacePicker.addItems(withTitles: SurfaceModel.allCases.map(\.title))
+        surfacePicker.target = self; surfacePicker.action = #selector(surfacePicked)
         extender.target = self; extender.action = #selector(extenderPicked)
         extender.widthAnchor.constraint(equalToConstant: 156).isActive = true
         extenderAddress.placeholderString = "192.168.1.70"
@@ -108,8 +112,9 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         extenderNote.preferredMaxLayoutWidth = 226
         // One grid, so both halves line up.
         let top = NSGridView(views: [
-            [label("Mixer", bold: true), NSGridCell.emptyContentView, label("Extender", bold: true), NSGridCell.emptyContentView],
-            [label("Format"), mixer, label("Location"), extender],
+            [label("Mixer", bold: true), NSGridCell.emptyContentView, label("Control Surface", bold: true), NSGridCell.emptyContentView],
+            [label("Make"), makePicker, label("Surface"), surfacePicker],
+            [label("Profile"), mixer, label("Location"), extender],
             [label("IP address"), NSStackView(views: [address, findButton]), label("IP address"), extenderAddress],
             [label("MIDI channel"), channel, extenderNote, NSGridCell.emptyContentView],
             [label("NRPN fader law"), law, NSGridCell.emptyContentView, NSGridCell.emptyContentView]])
@@ -121,8 +126,8 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         }
         top.row(at: 0).bottomPadding = 4
         top.column(at: 2).leadingPadding = 16
-        top.mergeCells(inHorizontalRange: NSRange(location: 2, length: 2), verticalRange: NSRange(location: 3, length: 2))
-        let note = top.cell(atColumnIndex: 2, rowIndex: 3)
+        top.mergeCells(inHorizontalRange: NSRange(location: 2, length: 2), verticalRange: NSRange(location: 4, length: 2))
+        let note = top.cell(atColumnIndex: 2, rowIndex: 4)
         note.xPlacement = .leading; note.yPlacement = .top; note.rowAlignment = .none
         stack.addArrangedSubview(top)
         makeSmall(mixerNote)
@@ -290,7 +295,12 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
             fillMenus()
             layerPicker.removeAllItems()            // start on the new mixer's current layer
         }
-        mixer.selectItem(at: MixerFormat.allCases.firstIndex(of: bridge.format) ?? 0)
+        let activeMake = bridge.format.make
+        lastProfileByMake[activeMake] = bridge.format
+        makePicker.selectItem(at: MixerMake.allCases.firstIndex(of: activeMake) ?? 0)
+        mixer.removeAllItems()
+        mixer.addItems(withTitles: activeMake.formats.map { $0 == .dmix ? $0.shortTitle : $0.title })
+        mixer.selectItem(at: activeMake.formats.firstIndex(of: bridge.format) ?? 0)
         mixerNote.stringValue = bridge.format.note
         address.stringValue = bridge.mixerAddress
         channel.selectItem(at: bridge.midiChannel - 1)
@@ -317,13 +327,15 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     func refreshLock() {
         let locked = bridge.showLocked, open = !locked
         showLock.state = locked ? .on : .off
+        makePicker.isEnabled = open
         mixer.isEnabled = open
         address.isEnabled = open
         findButton.isEnabled = open
         channel.isEnabled = open && bridge.mixer.fixedMIDIChannel == nil
         law.isEnabled = open && bridge.mixer.hasFaderLaw
+        surfacePicker.isEnabled = open
         extender.isEnabled = open
-        extenderAddress.isEnabled = open && bridge.extenderOnNetwork
+        extenderAddress.isEnabled = open && bridge.surfaceModel.supportsNetwork && bridge.extenderOnNetwork
         keepLR.isEnabled = open
         follow.isEnabled = open
         steal.isEnabled = open && bridge.controller.stealable != nil
@@ -365,13 +377,17 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
     /// have changed, so it leaves an address being typed alone.
     func refreshExtender() {
         steal.isEnabled = !bridge.showLocked && bridge.controller.stealable != nil         // the SQ may have just connected
+        surfacePicker.selectItem(at: SurfaceModel.allCases.firstIndex(of: bridge.surfaceModel) ?? 0)
         let ports = SurfaceMIDI.portNames(), missing = bridge.extenderPort.map { ports.contains($0) ? [] : [$0] } ?? []
         let choices = ports + missing
-        if choices != extenderChoices || extender.numberOfItems == 0 {
+        let supportsNet = bridge.surfaceModel.supportsNetwork
+        if choices != extenderChoices || extender.numberOfItems == 0 || (supportsNet != (extender.indexOfItem(withTag: 1) >= 0)) {
             extenderChoices = choices
             extender.removeAllItems()
             extender.addItem(withTitle: "USB (Automatic)")
-            extender.addItem(withTitle: "Network"); extender.lastItem?.tag = 1
+            if supportsNet {
+                extender.addItem(withTitle: "Network"); extender.lastItem?.tag = 1
+            }
             extender.menu?.addItem(.separator())
             for p in choices {
                 let i = NSMenuItem(title: p, action: nil, keyEquivalent: "")
@@ -379,17 +395,34 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
                 extender.menu?.addItem(i)
             }
         }
-        if bridge.extenderOnNetwork { extender.selectItem(withTag: 1) }
+        if supportsNet && bridge.extenderOnNetwork { extender.selectItem(withTag: 1) }
         else { extender.selectItem(at: max(bridge.extenderPort.map { extender.indexOfItem(withRepresentedObject: $0) } ?? 0, 0)) }
-        extenderAddress.isEnabled = !bridge.showLocked && bridge.extenderOnNetwork
+        extenderAddress.isEnabled = !bridge.showLocked && supportsNet && bridge.extenderOnNetwork
         let here = bridge.extenderName != nil
-        extenderNote.stringValue = here ? "● Connected"
-            : bridge.extenderOnNetwork ? (NetworkExtender.Place(bridge.extenderAddress) == nil ? "Type the address the Extender shows on its displays. Set it to MC, Network and SLAVE."
-                                          : "○ Not connected. Check the address on the Extender's displays, and that it's set to SLAVE.")
-            : "○ Not connected. Connect it by USB, or choose Network."
+        if here {
+            extenderNote.stringValue = bridge.surfaceModel == .iconP1M
+                ? "● Connected · Port 1, Bank ◄/► layers, 9th Master fader."
+                : "● Connected"
+        } else if !supportsNet {
+            extenderNote.stringValue = "○ Not connected. Connect iCON P1-M via USB-C (Port 1 auto-picked; Port 4 left for iMAP)."
+        } else if bridge.extenderOnNetwork {
+            extenderNote.stringValue = NetworkExtender.Place(bridge.extenderAddress) == nil
+                ? "Type the address the Extender shows on its displays. Set it to MC, Network and SLAVE."
+                : "○ Not connected. Check the address on the Extender's displays, and that it's set to SLAVE."
+        } else {
+            extenderNote.stringValue = "○ Not connected. Connect it by USB, or choose Network."
+        }
         extenderNote.textColor = here ? .systemGreen : .secondaryLabelColor
     }
     func askExtenderAddress() { refreshExtender(); window?.makeFirstResponder(extenderAddress) }
+
+    @objc private func surfacePicked() {
+        guard !bridge.showLocked else { refreshExtender(); return }
+        let idx = max(surfacePicker.indexOfSelectedItem, 0)
+        guard SurfaceModel.allCases.indices.contains(idx) else { return }
+        bridge.surfaceModel = SurfaceModel.allCases[idx]
+        refreshExtender()
+    }
 
     @objc private func showLockChanged() {
         window?.makeFirstResponder(nil)
@@ -488,9 +521,21 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSWindowDel
         }
     }
 
+    @objc private func makePicked() {
+        guard !bridge.showLocked else { refresh(); return }
+        let idx = max(makePicker.indexOfSelectedItem, 0)
+        guard MixerMake.allCases.indices.contains(idx) else { return }
+        let mk = MixerMake.allCases[idx]
+        guard mk != bridge.format.make else { return }
+        let target = lastProfileByMake[mk] ?? mk.formats[0]
+        window?.makeFirstResponder(nil)
+        bridge.format = target
+        refresh()
+    }
     @objc private func mixerPicked() {
         guard !bridge.showLocked else { refresh(); return }
-        let f = MixerFormat.allCases[max(mixer.indexOfSelectedItem, 0)]
+        let profiles = bridge.format.make.formats
+        let f = profiles[max(min(mixer.indexOfSelectedItem, profiles.count - 1), 0)]
         window?.makeFirstResponder(nil)             // save what's being typed to the mixer it was typed for
         bridge.format = f
         refresh()

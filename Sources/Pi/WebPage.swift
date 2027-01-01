@@ -43,20 +43,18 @@ static let html = #"""
 
   <section id="mixer" aria-labelledby="mixer-h">
     <h2 id="mixer-h">Mixer</h2>
-    <div class="pair four" role="group" aria-label="Format">
-      <button id="sq" type="button">SQ</button>
-      <button id="sqrack" type="button">SQ-Rack</button>
-      <button id="cq" type="button">CQ</button>
-      <button id="dmix" type="button">dMix 128</button>
-    </div>
+    <p class="field-label">Make</p>
+    <div id="makes" class="pair" role="group" aria-label="Make"></div>
+    <p class="field-label">Profile</p>
+    <div id="profiles" class="pair" role="group" aria-label="Profile"></div>
     <div class="row tall">
       <label for="address">IP address</label>
       <span class="with"><input id="address" inputmode="decimal" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="15" placeholder="192.168.1.60"><button id="connect" type="button">Connect</button></span>
     </div>
     <button id="find" type="button" class="wide">Find mixers</button>
     <div id="found" aria-live="polite"></div>
-    <div class="row"><label for="midi">MIDI channel</label><select id="midi"></select></div>
-    <div class="row"><label for="law">NRPN fader law</label><select id="law"><option value="automatic">Automatic</option><option value="linear">Linear taper</option><option value="audio">Audio taper</option></select></div>
+    <div id="midi-row" class="row"><label for="midi">MIDI channel</label><select id="midi"></select></div>
+    <div id="law-row" class="row"><label for="law">NRPN fader law</label><select id="law"><option value="automatic">Automatic</option><option value="linear">Linear taper</option><option value="audio">Audio taper</option></select></div>
     <p class="note" id="mixer-note"></p>
   </section>
 
@@ -104,9 +102,45 @@ static let html = #"""
     <p class="note" id="soft-keys-note"></p></div>
   </section>
 
+  <section id="personal-mix" aria-labelledby="pmix-h">
+    <h2 id="pmix-h">Personal Mix (Phones)</h2>
+    <label class="switch"><input type="checkbox" id="pmix-enabled"><span id="pmix-enabled-t">Enable Personal Mix for band phones</span></label>
+    <p class="note" id="pmix-status"></p>
+    <div id="pmix-share" class="pmix-share">
+      <div id="pmix-qr" class="pmix-qr" aria-label="QR code for Personal Mix"></div>
+      <div id="pmix-urls" class="pmix-urls"></div>
+    </div>
+    <div class="row"><label for="pmix-maxdb">Max level cap</label><select id="pmix-maxdb">
+      <option value="-6">-6 dB</option>
+      <option value="-3">-3 dB</option>
+      <option value="0">0 dB (recommended)</option>
+      <option value="3">+3 dB</option>
+      <option value="6">+6 dB</option>
+      <option value="10">+10 dB (no cap)</option>
+    </select></div>
+    <label class="switch"><input type="checkbox" id="pmix-master"><span>Allow performers to adjust their Aux master</span></label>
+    <label class="switch"><input type="checkbox" id="pmix-pan"><span>Allow stereo send pan (on linked stereo Auxes)</span></label>
+    <label class="switch"><input type="checkbox" id="pmix-mute"><span>Allow send mutes</span></label>
+    <label class="switch"><input type="checkbox" id="pmix-sub"><span>Include subgroups</span></label>
+    <label class="switch"><input type="checkbox" id="pmix-fxr"><span>Include FX returns</span></label>
+    <div class="row"><label for="pmix-chmode">Channels shown</label><select id="pmix-chmode">
+      <option value="auto">Auto (named or active)</option>
+      <option value="first32">First 32 inputs</option>
+      <option value="first64">First 64 inputs</option>
+      <option value="all">All 128 inputs</option>
+    </select></div>
+    <div class="pair">
+      <button id="pmix-eng-pin" type="button">Set Engineer PIN…</button>
+      <button id="pmix-eng-clear" type="button" hidden>Clear Engineer PIN</button>
+    </div>
+    <details id="pmix-aux-box"><summary>Per-Aux mixes and PINs</summary><div id="pmix-auxes"></div></details>
+  </section>
+
   <section id="tools" aria-labelledby="tools-h">
-    <h2 id="tools-h">Extender and connection</h2>
-    <div class="row tall"><label for="port">Extender port</label><select id="port"></select></div>
+    <h2 id="tools-h">Control surface and connection</h2>
+    <div class="row tall"><label for="surface-model">Control surface</label><select id="surface-model"></select></div>
+    <p class="note" id="surface-note"></p>
+    <div class="row tall"><label for="port">MIDI port</label><select id="port"></select></div>
     <label class="switch"><input type="checkbox" id="needs-touch"><span id="needs-touch-t"></span></label>
     <p class="note" id="needs-touch-note"></p>
     <button id="pause-mixer" type="button" class="wide">Pause mixer link</button>
@@ -204,6 +238,15 @@ static let html = #"""
   </form>
 </dialog>
 <dialog id="ask" aria-labelledby="ask-h"><form method="dialog"><h2 id="ask-h"></h2><p id="ask-text"></p><div class="actions" id="ask-buttons"></div></form></dialog>
+<dialog id="admin-lock" aria-labelledby="admin-lock-h">
+  <form method="dialog" id="admin-lock-form">
+    <h2 id="admin-lock-h">Engineer PIN</h2>
+    <p class="note">Enter the Engineer PIN to access MixingSurface settings.</p>
+    <input id="admin-pin-input" type="password" inputmode="numeric" maxlength="12" autocomplete="off" placeholder="PIN">
+    <p id="admin-pin-err" class="note" hidden></p>
+    <div class="actions"><button id="admin-pin-go" type="submit" class="main">Unlock</button></div>
+  </form>
+</dialog>
 <div id="toast" role="alert" hidden></div>
 <script src="/page.js"></script>
 </body>
@@ -258,7 +301,12 @@ button:disabled, input:disabled, select:disabled { opacity: .5; cursor: default 
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px }
 a { color: var(--accent) }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px }
+.pair.three, #profiles.three { grid-template-columns: repeat(3, 1fr) }
+#profiles.one { grid-template-columns: 1fr }
 .pair.four { grid-template-columns: repeat(4, 1fr) }
+.field-label { margin: 10px 0 6px; font-size: 14px; color: var(--soft) }
+#makes { margin-bottom: 4px }
+#profiles { margin-bottom: 8px }
 @media (max-width: 520px) { .pair.four { grid-template-columns: 1fr 1fr } }
 [aria-pressed=true] { border-color: var(--accent); background: #1d3a4f; font-weight: 600 }
 #found:not(:empty) { margin-bottom: 12px }
@@ -310,6 +358,17 @@ fieldset label:has(:focus-visible) { outline: 3px solid var(--accent); outline-o
 footer { margin-top: 18px; color: var(--soft); font-size: 14px }
 footer a { margin-left: 12px }
 .stale main { opacity: .45 }
+.pmix-share { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin: 10px 0 14px }
+.pmix-qr { width: 132px; height: 132px; padding: 6px; border-radius: 10px; background: #fff; flex: none; display: grid; place-items: center }
+.pmix-qr svg { width: 100%; height: 100%; display: block }
+.pmix-urls { display: grid; gap: 6px; min-width: 0; flex: 1 }
+.pmix-urls a { overflow-wrap: anywhere; font-weight: 600 }
+#pmix-auxes { display: grid; gap: 8px; margin-top: 8px }
+.pmix-aux-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 8px; border-radius: 10px; background: var(--raised) }
+.pmix-aux-row .name-col { display: grid; gap: 4px }
+.pmix-aux-row small { color: var(--soft); font-size: 12px }
+.pmix-aux-row input[type="text"] { min-height: 36px; font-size: 14px }
+.pmix-aux-row button { min-height: 36px; padding: 4px 10px; font-size: 13px }
 @media (max-width: 460px), (min-width: 820px) { .tall { grid-template-columns: minmax(0, 1fr); gap: 4px } }
 @media (max-width: 460px) {
   #ask .actions, #cfg-actions .actions { flex-direction: column }
@@ -320,8 +379,8 @@ footer a { margin-left: 12px }
   main { grid-template-rows: auto auto auto auto auto 1fr }
   #problems { grid-area: 1 / 1 / 2 / -1 } #problems:empty { display: none }
   #show-lock-bar { grid-area: 2 / 1 / 3 / -1 }
-  #configurations { grid-area: 3 / 1 } #mixer { grid-area: 4 / 1 } #options { grid-area: 5 / 1 } #tools { grid-area: 6 / 1; align-self: start }
-  #faders { grid-area: 3 / 2 / span 4; align-self: start }
+  #configurations { grid-area: 3 / 1 } #mixer { grid-area: 4 / 1 } #options { grid-area: 5 / 1 } #personal-mix { grid-area: 6 / 1 } #tools { grid-area: 7 / 1; align-self: start }
+  #faders { grid-area: 3 / 2 / span 5; align-self: start }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important } }
 """#
@@ -345,14 +404,23 @@ function el(tag, set = {}, ...inside) {
 
 // Talking to the Raspberry Pi
 
+let adminToken = localStorage.getItem('ms_admin_tok') || '';
+function apiHeaders(extra = {}) {
+  return Object.assign({}, adminToken ? { 'X-Admin-Token': adminToken } : {}, extra);
+}
 async function ask(change) {
   const mine = ++turn, stop = new AbortController(), late = setTimeout(() => stop.abort(), 5000);
   clearTimeout(timer);
   let heard = null;
   try {
     const r = await fetch(change ? '/change' : '/state', change
-      ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change), signal: stop.signal }
-      : { signal: stop.signal });
+      ? { method: 'POST', headers: apiHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(change), signal: stop.signal }
+      : { headers: apiHeaders(), signal: stop.signal });
+    if (r.status === 401) {
+      clearTimeout(late);
+      if (!$('admin-lock').open) { $('admin-pin-input').value = ''; $('admin-pin-err').hidden = true; $('admin-lock').showModal() }
+      return;
+    }
     if (r.ok) heard = await r.text();
     else if (change && s) toast(s.notMade, change.what + ': ' + r.status);
     misses = r.ok || change ? 0 : misses + 1;
@@ -365,6 +433,21 @@ async function ask(change) {
   offline(misses > 1);
   if (!document.hidden) timer = setTimeout(ask, s && s.searching ? 400 : misses ? 1000 : 2000);
 }
+$('admin-lock-form').onsubmit = async e => {
+  e.preventDefault();
+  const pin = $('admin-pin-input').value.trim();
+  const r = await fetch('/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin }) });
+  const d = await r.json().catch(() => ({ ok: false }));
+  if (!r.ok || !d.ok) {
+    $('admin-pin-err').hidden = false;
+    $('admin-pin-err').textContent = (d.error ? d.error.code + ': ' + d.error.summary : 'Wrong PIN.');
+    return;
+  }
+  adminToken = d.token || '';
+  localStorage.setItem('ms_admin_tok', adminToken);
+  $('admin-lock').close();
+  ask();
+};
 const set = (what, more) => ask({ what, mixer: s.mixer, ...more });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { ask(); if ($('monitor-box').open && !monPaused) readMonitor() } });
 
@@ -463,13 +546,22 @@ function show() {
   tick('show-lock', locked, s.words.showLock, s.words.showLockNote);
   $('show-lock-bar').classList.toggle('locked', locked);
 
-  for (const m of ['sq', 'sqrack', 'cq', 'dmix']) { $(m).setAttribute('aria-pressed', s.format === m); $(m).disabled = locked }
+  if (s.make && s.format) lastProfileByMake[s.make] = s.format;
+  redo('makes', [s.makes, s.make, locked], () => (s.makes || []).map(mk =>
+    el('button', { type: 'button', 'aria-pressed': s.make === mk.id, disabled: locked, onclick: () => pickMake(mk) }, mk.name)));
+  const activeMake = (s.makes || []).find(mk => mk.id === s.make) || (s.makes || [])[0];
+  const profList = activeMake ? activeMake.profiles : [];
+  $('profiles').className = profList.length === 1 ? 'pair one' : profList.length === 3 ? 'pair three' : 'pair';
+  redo('profiles', [profList, s.format, locked], () => profList.map(p =>
+    el('button', { type: 'button', 'aria-pressed': s.format === p.id, disabled: locked, onclick: () => pickProfile(p.id) }, p.name)));
   put('address', s.address);
   $('address').disabled = locked;
   $('connect').disabled = locked;
   $('find').disabled = s.searching;
   $('find').textContent = s.searching ? 'Searching…' : 'Find mixers';
   redo('found', [s.found, s.searching, s.searchProblem, s.mixer, s.address, locked], found);
+  $('midi-row').hidden = s.mixer === 'dmix';
+  $('law-row').hidden = s.mixer === 'dmix';
   redo('midi', 1, () => options(Array.from({ length: 16 }, (_, i) => [i + 1, i + 1])));
   put('midi', String(s.midiChannel));
   $('midi').disabled = locked || s.midiChannelFixed;
@@ -534,6 +626,12 @@ function show() {
   $('standard-pages').disabled = locked || pages.standard;
   $('pages-note').textContent = s.words.pagesNote;
 
+  redo('surface-model', s.surfaceModels || [], () => options((s.surfaceModels || []).map(x => [x.id, x.name])));
+  put('surface-model', s.surfaceModel || 'xtouch_ext');
+  $('surface-model').disabled = locked;
+  $('surface-note').textContent = s.surfaceModel === 'icon_p1m'
+    ? 'USB-C only: auto-selects Port 1 (leaves Port 4 free for iMAP). D4T displays use RGB strip colors, Bank ◄/► switches layers, and the 9th Master fader controls Master LR (or the active sends bus).'
+    : 'Supports USB or RTP-MIDI network (MC mode, SLAVE role).';
   const ports = [...new Set([...s.extenderPorts, ...(s.extenderPort ? [s.extenderPort] : [])])];
   if (!busy($('port'))) redo('port', ports, () => options([['', 'Automatic'], ...ports.map(p => [p, p])]));
   put('port', s.extenderPort);
@@ -543,8 +641,139 @@ function show() {
   $('pause-mixer').textContent = s.paused ? s.words.resume : s.words.pause;
   $('pause-mixer').disabled = locked && !s.paused;
   $('pause-note').textContent = s.words.pauseNote;
+  showPersonalMix(locked);
   $('version').textContent = `MixingSurface ${s.version}, built ${s.built}`;
   $('error-list').href = s.errorList;
+}
+
+// Compact pure-JS QR code SVG generator (byte mode, ECC-L, versions 1–4)
+function qrSVG(text) {
+  const data = [...new TextEncoder().encode(text)];
+  const caps = [0, 17, 32, 53, 78];
+  const ver = caps.findIndex((c, i) => i >= 1 && data.length <= c);
+  if (ver < 1) return '';
+  const size = 17 + ver * 4;
+  const totalCW = [0, 26, 44, 70, 100][ver];
+  const ecCW = [0, 7, 10, 15, 20][ver];
+  const dataCW = totalCW - ecCW;
+  const bits = [];
+  const push = (v, n) => { for (let i = n - 1; i >= 0; i--) bits.push((v >> i) & 1) };
+  push(4, 4); push(data.length, 8);
+  for (const b of data) push(b, 8);
+  for (let i = 0; i < 4 && bits.length < dataCW * 8; i++) bits.push(0);
+  while (bits.length % 8) bits.push(0);
+  const bytes = [];
+  for (let i = 0; i < bits.length; i += 8) {
+    let v = 0; for (let j = 0; j < 8; j++) v = (v << 1) | bits[i + j];
+    bytes.push(v);
+  }
+  const pad = [0xEC, 0x11];
+  for (let i = 0; bytes.length < dataCW; i++) bytes.push(pad[i & 1]);
+  const exp = new Uint8Array(512), log = new Uint8Array(256);
+  for (let i = 0, x = 1; i < 255; i++) { exp[i] = x; log[x] = i; x = (x << 1) ^ (x & 128 ? 0x11D : 0) }
+  for (let i = 255; i < 512; i++) exp[i] = exp[i - 255];
+  const mul = (a, b) => a && b ? exp[log[a] + log[b]] : 0;
+  let gen = [1];
+  for (let i = 0; i < ecCW; i++) {
+    const next = new Array(gen.length + 1).fill(0);
+    for (let j = 0; j < gen.length; j++) { next[j] ^= gen[j]; next[j + 1] ^= mul(gen[j], exp[i]) }
+    gen = next;
+  }
+  const ec = new Array(ecCW).fill(0);
+  for (const b of bytes) {
+    const f = b ^ ec.shift(); ec.push(0);
+    for (let j = 0; j < ecCW; j++) ec[j] ^= mul(gen[j + 1], f);
+  }
+  const all = [...bytes, ...ec];
+  const grid = Array.from({ length: size }, () => new Int8Array(size).fill(-1));
+  const res = Array.from({ length: size }, () => new Uint8Array(size));
+  const setM = (r, c, v, lock = 1) => { if (r >= 0 && r < size && c >= 0 && c < size) { grid[r][c] = v ? 1 : 0; if (lock) res[r][c] = 1 } };
+  const finder = (r0, c0) => {
+    for (let r = -1; r <= 7; r++) for (let c = -1; c <= 7; c++) {
+      const on = r >= 0 && r <= 6 && c >= 0 && c <= 6 && (r === 0 || r === 6 || c === 0 || c === 6 || (r >= 2 && r <= 4 && c >= 2 && c <= 4));
+      setM(r0 + r, c0 + c, on);
+    }
+  };
+  finder(0, 0); finder(0, size - 7); finder(size - 7, 0);
+  for (let i = 8; i < size - 8; i++) { setM(6, i, i % 2 === 0); setM(i, 6, i % 2 === 0) }
+  if (ver >= 2) {
+    const pos = size - 7;
+    for (let r = -2; r <= 2; r++) for (let c = -2; c <= 2; c++) {
+      setM(pos + r, pos + c, Math.max(Math.abs(r), Math.abs(c)) !== 1);
+    }
+  }
+  setM(size - 8, 8, 1);
+  for (let i = 0; i < 9; i++) { if (i !== 6) { res[8][i] = 1; res[i][8] = 1 } }
+  for (let i = 0; i < 8; i++) { res[8][size - 1 - i] = 1; res[size - 1 - i][8] = 1 }
+  let bi = 0, up = -1;
+  for (let col = size - 1; col > 0; col -= 2) {
+    if (col === 6) col--;
+    for (let step = 0; step < size; step++) {
+      const r = up < 0 ? size - 1 - step : step;
+      for (const dc of [0, -1]) {
+        const c = col + dc;
+        if (res[r][c]) continue;
+        const bit = bi < all.length * 8 ? (all[bi >> 3] >> (7 - (bi & 7))) & 1 : 0;
+        bi++;
+        setM(r, c, bit ^ ((r + c) % 2 === 0 ? 1 : 0), 0);
+      }
+    }
+    up = -up;
+  }
+  // Format info for ECC-L (01) + mask 0 (000) -> precomputed BCH 0x77C4
+  const fmt = 0x77C4;
+  for (let i = 0; i < 15; i++) {
+    const b = (fmt >> i) & 1;
+    if (i < 6) setM(8, i, b); else if (i < 8) setM(8, i + 1, b); else setM(14 - i, 8, b);
+    if (i < 8) setM(size - 1 - i, 8, b); else setM(8, size - 15 + i, b);
+  }
+  const ns = 'http' + '://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', `-2 -2 ${size + 4} ${size + 4}`);
+  svg.setAttribute('shape-rendering', 'crispEdges');
+  let d = '';
+  for (let r = 0; r < size; r++) for (let c = 0; c < size; c++) if (grid[r][c] === 1) d += `M${c},${r}h1v1h-1z`;
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', d); path.setAttribute('fill', '#000');
+  svg.append(path);
+  return svg;
+}
+
+function showPersonalMix(locked) {
+  const p = s.personalMix;
+  if (!p) return;
+  $('pmix-enabled').checked = p.enabled; $('pmix-enabled').disabled = locked;
+  const note = !p.isDMix ? 'Available when Format is Violet Audio dMix 128.'
+    : !p.enabled ? 'Turned off — band phones cannot adjust mixes.'
+    : (p.online ? 'Live on dMix 128' : 'Waiting for dMix 128') + ` · ${p.activePhones} phone${p.activePhones === 1 ? '' : 's'} active`;
+  $('pmix-status').textContent = note;
+  $('pmix-share').hidden = !p.enabled;
+  redo('pmix-urls', p.lanURLs, () => p.lanURLs.map(u => el('a', { href: u, target: '_blank', rel: 'noreferrer' }, u)));
+  if (drawn.get('pmix-qr') !== p.primaryURL) {
+    drawn.set('pmix-qr', p.primaryURL);
+    const svg = qrSVG(p.primaryURL);
+    if (svg) $('pmix-qr').replaceChildren(svg);
+  }
+  put('pmix-maxdb', String(Math.round(p.maxLevelDB))); $('pmix-maxdb').disabled = locked;
+  for (const [id, key] of [['pmix-master', 'allowMaster'], ['pmix-pan', 'allowPan'], ['pmix-mute', 'allowMute'], ['pmix-sub', 'includeSubgroups'], ['pmix-fxr', 'includeFXReturns']]) {
+    $(id).checked = !!p[key]; $(id).disabled = locked;
+  }
+  put('pmix-chmode', p.channelMode); $('pmix-chmode').disabled = locked;
+  $('pmix-eng-pin').textContent = p.hasEngineerPin ? 'Change Engineer PIN…' : 'Set Engineer PIN…';
+  $('pmix-eng-pin').disabled = locked;
+  $('pmix-eng-clear').hidden = !p.hasEngineerPin;
+  $('pmix-eng-clear').disabled = locked;
+  redo('pmix-auxes', [p.auxes, locked], () => p.auxes.map(a => {
+    const cb = el('input', { type: 'checkbox', checked: a.enabled, disabled: locked, onchange: e => ask({ what: 'pmixAux', number: a.index, on: e.target.checked }) });
+    const inp = el('input', { type: 'text', value: a.customName, maxLength: 40, disabled: locked, placeholder: a.mixerName || (a.stereo ? `Aux ${a.number}–${a.pairNumber}` : `Aux ${a.number}`),
+      onchange: e => ask({ what: 'pmixAux', number: a.index, name: e.target.value }) });
+    const pinBtn = el('button', { type: 'button', disabled: locked, onclick: () => {
+      const v = window.prompt(a.hasPin ? `New PIN for ${a.label} (leave blank to clear):` : `Set PIN for ${a.label}:`);
+      if (v === null) return;
+      ask({ what: 'pmixAux', number: a.index, text: v });
+    } }, a.hasPin ? 'PIN ✓' : 'PIN');
+    return el('div', { className: 'pmix-aux-row' }, cb, el('div', { className: 'name-col' }, el('small', {}, a.stereo ? `Aux ${a.number}–${a.pairNumber} Stereo` : `Aux ${a.number} Mono`), inp), pinBtn);
+  }));
 }
 
 function found() {
@@ -759,7 +988,15 @@ function choose(title, text, buttons) {
 
 // The controls
 
-for (const m of ['sq', 'sqrack', 'cq', 'dmix']) $(m).onclick = async () => {
+const lastProfileByMake = {};
+async function pickMake(mk) {
+  leave();
+  if (!mk || mk.id === s.make) return;
+  const preferred = lastProfileByMake[mk.id];
+  const target = mk.profiles.some(p => p.id === preferred) ? preferred : (mk.profiles[0]?.id || '');
+  if (target) await pickProfile(target);
+}
+async function pickProfile(m) {
   leave();
   if (m === s.format) return;
   const kind = m === 'cq' ? 'cq' : m === 'dmix' ? 'dmix' : 'sq';
@@ -769,7 +1006,7 @@ for (const m of ['sq', 'sqrack', 'cq', 'dmix']) $(m).onclick = async () => {
     layer = 0;
   }
   await ask({ what: 'mixer', text: m });
-};
+}
 async function use(address, name) {
   const moving = address !== s.address;
   if (moving && s.online && await choose('Change mixer?', `The Extender stops controlling ${s.address} now, and controls ${name || address} instead.`, ['Change']) !== 0) { $('address').value = s.address; return }
@@ -780,6 +1017,7 @@ $('address').onkeydown = e => { if (e.key === 'Enter') $('connect').click() };
 $('find').onclick = () => { searched = true; ask({ what: 'find' }) };
 $('midi').onchange = e => { e.target.blur(); set('midiChannel', { number: Number(e.target.value) }) };
 $('law').onchange = e => { e.target.blur(); set('faderLaw', { text: e.target.value }) };
+$('surface-model').onchange = e => { e.target.blur(); ask({ what: 'surfaceModel', text: e.target.value }) };
 $('port').onchange = e => { e.target.blur(); set('extenderPort', { text: e.target.value }) };
 $('layer-name').onkeydown = e => { if (e.key === 'Enter') e.target.blur() };
 $('layer-name').onchange = e => set('layerName', { layer, text: e.target.value });
@@ -817,6 +1055,18 @@ $('page-remove').onclick = () => { leave(); setPage('pageRemove') };
 $('standard-pages').onclick = () => { leave(); setPage('standardPages') };
 $('show-lock').onchange = e => ask({ what: 'showLock', on: e.target.checked });
 $('pause-mixer').onclick = () => ask({ what: 'pauseMixer', on: !s.paused });
+$('pmix-enabled').onchange = e => ask({ what: 'pmixEnabled', on: e.target.checked });
+$('pmix-maxdb').onchange = e => ask({ what: 'pmixMaxDB', number: Number(e.target.value) });
+for (const [id, key] of [['pmix-master', 'allowMaster'], ['pmix-pan', 'allowPan'], ['pmix-mute', 'allowMute'], ['pmix-sub', 'includeSubgroups'], ['pmix-fxr', 'includeFXReturns']]) {
+  $(id).onchange = e => ask({ what: 'pmixOption', text: key, on: e.target.checked });
+}
+$('pmix-chmode').onchange = e => ask({ what: 'pmixChannelMode', text: e.target.value });
+$('pmix-eng-pin').onclick = () => {
+  const v = window.prompt('Set Engineer PIN (protects this settings page; band phones still access /mix):');
+  if (v === null || !v.trim()) return;
+  ask({ what: 'pmixEngineerPin', text: v.trim() });
+};
+$('pmix-eng-clear').onclick = () => ask({ what: 'pmixEngineerPin', text: '' });
 $('reconnect').onclick = () => ask({ what: 'reconnect' });
 $('resend').onclick = () => ask({ what: 'resend' });
 
@@ -854,7 +1104,7 @@ async function readMonitor() {
   clearTimeout(monTimer);
   if (!$('monitor-box').open || monPaused) return;
   try {
-    const r = await fetch(monAdvanced ? '/monitor/all' : '/monitor');
+    const r = await fetch(monAdvanced ? '/monitor/all' : '/monitor', { headers: apiHeaders() });
     if (r.ok) { monData = await r.json(); drawMonitor() }
   } catch { }
   if ($('monitor-box').open && !monPaused && !document.hidden) monTimer = setTimeout(readMonitor, 1000);
@@ -874,7 +1124,7 @@ $('mon-copy').onclick = e => {
 };
 
 async function readLog() {
-  try { const r = await fetch('/log'); if (r.ok) { $('log').textContent = await r.text(); $('log').scrollTop = $('log').scrollHeight } } catch { }
+  try { const r = await fetch('/log', { headers: apiHeaders() }); if (r.ok) { $('log').textContent = await r.text(); $('log').scrollTop = $('log').scrollHeight } } catch { }
 }
 $('log-box').ontoggle = () => { if ($('log-box').open) readLog() };
 $('copy-log').onclick = e => copy($('log').textContent, e.currentTarget);

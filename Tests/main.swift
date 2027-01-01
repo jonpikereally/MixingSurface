@@ -654,6 +654,9 @@ do {    // an SQ-Rack: SELECT may move its layer, as it has no faders to move
     var g = SQLayerGuess(); g.layerKey(1)
     check(g.place(of: "ip3", in: layers).map { $0.layer == 0 && $0.strip == 2 } == true && g.place(of: "ip18", in: layers).map { $0.layer == 1 && $0.strip == 1 } == true, "SQ-Rack: where a channel is, its own layer first")
     same(MixerFormat.allCases.map(\.model), [.sq, .sq, .cq, .dmix], "SQ-Rack: an SQ in Format"); same(MixerFormat.sqRack.title, "SQ-Rack", "SQ-Rack: by name")
+    same(MixerMake.allenHeath.formats, [.sq, .sqRack, .cq], "make: Allen & Heath profiles")
+    same(MixerMake.violetAudio.formats, [.dmix], "make: Violet Audio profiles")
+    check(MixerFormat.allCases.allSatisfy { $0.make.formats.contains($0) }, "make: every format belongs to its make")
 }
 
 do {    // Buttons and Knobs: what SELECT, the knobs and REC do, and spilling a channel's sends
@@ -2033,6 +2036,139 @@ do {
     let decodedCfg = try? Configuration.read(Data(oldJSON.utf8))
     check(decodedCfg != nil && decodedCfg?.setup(.dmix).address == "", "dmix: old config JSON decodes cleanly")
     print("dmix offline: \(failures == before ? "ok" : "FAILED")")
+}
+
+// MARK: Personal Mix (dMix 128) offline safety, crypto & auth unit tests
+do {
+    let before = failures
+    // RFC 6234 SHA-256 test vectors
+    same(SHA256.hex([]), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "pmix: SHA256 empty")
+    same(SHA256.hex(Array("abc".utf8)), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "pmix: SHA256 abc")
+    check(SHA256.timingSafeEqual(Array("1234".utf8), Array("1234".utf8)), "pmix: timingSafeEqual match")
+    check(!SHA256.timingSafeEqual(Array("1234".utf8), Array("1235".utf8)), "pmix: timingSafeEqual mismatch")
+    check(!SHA256.timingSafeEqual(Array("123".utf8), Array("1234".utf8)), "pmix: timingSafeEqual length")
+
+    // Hard level cap math
+    let hotNorm = DMixFader.normalized(db: 6.0)
+    let overNorm = DMixFader.normalized(db: 1.0)
+    let downNorm = DMixFader.normalized(db: -6.0)
+    same(PersonalMix.cappedDB(requestedNorm: hotNorm, currentDB: -10.0, maxDB: 0.0), 0.0, "pmix: cap blocks raising past 0 dB")
+    same(PersonalMix.cappedDB(requestedNorm: 0.0, currentDB: -10.0, maxDB: 0.0), Levels.minusInfinity, "pmix: cap allows -inf")
+    check(abs(PersonalMix.cappedDB(requestedNorm: overNorm, currentDB: 4.0, maxDB: 0.0) - 1.0) < 0.05, "pmix: cap allows turning down from +4 to +1")
+    same(PersonalMix.cappedDB(requestedNorm: hotNorm, currentDB: 4.0, maxDB: 0.0), 4.0, "pmix: cap forbids raising +4 to +6")
+    check(abs(PersonalMix.cappedDB(requestedNorm: downNorm, currentDB: 0.0, maxDB: 0.0) - (-6.0)) < 0.05, "pmix: cap allows normal fader below max")
+
+    // Config persistence & corrupt file MS-508
+    let tmp = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? "/tmp").appendingPathComponent("ms-pmix-unit-\(getpid())")
+    try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+    let cfgURL = tmp.appendingPathComponent("personal-mix.json")
+    let bridge = Bridge(MemorySettings())
+    bridge.format = .dmix
+    let pm = PersonalMix(bridge, configURL: cfgURL)
+    pm.auxLinkHeard(0, 1); pm.auxLinkHeard(1, 2)   // Aux 1–2 stereo
+    check(pm.isStereoAux(0) && !pm.isStereoAux(2), "pmix: stereo pair detected")
+    check(pm.isValidAuxIndex(0) && !pm.isValidAuxIndex(1), "pmix: right half of stereo aux hidden")
+    check(pm.allowedSourceChannel("ip1") == .input(1), "pmix: input allowed")
+    check(pm.allowedSourceChannel("lr") == nil && pm.allowedSourceChannel("aux1") == nil && pm.allowedSourceChannel("dca1") == nil, "pmix: LR/aux/DCA forbidden")
+    check(pm.applyAction(.init(aux: 2, action: "sendPan", channel: "ip1", pan: 0.25)) != nil, "pmix: mono aux rejects pan")
+    pm.setOption("allowMaster", false)
+    check(pm.applyAction(.init(aux: 0, action: "masterLevel", norm: 0.5)) != nil, "pmix: disabled master rejected")
+    pm.setOption("allowMaster", true)
+    pm.setOption("allowMute", false)
+    check(pm.applyAction(.init(aux: 0, action: "sendMute", channel: "ip1", muted: true)) != nil, "pmix: disabled mute rejected")
+    pm.setOption("allowMute", true)
+    pm.setAuxPin(0, "4321")
+    check(pm.verifyPin("4321", salt: pm.config.auxConfig(0).pinSalt, hash: pm.config.auxConfig(0).pinHash), "pmix: PIN verifies")
+    check(!pm.verifyPin("0000", salt: pm.config.auxConfig(0).pinSalt, hash: pm.config.auxConfig(0).pinHash), "pmix: wrong PIN rejected")
+    SafeFile.finish()
+    let loaded = try? PersonalMixConfig.load(from: cfgURL)
+    check(loaded?.auxConfig(0).hasPin == true, "pmix: PIN config persisted")
+    // Corrupt JSON -> MS-508
+    try? Data("{bad json".utf8).write(to: cfgURL)
+    let b2 = Bridge(MemorySettings())
+    _ = PersonalMix(b2, configURL: cfgURL)
+    check(b2.problems[.personalMixUnreadable] != nil, "pmix: corrupt file reports MS-508")
+    try? FileManager.default.removeItem(at: tmp)
+
+    // Range response helper
+    let sample = Array("0123456789ABCDEF".utf8)
+    let full = WebServer.Response.rangeResponse(bytes: sample, type: "video/mp4", rangeHeader: nil)
+    same(full.status, 200, "range: full 200")
+    let part = WebServer.Response.rangeResponse(bytes: sample, type: "video/mp4", rangeHeader: "bytes=2-5")
+    same(part.status, 206, "range: partial 206")
+    same(part.body, Array("2345".utf8), "range: exact slice")
+    check(part.extraHeaders.contains { $0.0 == "Content-Range" && $0.1 == "bytes 2-5/16" }, "range: Content-Range header")
+    let bad = WebServer.Response.rangeResponse(bytes: sample, type: "video/mp4", rangeHeader: "bytes=99-120")
+    same(bad.status, 416, "range: invalid 416")
+
+    print("personal mix offline: \(failures == before ? "ok" : "FAILED")")
+}
+
+// MARK: iCON P1-M + D4T control surface tests
+do {
+    let before = failures
+    // Port auto-picking (macOS Port 1 vs Port 4 iMAP, Linux ALSA suffix)
+    same(SurfaceMIDI.pick(["IAC", "X-Touch-Ext", "iCON P1-M V1.03 Port 4", "iCON P1-M V1.03 Port 1"], for: .iconP1M), "iCON P1-M V1.03 Port 1", "p1m: picks Port 1 over Port 4")
+    same(SurfaceMIDI.pick(["iCON P1-M 4", "iCON P1-M 2", "iCON P1-M"], for: .iconP1M), "iCON P1-M", "p1m: picks ALSA first port")
+    same(SurfaceMIDI.pick(["iCON P1-M V1.03 Port 4"], for: .iconP1M), "iCON P1-M V1.03 Port 4", "p1m: falls back if only one port")
+    same(SurfaceMIDI.pick(["X-Touch-Ext", "IAC"], for: .iconP1M), nil, "p1m: ignores X-Touch Extender")
+
+    // MCU decode for P1-M master fader, master touch, Bank & Channel nav
+    same(MCU.decode([0xE8, 0x00, 0x40], model: .iconP1M), .masterFader(0x2000), "p1m: decodes 0xE8 master fader")
+    same(MCU.decode([0x90, 0x70, 0x7F], model: .iconP1M), .masterTouch(true), "p1m: decodes master touch on ch 1")
+    same(MCU.decode([0x98, 0x70, 0x7F], model: .iconP1M), .masterTouch(true), "p1m: decodes master touch on ch 9")
+    same(MCU.decode([0x90, 0x70, 0x00], model: .iconP1M), .masterTouch(false), "p1m: decodes master touch release")
+    same(MCU.decode([0x90, 0x2E, 0x7F], model: .iconP1M), .bank(-1), "p1m: decodes Bank Left")
+    same(MCU.decode([0x90, 0x2F, 0x7F], model: .iconP1M), .bank(1), "p1m: decodes Bank Right")
+    same(MCU.decode([0x90, 0x30, 0x7F], model: .iconP1M), .channelStep(-1), "p1m: decodes Channel Left")
+    same(MCU.decode([0x90, 0x31, 0x7F], model: .iconP1M), .channelStep(1), "p1m: decodes Channel Right")
+
+    // SysEx device ID 0x14 & iCON D4T RGB color message
+    let txt = MCU.text(0, row: 0, "Vox", model: .iconP1M)
+    same(Array(txt.prefix(6)), [0xF0, 0x00, 0x00, 0x66, 0x14, 0x12], "p1m: MCU text uses device ID 0x14")
+    let col = MCU.colours([1, 2, 4, 0, 0, 0, 0, 0], model: .iconP1M)
+    same(col.count, 31, "p1m: RGB colour SysEx is 31 bytes")
+    same(Array(col.prefix(6)), [0xF0, 0x00, 0x02, 0x4E, 0x16, 0x14], "p1m: RGB colour SysEx header")
+    same(Array(col[6..<15]), [0x7F, 0, 0, 0, 0x7F, 0, 0, 0x30, 0x7F], "p1m: RGB triplets match")
+    same(col.last, 0xF7, "p1m: RGB colour SysEx terminates with F7")
+
+    // Controller Bank navigation + dedicated Master fader safety
+    let r = Rig()
+    r.c.surfaceModel = .iconP1M
+    r.up()
+    same(r.c.layer, 0, "p1m: starts on layer 0")
+    r.c.handle(.bank(1))
+    same(r.c.layer, 1, "p1m: Bank Right moves to layer 1")
+    r.c.handle(.bank(-1))
+    same(r.c.layer, 0, "p1m: Bank Left moves back to layer 0")
+    r.c.handle(.bank(-1))
+    same(r.c.layer, 0, "p1m: Bank Left clamps at 0")
+
+    // Master fader follows LR (never sent before LR is known, or when untouched)
+    r.sets = []
+    r.c.handle(.masterTouch(true))
+    r.c.handle(.masterFader(10000))
+    same(r.sets.count, 0, "p1m: master fader sends nothing before mixer reports LR level")
+    r.c.mixerSent(NRPN.set(Channel.lr.level, 8000, channel: 1))
+    r.c.handle(.masterFader(10000))
+    check(!r.sets.isEmpty && r.sets.last?.0 == Channel.lr.level, "p1m: master fader moves Master LR once mixer has reported it")
+    r.c.handle(.masterTouch(false))
+    r.sets = []
+    r.c.handle(.masterFader(5000))
+    same(r.sets.count, 0, "p1m: untouched master fader ignored when Require touch is ON")
+
+    // In Sends-on-Faders mode, 9th Master fader controls active bus master
+    if let b1 = r.c.layout.bus(0, on: .sq) {
+        r.c.show(bus: b1)
+        r.c.mixerSent(NRPN.set(b1.master.level, 8000, channel: 1))
+        r.sets = []
+        r.c.handle(.masterTouch(true))
+        r.c.handle(.masterFader(12000))
+        same(r.sets.last?.0, b1.master.level, "p1m: master fader tracks active sends bus master")
+        r.c.handle(.masterTouch(false))
+    }
+
+    print("icon p1m offline: \(failures == before ? "ok" : "FAILED")")
 }
 
 if let i = CommandLine.arguments.firstIndex(of: "--dmix"), CommandLine.arguments.count > i + 3,

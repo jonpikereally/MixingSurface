@@ -370,6 +370,13 @@ struct MixerMeters {
         byte == 0 ? Levels.minusInfinity : (Double(byte) * 0.004167508166392142 - 1.0) * 80.0 + 18.0
     }
 
+    /// Normalized 0.0...1.0 meter reading for Personal Mix (dMix 128 only).
+    func dmixMeter(for c: Channel) -> Double? {
+        guard model == .dmix, let d = db(c, auxes: nil) else { return nil }
+        if d <= -100 { return 0 }
+        return min(max((d + 62.0) / 80.0, 0.0), 1.0)
+    }
+
     /// Nil when this packet doesn't carry that channel. `auxes` is how many the
     /// mixer is set up to have; without it there's no telling where they start.
     func db(_ c: Channel, auxes: Int?) -> Double? {

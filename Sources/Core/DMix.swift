@@ -555,11 +555,29 @@ final class DMixLink {
     var onScene: (String) -> Void = { _ in }
     var onReply: () -> Void = {}
     var onProblem: (AppError) -> Void = { _ in }
+    var onAuxLink: (Int, Int) -> Void = { _, _ in }
+    var onAuxMaster: (Int, Double) -> Void = { _, _ in }
+    var onAuxMute: (Int, Bool) -> Void = { _, _ in }
+    var onAuxSendLevel: (Channel, Int, Double) -> Void = { _, _, _ in }
+    var onAuxSendMute: (Channel, Int, Bool) -> Void = { _, _, _ in }
+    var onAuxSendPan: (Channel, Int, Double) -> Void = { _, _, _ in }
 
     var from: UInt16 = 0
     var readsNames = true {
         didSet {
             guard readsNames != oldValue, state == .up else { return }
+            syncSubscriptions()
+        }
+    }
+    var personalMixEnabled = false {
+        didSet {
+            guard personalMixEnabled != oldValue, state == .up else { return }
+            syncSubscriptions()
+        }
+    }
+    var activeAuxes: Set<Int> = [] {
+        didSet {
+            guard activeAuxes != oldValue, state == .up else { return }
             syncSubscriptions()
         }
     }
@@ -634,6 +652,62 @@ final class DMixLink {
         guard state == .up, let key = DMixMap.controlKey(ctrl, on: c), let val = DMixMap.encodeControl(ctrl, v) else { return nil }
         let line = "\(key)=\(val)\n"
         sendRaw(line, key: "ctrl:\(key)")
+        return Array(line.dropLast().utf8)
+    }
+
+    // MARK: Strictly scoped Personal Mix Aux writers
+
+    private func isAuxSource(_ c: Channel) -> Bool {
+        switch c {
+        case .input(let n): return (1...128).contains(n)
+        case .group(let n): return (1...12).contains(n)
+        case .fxReturn(let n): return (1...12).contains(n)
+        default: return false
+        }
+    }
+
+    private static func formatDMixDB(_ db: Double) -> String {
+        db <= -140.0 ? "-200" : String(format: "%.2f", min(max(db, -140.0), 10.0))
+    }
+
+    func sendAuxLevel(source: Channel, auxIndex: Int, db: Double) -> [UInt8]? {
+        guard state == .up, (0..<32).contains(auxIndex), isAuxSource(source), let pref = DMixMap.channelPrefix(source) else { return nil }
+        let key = "\(pref).aux.\(auxIndex).value"
+        let line = "\(key)=\(Self.formatDMixDB(db))\n"
+        sendRaw(line, key: "pmix:\(key)")
+        return Array(line.dropLast().utf8)
+    }
+
+    func sendAuxMute(source: Channel, auxIndex: Int, muted: Bool) -> [UInt8]? {
+        guard state == .up, (0..<32).contains(auxIndex), isAuxSource(source), let pref = DMixMap.channelPrefix(source) else { return nil }
+        let key = "\(pref).aux.\(auxIndex).mute"
+        let line = "\(key)=\(muted ? 1 : 0)\n"
+        sendRaw(line, key: "pmix:\(key)")
+        return Array(line.dropLast().utf8)
+    }
+
+    func sendAuxPan(source: Channel, auxIndex: Int, pan: Double) -> [UInt8]? {
+        guard state == .up, (0..<32).contains(auxIndex), isAuxSource(source), let pref = DMixMap.channelPrefix(source) else { return nil }
+        let clamped = min(max(pan, 0.0), 1.0)
+        let key = "\(pref).aux.\(auxIndex).pan"
+        let line = "\(key)=\(String(format: "%.4f", clamped))\n"
+        sendRaw(line, key: "pmix:\(key)")
+        return Array(line.dropLast().utf8)
+    }
+
+    func sendAuxMaster(auxIndex: Int, db: Double) -> [UInt8]? {
+        guard state == .up, (0..<32).contains(auxIndex) else { return nil }
+        let key = "a.\(auxIndex).mix"
+        let line = "\(key)=\(Self.formatDMixDB(db))\n"
+        sendRaw(line, key: "pmix:\(key)")
+        return Array(line.dropLast().utf8)
+    }
+
+    func sendAuxMasterMute(auxIndex: Int, muted: Bool) -> [UInt8]? {
+        guard state == .up, (0..<32).contains(auxIndex) else { return nil }
+        let key = "a.\(auxIndex).mute"
+        let line = "\(key)=\(muted ? 1 : 0)\n"
+        sendRaw(line, key: "pmix:\(key)")
         return Array(line.dropLast().utf8)
     }
 
@@ -748,6 +822,20 @@ final class DMixLink {
             wanted.insert("m.name")
             wanted.insert("m.color")
         }
+        if personalMixEnabled {
+            for k in ["a.*.name", "a.*.color", "a.*.mix", "a.*.mute", "a.*.linkedLR",
+                      "i.*.name", "i.*.color", "i.*.linkedLR",
+                      "s.*.name", "s.*.color", "r.*.name", "r.*.color"] {
+                wanted.insert(k)
+            }
+            for a in activeAuxes where (0..<32).contains(a) {
+                for p in ["i", "s", "r"] {
+                    wanted.insert("\(p).*.aux.\(a).value")
+                    wanted.insert("\(p).*.aux.\(a).mute")
+                    wanted.insert("\(p).*.aux.\(a).pan")
+                }
+            }
+        }
         for p in desiredParams {
             if let k = DMixMap.vskpKey(for: p) { wanted.insert(k) }
         }
@@ -831,16 +919,45 @@ final class DMixLink {
         }
         if key.hasSuffix(".linkedLR") {
             let pref = String(key.dropLast(".linkedLR".count))
-            if let c = DMixMap.channel(fromPrefix: pref), case .input(let n) = c, let v = Double(value) {
-                let isRight = Int(v.rounded()) == 2
-                let changed = isRight ? rightHalves.insert(n).inserted : (rightHalves.remove(n) != nil)
-                if changed { onPairs(rightHalves) }
+            if let c = DMixMap.channel(fromPrefix: pref), let v = Double(value) {
+                let mode = Int(v.rounded())
+                if case .input(let n) = c {
+                    let isRight = mode == 2
+                    let changed = isRight ? rightHalves.insert(n).inserted : (rightHalves.remove(n) != nil)
+                    if changed { onPairs(rightHalves) }
+                } else if case .aux(let n) = c {
+                    onAuxLink(n - 1, mode)
+                }
             }
             return
         }
         if let (p, meaning) = DMixMap.parseParamKey(key), let decoded = DMixMap.decodeParamValue(meaning, value) {
+            if let val = Double(value.trimmingCharacters(in: .whitespaces)) {
+                switch meaning {
+                case .level(.aux(let n), nil):
+                    onAuxMaster(n - 1, val <= -140.0 ? Levels.minusInfinity : val)
+                case .mute(.aux(let n)):
+                    onAuxMute(n - 1, val >= 0.5)
+                case .level(let src, .aux(let n)?) where isAuxSource(src):
+                    onAuxSendLevel(src, n - 1, val <= -140.0 ? Levels.minusInfinity : val)
+                case .pan(let src, .aux(let n)?) where isAuxSource(src):
+                    onAuxSendPan(src, n - 1, min(max(val, 0.0), 1.0))
+                default:
+                    break
+                }
+            }
             onParam(p, decoded, rawBytes)
             return
+        }
+        if key.contains(".aux."), key.hasSuffix(".mute") {
+            let parts = key.split(separator: ".").map(String.init)
+            if parts.count == 5, parts[2] == "aux", parts[4] == "mute",
+               let idx = Int(parts[3]), (0..<32).contains(idx),
+               let c = DMixMap.channel(fromPrefix: "\(parts[0]).\(parts[1])"), isAuxSource(c),
+               let val = Double(value.trimmingCharacters(in: .whitespaces)) {
+                onAuxSendMute(c, idx, val >= 0.5)
+                return
+            }
         }
         if let (c, ctrl) = DMixMap.parseControlKey(key), let decoded = DMixMap.decodeControl(ctrl, value) {
             onSetting(ctrl, c, decoded)

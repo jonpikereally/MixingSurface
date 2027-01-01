@@ -5,22 +5,73 @@ import Glibc
 import Musl
 #endif
 
-/// A web server that's just big enough for the settings page: short GET and POST
-/// requests, one for each connection. It has its own queue, so nothing that
-/// arrives over the network can hold up the faders, and it limits how many
-/// connections there are, how much they send and how long they take.
+/// A web server that's just big enough for the settings page and Personal Mix:
+/// short GET and POST requests, one for each connection. It has its own queue,
+/// so nothing that arrives over the network can hold up the faders, and it
+/// limits how many connections there are, how much they send and how long they take.
 final class WebServer {
     struct Request {
-        var method = "", path = "", headers: [String: String] = [:], body: [UInt8] = []
+        var method = "", path = "", query = "", headers: [String: String] = [:], body: [UInt8] = []
     }
     struct Response {
         var status = 200, type = "text/plain; charset=utf-8", body: [UInt8] = [], disposition: String? = nil
+        var extraHeaders: [(String, String)] = []
         init(_ status: Int, _ words: String) { self.status = status; body = Array(words.utf8) }
         init(file: String, _ type: String) { self.type = type; body = Array(file.utf8) }
-        init(json: Data, attachment: String? = nil) {
+        init(bytes: [UInt8], type: String, status: Int = 200, extraHeaders: [(String, String)] = []) {
+            self.status = status; self.type = type; self.body = bytes; self.extraHeaders = extraHeaders
+        }
+        init(json: Data, status: Int = 200, attachment: String? = nil, extraHeaders: [(String, String)] = []) {
+            self.status = status
             type = "application/json"
             body = [UInt8](json)
             disposition = attachment.map(Self.attachmentHeader)
+            self.extraHeaders = extraHeaders
+        }
+
+        /// Serves binary media with HTTP Range/206 support (needed by iOS/Android
+        /// video wake-lock loops over plain HTTP).
+        static func rangeResponse(bytes: [UInt8], type: String, rangeHeader: String?) -> Response {
+            let total = bytes.count
+            guard total > 0 else { return Response(bytes: [], type: type, extraHeaders: [("Accept-Ranges", "bytes")]) }
+            guard let raw = rangeHeader?.trimmingCharacters(in: .whitespaces),
+                  raw.lowercased().hasPrefix("bytes=") else {
+                return Response(bytes: bytes, type: type, extraHeaders: [("Accept-Ranges", "bytes")])
+            }
+            let spec = String(raw.dropFirst(6)).split(separator: ",", maxSplits: 1).first.map(String.init) ?? ""
+            let parts = spec.split(separator: "-", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+            guard parts.count == 2 else {
+                return Response(bytes: [], type: "text/plain; charset=utf-8", status: 416,
+                                extraHeaders: [("Content-Range", "bytes */\(total)"), ("Accept-Ranges", "bytes")])
+            }
+            let start: Int
+            let end: Int
+            if parts[0].isEmpty {
+                guard let suffix = Int(parts[1]), suffix > 0 else {
+                    return Response(bytes: [], type: "text/plain; charset=utf-8", status: 416,
+                                    extraHeaders: [("Content-Range", "bytes */\(total)"), ("Accept-Ranges", "bytes")])
+                }
+                start = max(0, total - suffix)
+                end = total - 1
+            } else {
+                guard let s = Int(parts[0]), s >= 0, s < total else {
+                    return Response(bytes: [], type: "text/plain; charset=utf-8", status: 416,
+                                    extraHeaders: [("Content-Range", "bytes */\(total)"), ("Accept-Ranges", "bytes")])
+                }
+                start = s
+                if parts[1].isEmpty {
+                    end = total - 1
+                } else {
+                    guard let e = Int(parts[1]), e >= s else {
+                        return Response(bytes: [], type: "text/plain; charset=utf-8", status: 416,
+                                        extraHeaders: [("Content-Range", "bytes */\(total)"), ("Accept-Ranges", "bytes")])
+                    }
+                    end = min(e, total - 1)
+                }
+            }
+            let slice = Array(bytes[start...end])
+            return Response(bytes: slice, type: type, status: 206,
+                            extraHeaders: [("Content-Range", "bytes \(start)-\(end)/\(total)"), ("Accept-Ranges", "bytes")])
         }
 
         /// RFC 5987 Content-Disposition header so mobile browsers download UTF-8 names safely.
@@ -46,7 +97,7 @@ final class WebServer {
         }
     }
 
-    static let mostClients = 24, mostHead = 8192, mostBody = 65536
+    static let mostClients = 48, mostHead = 8192, mostBody = 65536
     static var patience: TimeInterval = 10
 
     /// Called on the server's own queue. Answer once, from any thread.
@@ -83,6 +134,17 @@ final class WebServer {
     func later(_ work: @escaping () -> Void) { queue.async(execute: work) }
     private func failure(_ code: Int32) -> POSIXError { POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }
 
+    /// Extracts one URL query parameter (percent-decoded) from `Request.query`.
+    static func queryParam(_ name: String, in query: String) -> String? {
+        guard !query.isEmpty else { return nil }
+        for part in query.split(separator: "&") {
+            let kv = part.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            guard kv.count == 2, String(kv[0]) == name else { continue }
+            return String(kv[1]).replacingOccurrences(of: "+", with: " ").removingPercentEncoding
+        }
+        return nil
+    }
+
     private func welcome(_ fd: Int32) {
         for _ in 0..<16 {
             let c = accept(fd, nil, nil)
@@ -111,7 +173,12 @@ final class WebServer {
         guard first.count == 3, first[2].hasPrefix("HTTP/1."), first[1].hasPrefix("/") else { return .refused(Response(400, "Bad request")) }
         var r = Request()
         r.method = first[0]
-        r.path = first[1].split(separator: "?", omittingEmptySubsequences: false).first.map(String.init) ?? "/"
+        if let q = first[1].firstIndex(of: "?") {
+            r.path = String(first[1][..<q])
+            r.query = String(first[1][first[1].index(after: q)...])
+        } else {
+            r.path = first[1]
+        }
         for l in lines.dropFirst() {
             guard let colon = l.firstIndex(of: ":") else { return .refused(Response(400, "Bad request")) }
             let name = l[..<colon].lowercased()
@@ -135,16 +202,18 @@ final class WebServer {
     static let headers = """
         Connection: close\r
         Cache-Control: no-store\r
-        Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r
+        Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r
         X-Content-Type-Options: nosniff\r
         X-Frame-Options: DENY\r
         Referrer-Policy: no-referrer\r
         Permissions-Policy: camera=(), microphone=(), geolocation=()\r\n
         """
     static func bytes(_ r: Response) -> [UInt8] {
-        let words = [200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 411: "Length Required",
-                     413: "Content Too Large", 415: "Unsupported Media Type", 431: "Request Header Fields Too Large"]
-        let extra = r.disposition.map { "Content-Disposition: \($0)\r\n" } ?? ""
+        let words = [200: "OK", 206: "Partial Content", 302: "Found", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found",
+                     405: "Method Not Allowed", 411: "Length Required", 413: "Content Too Large", 415: "Unsupported Media Type",
+                     416: "Range Not Satisfiable", 429: "Too Many Requests", 431: "Request Header Fields Too Large"]
+        var extra = r.disposition.map { "Content-Disposition: \($0)\r\n" } ?? ""
+        for (k, v) in r.extraHeaders { extra += "\(k): \(v)\r\n" }
         return Array("HTTP/1.1 \(r.status) \(words[r.status] ?? "Error")\r\nContent-Type: \(r.type)\r\nContent-Length: \(r.body.count)\r\n\(extra)\(headers)\r\n".utf8) + r.body
     }
 

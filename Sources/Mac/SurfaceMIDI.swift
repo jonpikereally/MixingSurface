@@ -15,8 +15,9 @@ final class SurfaceMIDI {
     var onConnectionChange: () -> Void = {}
     var onSendError: (AppError) -> Void = { _ in }
 
-    /// Use the port with exactly this name; nil finds the Extender by itself.
+    /// Use the port with exactly this name; nil finds the selected surface by itself.
     var exactName: String? { didSet { if exactName != oldValue, client != 0 { rescan() } } }
+    var surfaceModel: SurfaceModel = .xTouchExtender { didSet { if surfaceModel != oldValue, client != 0 { rescan() } } }
     private(set) var portName: String?
     var isConnected: Bool { destination != 0 && source != 0 }
 
@@ -86,7 +87,7 @@ final class SurfaceMIDI {
 
     func rescan() {
         let names = Self.portNames()
-        let wanted = exactName ?? Self.pick(names)
+        let wanted = exactName ?? Self.pick(names, for: surfaceModel)
         let dest = wanted.flatMap { w in Self.endpoints(sources: false).first { Self.name($0) == w } } ?? 0
         let src = wanted.flatMap { w in Self.endpoints(sources: true).first { Self.name($0) == w } } ?? 0
         guard dest != destination || src != source else { return }

@@ -189,5 +189,20 @@ if [[ $SOCKETS == Pi ]]; then
   done
   if grep -hE "^(SET|SOLO|WRITE|BAD|UNKNOWN|OTHER)" "$CACHE/fake-service.log" "$CACHE/native-service.log"; then echo "FAIL: the service changed something on the mixer by starting, or from the settings page"; exit 1; fi
   echo "service: ok"
+  # Personal Mix end-to-end against fake_dmix.py over the real HTTP server
+  kill $SERVICE 2>/dev/null || true; wait $SERVICE 2>/dev/null || true
+  export MS_FOLDER="$CACHE/pmix-data" MS_WEB=127.0.0.1:52362 MS_DMIX_PORT=52375 MS_DMIX_WEB_PORT=52376; rm -rf "$MS_FOLDER"
+  "$APP" --set mixer=dmix mixerAddress=127.0.0.1 > /dev/null
+  PMIX_PIPE="$CACHE/pmix-dmix.in"; rm -f "$PMIX_PIPE"; mkfifo "$PMIX_PIPE"
+  python3 -I Tests/fake_dmix.py 52375 52376 --log "$CACHE/pmix-dmix.log" < "$PMIX_PIPE" > /dev/null & PMIX_FAKE=$!; FAKES+=($PMIX_FAKE)
+  exec 4> "$PMIX_PIPE"
+  sleep 0.5
+  "$APP" > "$CACHE/pmix-service.txt" & PMIX_SVC=$!; FAKES+=($PMIX_SVC)
+  sleep 1
+  PMIX_OK=0
+  python3 -I Tests/personal_mix.py 52362 "$CACHE/pmix-dmix.log" || { cat "$CACHE/pmix-service.txt"; PMIX_OK=1; }
+  kill -TERM $PMIX_SVC 2>/dev/null || true; wait $PMIX_SVC 2>/dev/null || true
+  exec 4>&-; kill $PMIX_FAKE 2>/dev/null || true
+  [[ $PMIX_OK == 0 ]] || exit 1
 fi
 echo "All tests passed."

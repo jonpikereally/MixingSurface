@@ -230,6 +230,10 @@ enum ParamLookup {
         switch e {
         case .touch(let i, let down): return (.button, "\(strip(i)) touch \(down ? "DOWN" : "UP")")
         case .fader(let i, let pos): return (.fader, "\(strip(i)) fader = \(pos)\(touched ? "" : " (no touch)")")
+        case .masterTouch(let down): return (.button, "Master touch \(down ? "DOWN" : "UP")")
+        case .masterFader(let pos): return (.fader, "Master fader = \(pos)\(touched ? "" : " (no touch)")")
+        case .bank(let dir): return (.button, dir < 0 ? "Bank Left" : "Bank Right")
+        case .channelStep(let dir): return (.button, dir < 0 ? "Channel Left" : "Channel Right")
         case .knob(let i, let clicks): return (.pan, "\(strip(i)) knob \(clicks > 0 ? "+\(clicks)" : "\(clicks)")")
         case .knobPress(let i, let down): return (.button, "\(strip(i)) knob \(down ? "press" : "release")")
         case .rec(let i, let down): return (.button, "\(strip(i)) REC \(down ? "press" : "release")")
@@ -242,6 +246,11 @@ enum ParamLookup {
     static func describeSurfaceOut(key: String, bytes: [UInt8]) -> String {
         if key == "touchless" { return "Touchless faders \(bytes.count >= 7 && bytes[6] == 1 ? "ON" : "OFF")" }
         if key == "colour" { return "Scribble strip colours" }
+        if key == "fm" {
+            let pos = bytes.count == 3 ? Int(bytes[2]) << 7 | Int(bytes[1]) : 0
+            return "Master motor → \(pos)"
+        }
+        if key == "as0" || key == "as1" { return "Assignment display" }
         if let first = key.first, let n = Int(key.dropFirst()) {
             switch first {
             case "f":

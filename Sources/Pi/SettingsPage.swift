@@ -5,6 +5,7 @@ import Foundation
 /// can drive it. None of this sends anything to the mixer's faders or mutes.
 final class SettingsPage {
     let saved: Configurations
+    var webPort: UInt16 = 80
     private let bridge: Bridge, finder: MixerFinder
 
     init(_ bridge: Bridge, finder: MixerFinder = MixerFinder()) {
@@ -20,6 +21,7 @@ final class SettingsPage {
         init(_ e: AppError) { code = e.code.rawValue; summary = e.code.summary; hint = e.code.hint; details = ErrorReporter.details(e) }
     }
     struct Pick: Encodable { let id, name: String }
+    struct MakePick: Encodable { let id, name: String; let profiles: [Pick] }
     struct ChannelPick: Encodable { let id, name: String, mixerName: String?, mixerColour: Int? }
     struct Found: Encodable { let mixer, name, address: String }
     struct SavedOne: Encodable { let name, mixer, address: String, current, changed, leaves: Bool }
@@ -31,10 +33,12 @@ final class SettingsPage {
     /// One of Buttons and Knobs: `key` as `Gesture.key`, `job` as `StripJob`.
     struct JobRow: Encodable { let key, title, job, standard: String }
     struct State: Encodable {
-        let version, built, mixer, format, mixerName, address: String
+        let version, built, mixer, make, format, mixerName, address: String
+        let makes: [MakePick]
         let online, paused, showLocked: Bool, law: String, lawChoice: String, hasFaderLaw: Bool, midiChannel: Int, midiChannelFixed: Bool
         let scene: Int?, rate: Int, lastActivity: String?
         let extender: String?, extenderPorts: [String], extenderPort: String
+        let surfaceModel: String, surfaceModels: [Pick]
         let layer: Int, sends: String?
         let needsTouch, readsNames, showsMeters, metersAllowed, softKeys, hasSoftKeys, keepLR, standardLayers: Bool
         /// Wanted, and whether `layers` are the mixer's own now.
@@ -51,6 +55,7 @@ final class SettingsPage {
         let searching: Bool, found: [Found], searchProblem: Problem?
         let problems: [Problem], noAnswer, notMade: Problem, errorList: String
         let words: Words
+        let personalMix: PersonalMix.EngineerState
         var refused: Problem?
     }
 
@@ -58,11 +63,14 @@ final class SettingsPage {
         let m = bridge.mixer, l = bridge.layout, c = bridge.controller
         let now = saved.current, changed = saved.isChanged
         return State(
-            version: AppVersion.version, built: AppVersion.built, mixer: m.rawValue, format: bridge.format.rawValue, mixerName: m.name, address: bridge.mixerAddress,
+            version: AppVersion.version, built: AppVersion.built, mixer: m.rawValue, make: bridge.format.make.rawValue, format: bridge.format.rawValue, mixerName: m.name, address: bridge.mixerAddress,
+            makes: MixerMake.allCases.map { mk in MakePick(id: mk.rawValue, name: mk.title, profiles: mk.formats.map { Pick(id: $0.rawValue, name: $0.shortTitle) }) },
             online: c.mixerOnline, paused: bridge.mixerPaused, showLocked: bridge.showLocked, law: c.law.rawValue, lawChoice: bridge.faderLaw?.rawValue ?? "automatic", hasFaderLaw: m.hasFaderLaw,
             midiChannel: bridge.midiChannel, midiChannelFixed: m.fixedMIDIChannel != nil,
             scene: c.currentScene, rate: bridge.activity.rate(), lastActivity: bridge.activity.lastActivityText(),
             extender: bridge.surface.portName, extenderPorts: SurfaceMIDI.portNames(), extenderPort: bridge.extenderPort ?? "",
+            surfaceModel: bridge.surfaceModel.rawValue,
+            surfaceModels: SurfaceModel.allCases.map { Pick(id: $0.rawValue, name: $0.title) },
             layer: c.layer, sends: c.bus.map(m.busName),
             needsTouch: bridge.needsTouch, readsNames: bridge.readsNames, showsMeters: bridge.showsMeters, metersAllowed: m != .cq || bridge.readsNames,
             softKeys: l.soloPressesSoftKeys, hasSoftKeys: m.softKeys > 0, keepLR: l.keepLROnStrip8, standardLayers: bridge.hasStandardLayers,
@@ -93,6 +101,7 @@ final class SettingsPage {
                          needsTouch: Bridge.needsTouchTitle, needsTouchNote: Bridge.needsTouchNote,
                          showLock: Bridge.showLockTitle, showLockNote: Bridge.showLockNote,
                          pause: Bridge.pauseTitle, resume: Bridge.resumeTitle, pauseNote: Bridge.pauseNote),
+            personalMix: bridge.personalMix.engineerState(serverPort: webPort),
             refused: refused.map(Problem.init))
     }
 
@@ -159,6 +168,37 @@ final class SettingsPage {
             guard let on = c.on else { return no("on or off") }
             bridge.showLocked = on
             return nil
+        case "pmixEnabled":
+            guard !bridge.showLocked else { return AppError(.changeRefused, "Show Lock is on") }
+            guard let on = c.on else { return no("on or off") }
+            bridge.personalMix.setEnabled(on)
+            return nil
+        case "pmixMaxDB":
+            guard !bridge.showLocked else { return AppError(.changeRefused, "Show Lock is on") }
+            guard let n = c.number else { return no("missing dB") }
+            bridge.personalMix.setMaxLevelDB(Double(n))
+            return nil
+        case "pmixOption":
+            guard !bridge.showLocked else { return AppError(.changeRefused, "Show Lock is on") }
+            guard let k = c.text, let on = c.on else { return no("option name and on/off required") }
+            bridge.personalMix.setOption(k, on)
+            return nil
+        case "pmixChannelMode":
+            guard !bridge.showLocked else { return AppError(.changeRefused, "Show Lock is on") }
+            guard let mode = c.text, PersonalMixConfig.validChannelModes.contains(mode) else { return no("auto, first32, first64 or all") }
+            bridge.personalMix.setChannelMode(mode)
+            return nil
+        case "pmixEngineerPin":
+            guard !bridge.showLocked else { return AppError(.changeRefused, "Show Lock is on") }
+            bridge.personalMix.setEngineerPin(c.text)
+            return nil
+        case "pmixAux":
+            guard !bridge.showLocked else { return AppError(.changeRefused, "Show Lock is on") }
+            guard let idx = c.number, (0..<32).contains(idx) else { return no("invalid aux") }
+            if let on = c.on { bridge.personalMix.setAuxEnabled(idx, on) }
+            if let name = c.name { bridge.personalMix.setAuxCustomName(idx, name) }
+            if let pin = c.text { bridge.personalMix.setAuxPin(idx, pin) }
+            return nil
         case "pauseMixer":
             guard let on = c.on else { return no("on or off") }
             if on, bridge.showLocked { return AppError(.changeRefused, "Show Lock is on") }
@@ -175,6 +215,11 @@ final class SettingsPage {
             let t = c.text ?? ""
             guard t.isEmpty || t == bridge.extenderPort || SurfaceMIDI.portNames().contains(t) else { return no("there's no port called that") }
             bridge.extenderPort = t.nonEmpty
+            return nil
+        case "surfaceModel":
+            guard !bridge.showLocked else { return AppError(.changeRefused, "Show Lock is on") }
+            guard let sm = c.text.flatMap(SurfaceModel.init(rawValue:)) else { return no("xtouch_ext or icon_p1m") }
+            bridge.surfaceModel = sm
             return nil
         case "needsTouch":
             guard !bridge.showLocked else { return AppError(.changeRefused, "Show Lock is on") }
@@ -327,6 +372,18 @@ final class SettingsPage {
         server.answer = { r, reply in
             let host = r.headers["host"] ?? ""
             guard Self.isOurs(host: host) else { return reply(.init(403, "Open this page with the Raspberry Pi's own name or address.")) }
+            // Personal Mix routes (/mix*) stay accessible even when an Engineer PIN locks /.
+            if self.bridge.personalMix.handle(r, reply: reply) { return }
+            if r.method == "POST", r.path == "/auth" {
+                return self.bridge.personalMix.handleEngineerAuth(r, reply: reply)
+            }
+            let isProtected = ["/state", "/change", "/monitor", "/monitor/all", "/log", "/configuration"].contains(r.path)
+                || r.path.hasPrefix("/configurations/")
+            if isProtected && !self.bridge.personalMix.checkEngineerAuth(r) {
+                struct Locked: Encodable { let locked = true; let error: Problem }
+                let body = (try? JSONEncoder().encode(Locked(error: Problem(AppError(.pinRequired, "enter Engineer PIN"))))) ?? Data("{\"locked\":true}".utf8)
+                return reply(.init(json: body, status: 401))
+            }
             switch (r.method, r.path) {
             case ("GET", "/"): reply(.init(file: WebPage.html, "text/html; charset=utf-8"))
             case ("GET", "/page.css"): reply(.init(file: WebPage.css, "text/css; charset=utf-8"))

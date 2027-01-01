@@ -46,6 +46,8 @@ let settings = FileSettings(), bridge = Bridge(settings)
 settings.onProblem = { bridge.report($0) }
 settings.onSaved = { bridge.clear(.settingsNotSaved); bridge.clear(.settingsUnreadable) }
 if let e = settings.unreadable { bridge.report(e, logged: true) }
+if let p = ProcessInfo.processInfo.environment["MS_DMIX_PORT"].flatMap(UInt16.init) { bridge.dmixPort = p }
+if let p = ProcessInfo.processInfo.environment["MS_DMIX_WEB_PORT"].flatMap(UInt16.init) { bridge.dmixWebPort = p }
 bridge.start()
 
 // The settings page. Port 80, or 8080 where the system keeps 80 to itself.
@@ -59,6 +61,7 @@ func openPage() {
     for p in places {
         do {
             try web.start(address: p.address, port: p.port)
+            page.webPort = p.port
             ErrorReporter.note("Settings page: \(Platform.address(port: p.port))")
             bridge.clear(.pageNotStarted)
             return
